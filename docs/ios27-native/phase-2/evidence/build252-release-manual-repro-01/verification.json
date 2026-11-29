@@ -1,0 +1,224 @@
+{
+  "recordScope": "Historical Build252 investigation through the Build266–269 rollback. currentDevice records the device at that rollback.",
+  "laterDeliveryEvidence": "mainline-return-scroll.md",
+  "status": "REVERTED_NO_SAFE_FIX",
+  "source": {
+    "branch": "codex/ios27-native",
+    "baseCommit": "4508be0dbc35cdf8488b7caed43c20a972acff1f",
+    "sourceManifestSHA256": "6384ca02fd1c03f48b1b26e8756362f710b58e5f922d3cb0b658df488b22f7b6",
+    "implementation": "Scoped deferred binding only for interactive returns; immediate noninteractive returns; pending return settlement before new push; animations enabled; user drag releases viewport lease",
+    "crossFadeProbeIncluded": false
+  },
+  "tests": {
+    "boundNavigationReturnTests": {
+      "executed": 12,
+      "failures": 0
+    },
+    "xctest": {
+      "executed": 472,
+      "skipped": 1,
+      "failures": 0
+    },
+    "swiftTesting": {
+      "executed": 209,
+      "failures": 0
+    },
+    "automation": "PASS",
+    "fixtureSelfTest": {
+      "fixtureCount": 68,
+      "audit": "PASS",
+      "negativeAuditChecks": 7
+    },
+    "gitDiffCheck": "PASS"
+  },
+  "artifacts": {
+    "debugUnsignedSHA256": "66997e804e6a4039962a0b437fbd99f695cbd99a1b54d327d961fc1183b99975",
+    "releaseUnsignedSHA256": "ee6288de3c4f3c679056801728b6ead18c0397217c568ff30799b644e06379d1",
+    "ipaStructureAndManifest": "PASS",
+    "debugMarkers": {
+      "uiTrace": true,
+      "crossFadeProbe": false
+    },
+    "releaseMarkers": {
+      "uiTrace": false,
+      "crossFadeProbe": false
+    }
+  },
+  "device": {
+    "configuration": "Debug",
+    "signedSHA256": "02febc6b50e3daf16247c3e87a6e9673ab867a3fab70d3128cfa86e87c9dfc61",
+    "installEvidence": "native/dist/build252-scoped-return-fix-01/device-retry-02",
+    "sameIdentityAndDataReadback": "PASS",
+    "downloadPathsBeforeAfter": [
+      106849,
+      106849
+    ],
+    "sqliteFilesFailed": 0,
+    "downloadSamplesSHA256Matched": 64,
+    "note": "Two install attempts timed out while the app was foreground; the same signed IPA installed successfully after the user closed it"
+  },
+  "runtimeCases": {
+    "fastReturn": "PASS: original fast-swipe issue not reproduced; early binding rejected, completion path.nativeReturn",
+    "normalReturnImmediateScroll": "PASS: library.viewport.releaseForDrag, final offset 1356",
+    "quickReverseAndNewPush": "PASS: pending return settled before push, new detail retained",
+    "leftBackAndNewPush": "PASS: immediate noninteractive return, no return/reentry loop",
+    "doubleLibraryTab": "PASS: two tab touches, final offset -228",
+    "pullToRefresh": "PASS: releaseForDrag, refresh motion and content update retained"
+  },
+  "evidence": {
+    "originalBugReport": "README.md",
+    "scopedRuntime": "native/dist/build252-scoped-return-fix-01/runtime",
+    "buildAndTestLogs": "native/dist/build252-scoped-return-fix-01/build"
+  },
+  "reacceleration": {
+    "status": "REPRODUCED_AND_CANDIDATES_REVERTED",
+    "evidence": "reacceleration.md and native/dist/build252-reacceleration-probe-01/runtime",
+    "result": "Interactive zoom/scroll-edge composition remains unstable under decelerate-pause-accelerate and fast-release gestures; scoped binding and 350ms animation did not fix it"
+  },
+  "crossSystemComparison": {
+    "status": "REPRODUCED_ON_IOS_27_2_1",
+    "evidence": "ios2721-comparison.md and native/dist/build252-ios2721-comparison-01/runtime",
+    "system": "27.2.1 (24B156)",
+    "configuration": "Release",
+    "build": "252",
+    "signedSHA256": "49819371c78922207956f732e0b282c97110ac1ba7d41584921dab109aa8cac5",
+    "reduceMotion": false,
+    "manualSample": "manual-decel-01",
+    "rtpSHA256": "f0ddf74f29d51d1239307ae40374e8a1432d95c4ce204e725496b9fbe368f000",
+    "rtpGaps": 0,
+    "decodedFrames": 1195,
+    "visibleReturns": 5,
+    "transitionAnomalies": 5,
+    "conclusion": "Not specific to iOS 27.3; supports system zoom/UIKit composition participation but does not isolate a pure system bug"
+  },
+  "zoomIsolation": {
+    "status": "REPRODUCED_WITH_PUBLIC_SWIFTUI_ON_BOTH_SYSTEMS",
+    "evidence": "zoom-isolation.md and native/dist/build252-zoom-isolation-01",
+    "source": "native/Prototypes/ZoomIsolation",
+    "productionSourceChanged": false,
+    "releaseStructure": "PASS",
+    "unsignedSHA256": "d03b6302cd30d3af0a6fd9354c799e4e609aaafeee9401fb4f8efdea4ddd665a",
+    "signedSHA256": "9123b5f4cebe848ff0ccd26da977d5886c4a387f2c4fef88ecc63ea814e386cb",
+    "swiftUIZoom": {
+      "ios2721": "REPRODUCED",
+      "ios273": "REPRODUCED_FAST_AND_DECEL_PAUSE_ACCELERATE"
+    },
+    "uikitTableZoom": {
+      "ios2721": "REPRODUCED"
+    },
+    "automaticControl": {
+      "ios2721": "NORMAL_HORIZONTAL_TRANSITION"
+    },
+    "conclusion": "Eros production code is not necessary for the defect; public interactive zoom reproduces the same geometry and navigation-bar composition failure on both systems"
+  },
+  "preservingZoomFixCandidates": {
+    "status": "NO_SAFE_MINIMAL_FIX_FOUND",
+    "evidence": "zoom-fix-candidates.md and native/dist/build252-zoom-isolation-fix-01",
+    "baseline": "REPRODUCED_AFTER_ADDING_CANDIDATE_FLAGS",
+    "rootHardEdge": "REPRODUCED",
+    "inlineTitle": "REPRODUCED",
+    "frameRate60Hz": "REPRODUCED",
+    "rootAndDetailHardEdge": "REPRODUCED",
+    "hardEdgePlusInlineTitle": "REPRODUCED",
+    "productionSourceChanged": false,
+    "recommendation": "Do not apply these candidates; public zoom has no supported completion-velocity or timing control"
+  },
+  "customZoom": {
+    "status": "CORE_SCENARIOS_PASS_ON_BOTH_SYSTEMS_PRODUCTION_NOT_RUN",
+    "evidence": "custom-zoom.md and native/dist/build252-custom-zoom-01",
+    "source": "native/Prototypes/ZoomIsolation/Sources/ZoomIsolation/CustomZoom.swift",
+    "sourceSHA256": "e11a43f691072e98440fb90ed149346d4d48eaac7e2f1b9517c41ac286f9cf7b",
+    "unsignedSHA256": "88f3d9316baaad48490a03c87b17fb61ace6e8d79726d5b701c9c24722124880",
+    "signedSHA256": "7cedf4f4c19acba08b0cd835bfa0aa2b3637e67ed4071e042d85f240f2915637",
+    "automaticHID": "PASS_ON_BOTH_SYSTEMS",
+    "coverExpandAndShrink": "PASS",
+    "deceleratePauseAccelerateAndFastRelease": "PASS",
+    "cancel": "PASS",
+    "newItemDuringReturn": "PASS_QUEUED",
+    "immediateListScroll": "PASS",
+    "reverseDuringPushAndNewItem": "PASS",
+    "productionSourceChanged": false,
+    "productionIntegration": "NOT_RUN"
+  },
+  "swiftUIHosting": {
+    "status": "BUILD263_CORE_AND_REDUCE_MOTION_PASS_ON_IOS_27_2_1_PRODUCTION_NOT_RUN",
+    "evidence": "hosting-zoom.md, native/dist/build262-library-hosting-01 and native/dist/build263-library-hosting-01",
+    "source": "native/Prototypes/ZoomIsolation/Sources/ZoomIsolation/HostedZoom.swift",
+    "sourceSHA256": "cac0875caebd658aee191490d8bf646270497a68e8936b3c5027f3ff7008bc30",
+    "build": "263",
+    "unsignedSHA256": "0de428a6d7b8440df2e1dd67c8866eb58446c0cf9d8452227ec83a3a562099f7",
+    "signedSHA256": "03f607dbf5d4fcfe406f01acecf2304e3e55f7e03046eae890938bf3cd8062de",
+    "automaticHID": "PASS",
+    "coverUIViewRepresentableAnchor": "PASS",
+    "deceleratePauseAccelerateAndFastRelease": "PASS",
+    "cancel": "PASS",
+    "newItemDuringReturn": "PASS_QUEUED",
+    "immediateListScroll": "PASS",
+    "reverseDuringPushAndNewItem": "PASS",
+    "reduceMotionOpacityTransition": "PASS_AND_SETTING_RESTORED_FALSE",
+    "productionSourceChanged": false,
+    "productionIntegration": "NOT_RUN"
+  },
+  "realLibraryTable": {
+    "status": "BUILD265_CORE_TAB_AND_REDUCE_MOTION_PASS_ON_IOS_27_2_1_PRODUCTION_NOT_RUN",
+    "evidence": "real-library.md and native/dist/build265-real-library-01",
+    "build": "265",
+    "productionLibraryFeedTableSHA256": "6dd5f57bda7495152f583d81982b579967bb38cf5344c746f20de3ea69bfde00",
+    "productionLibraryTabActionsSHA256": "d961ad17e0452a02616e592f5cc1b67920672ae9a39e8f8eb5e629dc69b15047",
+    "debugUnsignedSHA256": "aad4010fafe3c8f7e188193d0a52a9ed642ab59f1b346dfd65ce7123a625ea06",
+    "unsignedSHA256": "4cdb284abfd7b4b28aa2ebb099c20ec38cf98ba45558f189806085f5298dbba8",
+    "signedSHA256": "fa8cc6cdd0a066b1d90fcce6c42c9182bc29e097700f6875cb0855c236db01b7",
+    "automaticHID": "PASS",
+    "coreTransitions": "PASS",
+    "tabReturnScrollTopAndRefresh": "PASS",
+    "reverseAndNewItem": "PASS",
+    "reduceMotion": "PASS_AND_RESTORED_FALSE",
+    "pendingItemCommittedNextMainActorTurn": true,
+    "productionSourceChanged": false,
+    "productionIntegration": "NOT_RUN"
+  },
+  "productionBuild266": {
+    "status": "REVERTED_GLOBAL_NAV_ANIMATION_AND_GESTURE_LOSS",
+    "evidence": "production-build266.md and native/dist/build266-cover-zoom-production-01",
+    "configuration": "Release",
+    "build": "266",
+    "sourceManifestSHA256": "4ee2b26dd4b398a46a0c67e939a86424dddc66bab4a150c778a4e9cd77c79e8d",
+    "debugUnsignedSHA256": "ee5ce7f2393f35d7209b2f9b669edbc10d7ed1728ac6d24aade3f672b925c985",
+    "unsignedSHA256": "8d0983a14961903ab54329ac692a705ce6ec1834469cd447d3c82ae74c391fc1",
+    "signedSHA256": "7d6b52be1f7fcfcb257a2301689d59c855c6aadd088af549f6c26de034019bb9",
+    "productionNavigationAndBoundReturnPreserved": true,
+    "swiftTesting": {
+      "executed": 209,
+      "failures": 0
+    },
+    "boundNavigationReturnTests": {
+      "executed": 8,
+      "failures": 0
+    },
+    "ipaStructure": "PASS",
+    "sameOriginalSigningIdentity": true,
+    "persistentFilesBeforeAfter": [
+      71,
+      71
+    ],
+    "persistentBytesBeforeAfter": [
+      15602940,
+      15602940
+    ],
+    "allPersistentFilesSHA256Matched": true,
+    "sqliteFilesFailed": 0,
+    "coreTransitions": "PASS",
+    "tabAndPullRefresh": "PASS",
+    "realNetworkHistoryAndTagSearch": "PASS",
+    "reduceMotion": "PASS_AND_RESTORED_FALSE",
+    "commentsRouteOpenedExistingServerParseError": true,
+    "favoritesAndDownloadsWereEmptyOnThisDevice": true,
+    "nonSourceBackButton": "PASS",
+    "nonSourceAutomaticEdgeHID": "NOT_VERIFIED",
+    "localDownloadDetailAndCoverOnIOS27_3": "NOT_RUN",
+    "deepLinksAndUserAcceptance": "NOT_RUN",
+    "invalidOrContaminatedSamplesExcluded": true
+  },
+  "currentDevice": "Original signed Release252 restored on iOS 27.2.1 with preserved restored library and owner mapping. Production native diff is empty; original folder animation and edge return reconfirmed. No safe minimal fix under the no-global-navigation-change constraint",
+  "commitOrPush": "NOT_RUN"
+}

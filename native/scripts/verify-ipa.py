@@ -8,10 +8,13 @@ from pathlib import Path, PurePosixPath
 import struct
 import zipfile
 
+from app_icon_catalog import inspect_app_icon
+
 parser = argparse.ArgumentParser()
 parser.add_argument('ipa', type=Path)
 parser.add_argument('--expected-bundle-id', default='org.erosnative.app')
 parser.add_argument('--signed', action='store_true', help='Require a profile and Mach-O code signature; device install verifies Apple trust.')
+parser.add_argument('--expected-icon-catalog', type=Path, help='Require the known compiled app icon asset catalog.')
 args = parser.parse_args()
 
 def require(condition, message):
@@ -69,6 +72,26 @@ with zipfile.ZipFile(args.ipa) as archive:
     require(icon[:8] == b'\x89PNG\r\n\x1a\n', 'icon is not PNG')
     require(struct.unpack_from('>II', icon, 16) == (1024, 1024), 'expected 1024x1024 icon')
     require(icon[25] == 2, 'icon must be opaque RGB')
+    icon_catalog = None
+    primary = plist.get('CFBundleIcons', {}).get('CFBundlePrimaryIcon')
+    catalog_path = prefix + 'Assets.car'
+    if primary is not None or catalog_path in names or args.expected_icon_catalog is not None:
+        require(isinstance(primary, dict) and primary.get('CFBundleIconName') == 'AppIcon',
+                'missing primary AppIcon catalog registration')
+        require(primary.get('CFBundleIconFiles') == ['AppIcon60x60'], 'unexpected AppIcon fallback registration')
+        fallback_path = prefix + 'AppIcon60x60@2x.png'
+        require(catalog_path in names and fallback_path in names, 'compiled AppIcon catalog or fallback missing')
+        fallback = archive.read(fallback_path)
+        require(fallback[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack_from('>II', fallback, 16) == (120, 120),
+                'unexpected SpringBoard fallback image')
+        car = archive.read(catalog_path)
+        if args.expected_icon_catalog is not None:
+            require(car == args.expected_icon_catalog.read_bytes(), 'unrecognized AppIcon catalog contents')
+        try:
+            icon_catalog = inspect_app_icon(car, 'AppIcon')
+        except (ValueError, KeyError, struct.error) as error:
+            raise SystemExit(f'FAIL: invalid compiled AppIcon: {error}') from None
+        icon_catalog['sha256'] = hashlib.sha256(car).hexdigest()
     if args.signed:
         require(prefix + 'embedded.mobileprovision' in names and has_signature, 'signed artifact missing profile/code signature')
     else:
@@ -78,8 +101,11 @@ with zipfile.ZipFile(args.ipa) as archive:
         'bundleID': plist['CFBundleIdentifier'], 'version': plist['CFBundleShortVersionString'],
         'build': plist['CFBundleVersion'], 'minimumOS': plist['MinimumOSVersion'],
         'deviceFamily': plist['UIDeviceFamily'], 'orientations': orientations,
-        'machO': build, 'icon': icon_name, 'archiveEntryCount': len(names),
+        'machO': build, 'icon': icon_name, 'iconSHA256': hashlib.sha256(icon).hexdigest(),
+        'archiveEntryCount': len(names),
         'sha256': hashlib.sha256(args.ipa.read_bytes()).hexdigest(),
         'signingAndDeviceInstall': 'signature-present-device-install-NOT_RUN' if args.signed else 'NOT_RUN'
     }
+    if icon_catalog is not None:
+        report['iconCatalog'] = icon_catalog
     print(json.dumps(report, ensure_ascii=False, indent=2))

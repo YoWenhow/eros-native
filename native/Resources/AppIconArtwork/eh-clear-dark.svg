@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"
+     role="img" aria-labelledby="title description">
+  <title id="title">EH — Clear Dark</title>
+  <desc id="description">E and H, built from four and three overlapping round-ended glass strokes. Square, unmasked artwork.</desc>
+  <defs>
+    <linearGradient id="clear-dark-background" x1="5%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#454545" stop-opacity="0.53"/>
+      <stop offset="0.56" stop-color="#222222" stop-opacity="0.39"/>
+      <stop offset="1" stop-color="#0D0D0D" stop-opacity="0.52"/>
+    </linearGradient>
+    <linearGradient id="clear-dark-bevel" x1="5%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="0.24" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="0.49" stop-color="#1B1B20" stop-opacity="0.08"/>
+      <stop offset="0.88" stop-color="#1B1B20" stop-opacity="0.36"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.15"/>
+    </linearGradient>
+    <linearGradient id="clear-dark-rim" x1="12%" y1="0%" x2="86%" y2="100%">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.85"/>
+      <stop offset="0.22" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="0.62" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.46"/>
+    </linearGradient>
+    <radialGradient id="clear-dark-reflection" cx="12%" cy="0%" r="92%" fx="16%" fy="0%">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset=".46" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="clear-dark-e-stem-fill" x1="5%" y1="0%" x2="93%" y2="94%">
+      <stop offset="0" stop-color="#DCDCDE" stop-opacity="0.87"/>
+      <stop offset="0.38" stop-color="#AEAEB5" stop-opacity="0.78"/>
+      <stop offset="0.73" stop-color="#7B7B83" stop-opacity="0.71"/>
+      <stop offset="1" stop-color="#515158" stop-opacity="0.84"/>
+    </linearGradient>
+    <clipPath id="clear-dark-e-stem-outline"><path d="M251 334 V690 A53 53 0 0 1 145 690 V334 A53 53 0 0 1 251 334 Z"/></clipPath>
+    <linearGradient id="clear-dark-h-left-stem-fill" x1="5%" y1="0%" x2="93%" y2="94%">
+      <stop offset="0" stop-color="#EFEFF1" stop-opacity="0.87"/>
+      <stop offset="0.38" stop-color="#BDBDC4" stop-opacity="0.78"/>
+      <stop offset="0.73" stop-color="#85858D" stop-opacity="0.71"/>
+      <stop offset="1" stop-color="#56565E" stop-opacity="0.84"/>
+    </linearGradient>
+    <clipPath id="clear-dark-h-left-stem-outline"><path d="M661 334 V690 A53 53 0 0 1 555 690 V334 A53 53 0 0 1 661 334 Z"/></clipPath>
+    <linearGradient id="clear-dark-h-right-stem-fill" x1="5%" y1="0%" x2="93%" y2="94%">
+      <stop offset="0" stop-color="#EFEFF1" stop-opacity="0.87"/>
+      <stop offset="0.38" stop-color="#BDBDC4" stop-opacity="0.78"/>
+      <stop offset="0.73" stop-color="#85858D" stop-opacity="0.71"/>
+      <stop offset="1" stop-color="#56565E" stop-opacity="0.84"/>
+    </linearGradient>
+    <clipPath id="clear-dark-h-right-stem-outline"><path d="M879 334 V690 A53 53 0 0 1 773 690 V334 A53 53 0 0 1 879 334 Z"/></clipPath>
+    <linearGradient id="clear-dark-e-top-fill" x1="1%" y1="6%" x2="100%" y2="95%">
+      <stop offset="0" stop-color="#EFEFF1" stop-opacity="0.87"/>
+      <stop offset="0.38" stop-color="#BDBDC4" stop-opacity="0.78"/>
+      <stop offset="0.73" stop-color="#85858D" stop-opacity="0.71"/>
+      <stop offset="1" stop-color="#56565E" stop-opacity="0.84"/>
+    </linearGradient>
+    <clipPath id="clear-dark-e-top-outline"><path d="M206 281 H414 A53 53 0 0 1 414 387 H206 A53 53 0 0 1 206 281 Z"/></clipPath>
+    <linearGradient id="clear-dark-e-middle-fill" x1="1%" y1="6%" x2="100%" y2="95%">
+      <stop offset="0" stop-color="#EFEFF1" stop-opacity="0.87"/>
+      <stop offset="0.38" stop-color="#BDBDC4" stop-opacity="0.78"/>
+      <stop offset="0.73" stop-color="#85858D" stop-opacity="0.71"/>
+      <stop offset="1" stop-color="#56565E" stop-opacity="0.84"/>
+    </linearGradient>
+    <clipPath id="clear-dark-e-middle-outline"><path d="M205 459 H360 A53 53 0 0 1 360 565 H205 A53 53 0 0 1 205 459 Z"/></clipPath>
+    <linearGradient id="clear-dark-e-bottom-fill" x1="1%" y1="6%" x2="100%" y2="95%">
+      <stop offset="0" stop-color="#DCDCDE" stop-opacity="0.87"/>
+      <stop offset="0.38" stop-color="#AEAEB5" stop-opacity="0.78"/>
+      <stop offset="0.73" stop-color="#7B7B83" stop-opacity="0.71"/>
+      <stop offset="1" stop-color="#515158" stop-opacity="0.84"/>
+    </linearGradient>
+    <clipPath id="clear-dark-e-bottom-outline"><path d="M206 637 H414 A53 53 0 0 1 414 743 H206 A53 53 0 0 1 206 637 Z"/></clipPath>
+    <linearGradient id="clear-dark-h-bridge-fill" x1="1%" y1="6%" x2="100%" y2="95%">
+      <stop offset="0" stop-color="#EFEFF1" stop-opacity="0.87"/>
+      <stop offset="0.38" stop-color="#BDBDC4" stop-opacity="0.78"/>
+      <stop offset="0.73" stop-color="#85858D" stop-opacity="0.71"/>
+      <stop offset="1" stop-color="#56565E" stop-opacity="0.84"/>
+    </linearGradient>
+    <clipPath id="clear-dark-h-bridge-outline"><path d="M630 459 H804 A53 53 0 0 1 804 565 H630 A53 53 0 0 1 630 459 Z"/></clipPath>
+  </defs>
+  <rect id="background" width="1024" height="1024" fill="url(#clear-dark-background)"/>
+  <g id="eh-mark">
+    <g id="e-stem">
+      <path d="M251 334 V690 A53 53 0 0 1 145 690 V334 A53 53 0 0 1 251 334 Z" fill="url(#clear-dark-e-stem-fill)"/>
+      <path d="M251 334 V690 A53 53 0 0 1 145 690 V334 A53 53 0 0 1 251 334 Z" fill="url(#clear-dark-reflection)"/>
+      <g clip-path="url(#clear-dark-e-stem-outline)" fill="none">
+        <path d="M251 334 V690 A53 53 0 0 1 145 690 V334 A53 53 0 0 1 251 334 Z" stroke="url(#clear-dark-bevel)" stroke-width="20"/>
+        <path d="M251 334 V690 A53 53 0 0 1 145 690 V334 A53 53 0 0 1 251 334 Z" stroke="url(#clear-dark-rim)" stroke-width="6"/>
+      </g>
+    </g>
+    <g id="h-left-stem">
+      <path d="M661 334 V690 A53 53 0 0 1 555 690 V334 A53 53 0 0 1 661 334 Z" fill="url(#clear-dark-h-left-stem-fill)"/>
+      <path d="M661 334 V690 A53 53 0 0 1 555 690 V334 A53 53 0 0 1 661 334 Z" fill="url(#clear-dark-reflection)"/>
+      <g clip-path="url(#clear-dark-h-left-stem-outline)" fill="none">
+        <path d="M661 334 V690 A53 53 0 0 1 555 690 V334 A53 53 0 0 1 661 334 Z" stroke="url(#clear-dark-bevel)" stroke-width="20"/>
+        <path d="M661 334 V690 A53 53 0 0 1 555 690 V334 A53 53 0 0 1 661 334 Z" stroke="url(#clear-dark-rim)" stroke-width="6"/>
+      </g>
+    </g>
+    <g id="h-right-stem">
+      <path d="M879 334 V690 A53 53 0 0 1 773 690 V334 A53 53 0 0 1 879 334 Z" fill="url(#clear-dark-h-right-stem-fill)"/>
+      <path d="M879 334 V690 A53 53 0 0 1 773 690 V334 A53 53 0 0 1 879 334 Z" fill="url(#clear-dark-reflection)"/>
+      <g clip-path="url(#clear-dark-h-right-stem-outline)" fill="none">
+        <path d="M879 334 V690 A53 53 0 0 1 773 690 V334 A53 53 0 0 1 879 334 Z" stroke="url(#clear-dark-bevel)" stroke-width="20"/>
+        <path d="M879 334 V690 A53 53 0 0 1 773 690 V334 A53 53 0 0 1 879 334 Z" stroke="url(#clear-dark-rim)" stroke-width="6"/>
+      </g>
+    </g>
+    <g id="e-top">
+      <path d="M206 281 H414 A53 53 0 0 1 414 387 H206 A53 53 0 0 1 206 281 Z" fill="url(#clear-dark-e-top-fill)"/>
+      <path d="M206 281 H414 A53 53 0 0 1 414 387 H206 A53 53 0 0 1 206 281 Z" fill="url(#clear-dark-reflection)"/>
+      <g clip-path="url(#clear-dark-e-top-outline)" fill="none">
+        <path d="M206 281 H414 A53 53 0 0 1 414 387 H206 A53 53 0 0 1 206 281 Z" stroke="url(#clear-dark-bevel)" stroke-width="20"/>
+        <path d="M206 281 H414 A53 53 0 0 1 414 387 H206 A53 53 0 0 1 206 281 Z" stroke="url(#clear-dark-rim)" stroke-width="6"/>
+      </g>
+    </g>
+    <g id="e-middle">
+      <path d="M205 459 H360 A53 53 0 0 1 360 565 H205 A53 53 0 0 1 205 459 Z" fill="url(#clear-dark-e-middle-fill)"/>
+      <path d="M205 459 H360 A53 53 0 0 1 360 565 H205 A53 53 0 0 1 205 459 Z" fill="url(#clear-dark-reflection)"/>
+      <g clip-path="url(#clear-dark-e-middle-outline)" fill="none">
+        <path d="M205 459 H360 A53 53 0 0 1 360 565 H205 A53 53 0 0 1 205 459 Z" stroke="url(#clear-dark-bevel)" stroke-width="20"/>
+        <path d="M205 459 H360 A53 53 0 0 1 360 565 H205 A53 53 0 0 1 205 459 Z" stroke="url(#clear-dark-rim)" stroke-width="6"/>
+      </g>
+    </g>
+    <g id="e-bottom">
+      <path d="M206 637 H414 A53 53 0 0 1 414 743 H206 A53 53 0 0 1 206 637 Z" fill="url(#clear-dark-e-bottom-fill)"/>
+      <path d="M206 637 H414 A53 53 0 0 1 414 743 H206 A53 53 0 0 1 206 637 Z" fill="url(#clear-dark-reflection)"/>
+      <g clip-path="url(#clear-dark-e-bottom-outline)" fill="none">
+        <path d="M206 637 H414 A53 53 0 0 1 414 743 H206 A53 53 0 0 1 206 637 Z" stroke="url(#clear-dark-bevel)" stroke-width="20"/>
+        <path d="M206 637 H414 A53 53 0 0 1 414 743 H206 A53 53 0 0 1 206 637 Z" stroke="url(#clear-dark-rim)" stroke-width="6"/>
+      </g>
+    </g>
+    <g id="h-bridge">
+      <path d="M630 459 H804 A53 53 0 0 1 804 565 H630 A53 53 0 0 1 630 459 Z" fill="url(#clear-dark-h-bridge-fill)"/>
+      <path d="M630 459 H804 A53 53 0 0 1 804 565 H630 A53 53 0 0 1 630 459 Z" fill="url(#clear-dark-reflection)"/>
+      <g clip-path="url(#clear-dark-h-bridge-outline)" fill="none">
+        <path d="M630 459 H804 A53 53 0 0 1 804 565 H630 A53 53 0 0 1 630 459 Z" stroke="url(#clear-dark-bevel)" stroke-width="20"/>
+        <path d="M630 459 H804 A53 53 0 0 1 804 565 H630 A53 53 0 0 1 630 459 Z" stroke="url(#clear-dark-rim)" stroke-width="6"/>
+      </g>
+    </g>
+  </g>
+</svg>

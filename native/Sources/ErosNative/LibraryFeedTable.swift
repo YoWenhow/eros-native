@@ -498,6 +498,10 @@ private struct LibraryFeedHostedRow: View {
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        // The user's drag takes over from the saved navigation viewport.
+        navigationViewport = nil
+        scheduledViewportRestore = nil
+
         if let pending = pendingScroll {
             stopObservingScrollPresentation()
             pendingScroll = nil
