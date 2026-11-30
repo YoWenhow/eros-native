@@ -99,7 +99,25 @@ public struct TagGroup: Codable, Equatable, Sendable {
     }
 }
 
+public struct GalleryInfoMetadata: Codable, Equatable, Sendable {
+    public let language: String?
+    public let fileSize: String?
+    public let favoriteCount: NonnegativeCount?
+    public let ratingCount: NonnegativeCount?
+    public let torrentCount: NonnegativeCount?
+
+    public init(language: String? = nil, fileSize: String? = nil, favoriteCount: NonnegativeCount? = nil,
+                ratingCount: NonnegativeCount? = nil, torrentCount: NonnegativeCount? = nil) {
+        self.language = language
+        self.fileSize = fileSize
+        self.favoriteCount = favoriteCount
+        self.ratingCount = ratingCount
+        self.torrentCount = torrentCount
+    }
+}
+
 public struct GalleryDetail: Codable, Equatable, Sendable {
+    public let infoMetadata: GalleryInfoMetadata?
     public let interaction: GalleryInteractionSnapshot?
     public let comments: CommentPage?
     public let summary: GallerySummary
@@ -109,7 +127,8 @@ public struct GalleryDetail: Codable, Equatable, Sendable {
     public let thumbnailPageCount: NonnegativeCount?
     public let availability: GalleryAvailability
     public let sourceTitles: GallerySourceTitles?
-    public init(summary: GallerySummary, originalTitle: String? = nil, translatedTitle: String? = nil, tags: [TagGroup] = [], thumbnailPageCount: NonnegativeCount? = nil, availability: GalleryAvailability = .unknown, sourceTitles: GallerySourceTitles? = nil, comments: CommentPage? = nil, interaction: GalleryInteractionSnapshot? = nil) {
+    public init(summary: GallerySummary, originalTitle: String? = nil, translatedTitle: String? = nil, tags: [TagGroup] = [], thumbnailPageCount: NonnegativeCount? = nil, availability: GalleryAvailability = .unknown, sourceTitles: GallerySourceTitles? = nil, comments: CommentPage? = nil, interaction: GalleryInteractionSnapshot? = nil, infoMetadata: GalleryInfoMetadata? = nil) {
+        self.infoMetadata = infoMetadata
         self.interaction = interaction
         self.comments = comments
         self.summary = summary
@@ -120,7 +139,7 @@ public struct GalleryDetail: Codable, Equatable, Sendable {
         self.availability = availability
         self.sourceTitles = sourceTitles
     }
-    private enum CodingKeys: String, CodingKey { case summary, originalTitle, translatedTitle, tags, thumbnailPageCount, availability, sourceTitles, comments, interaction }
+    private enum CodingKeys: String, CodingKey { case summary, originalTitle, translatedTitle, tags, thumbnailPageCount, availability, sourceTitles, comments, interaction, infoMetadata }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
@@ -132,7 +151,8 @@ public struct GalleryDetail: Codable, Equatable, Sendable {
             availability: try c.decode(GalleryAvailability.self, forKey: .availability),
             sourceTitles: try c.decodeIfPresent(GallerySourceTitles.self, forKey: .sourceTitles),
             comments: try c.decodeIfPresent(CommentPage.self, forKey: .comments),
-            interaction: try c.decodeIfPresent(GalleryInteractionSnapshot.self,forKey:.interaction)
+            interaction: try c.decodeIfPresent(GalleryInteractionSnapshot.self,forKey:.interaction),
+            infoMetadata: try c.decodeIfPresent(GalleryInfoMetadata.self, forKey: .infoMetadata)
         )
     }
 }

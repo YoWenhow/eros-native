@@ -43,7 +43,7 @@ struct LocalFavoritesView: View {
                     openGallery(GalleryDetailRoute(reference: reference, scope: model.scope, source: source, summary: item.summary))
                 } label: {
                     CompactGalleryRow(summary: item.summary, previews: previews, scope: model.scope, downloadStatus: status, detailSource: source)
-                        .modifier(GalleryCardStyle())
+                        .modifier(GalleryListRowStyle(showsSeparator: item.summary.reference.key != visibleItems.last?.summary.reference.key))
                 }.buttonStyle(.plain).galleryDownloadAccessibility(status).background(NativeMainScrollAnchor())
                 .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)

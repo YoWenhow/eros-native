@@ -21,7 +21,7 @@ private struct TagInfoSelection:Identifiable {
 struct TranslatedTagGroupView:View {
     let group:TagGroup
     let scope:SessionScope
-    @ScaledMetric(relativeTo: .caption) private var tagFontSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .caption) private var tagFontSize = DetailTagMetrics.fontSize
     @ScaledMetric(relativeTo: .caption) private var namespaceWidth: CGFloat = 90
     @Environment(\.openTagSearch) private var openTagSearch
     @ObservedObject private var preferences=PreferencesStore.shared
@@ -32,7 +32,7 @@ struct TranslatedTagGroupView:View {
     private var lookupID:TranslationLookupID { TranslationLookupID(keys:Array(keys.prefix(512)),version:catalog.installed?.hash) }
     var body:some View {
         let namespace = DetailTagNamespacePresentation(namespace: group.namespace, mode: preferences.value.tagTranslationDisplay)
-        HStack(alignment: .top, spacing: DetailTagSpacing.namespace) {
+        HStack(alignment: .top, spacing: DetailTagMetrics.namespace) {
             DetailTagNamespaceLayout(maximumWidth: namespaceWidth) {
                 Text(verbatim: namespace.text)
                     .font(.system(size:tagFontSize)).fixedSize(horizontal:false,vertical:true)
@@ -44,6 +44,7 @@ struct TranslatedTagGroupView:View {
                 ForEach(Array(group.tags.enumerated()),id:\.offset) { _,original in tagRow(original) }
             }.frame(maxWidth:.infinity,alignment:.leading)
         }
+        .foregroundStyle(.primary)
         .task(id:lookupID) {
             let result=await catalog.lookup(lookupID.keys)
             if !Task.isCancelled { snapshot=result }
@@ -64,7 +65,6 @@ struct TranslatedTagGroupView:View {
         }
         Text(verbatim:label).font(.system(size:tagFontSize)).fixedSize(horizontal:false,vertical:true)
             .padding(.horizontal,6).padding(.vertical,4)
-            .foregroundStyle(TagNamespaceColor.tagText)
             .background(TagNamespaceColor.tagBackground,in:RoundedRectangle(cornerRadius:8))
             .contentShape(RoundedRectangle(cornerRadius:8))
             .gesture(LongPressGesture(minimumDuration:0.45).exclusively(before:TapGesture()).onEnded { value in

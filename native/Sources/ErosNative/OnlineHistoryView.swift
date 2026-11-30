@@ -51,7 +51,8 @@ struct OnlineHistoryView: View {
                         Spacer()
                         Text(entry.progress.updatedAt, style: .relative)
                     }.font(.caption2).foregroundStyle(.secondary)
-                }.modifier(GalleryCardStyle()).background(NativeMainScrollAnchor())
+                }.modifier(GalleryListRowStyle(showsSeparator: entry.id != visibleItems.last?.id))
+                .background(NativeMainScrollAnchor())
                 .background {
                     // Same background action pattern as downloads: gaps and progress continue reading.
                     Button { openReader(.online(entry.summary.reference, nil, scope)) } label: {

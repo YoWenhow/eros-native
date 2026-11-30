@@ -63,7 +63,30 @@ public struct GalleryDetailParser: Sendable {
                 availability: metadata["Visible:"] == "Yes" ? .available : .unknown,
                 sourceTitles: sourceTitles,
                 comments: try? GalleryCommentsParser().parse(html: String(decoding: response.body, as: UTF8.self),baseURL:response.finalURL),
-                interaction: try? GalleryInteractionParser().snapshot(response,request:GalleryRequest(reference:reference,scope:response.scope)))
+                interaction: try? GalleryInteractionParser().snapshot(response,request:GalleryRequest(reference:reference,scope:response.scope)),
+                infoMetadata: try Self.infoMetadata(doc, table: metadata))
         }
+    }
+
+    private static func infoMetadata(_ doc: Document, table: [String: String]) throws -> GalleryInfoMetadata {
+        let favorite = table["Favorited:"]
+        let favoriteCount: NonnegativeCount? = switch favorite?.lowercased() {
+        case "never": try NonnegativeCount(0)
+        case "once": try NonnegativeCount(1)
+        default: try infoCount(favorite, pattern: #"^\#(countPattern)(?:\s+times?)?$"#)
+        }
+        let rating = try HTMLParsing.text(doc.select("#rating_count").first())
+        let downloads = try HTMLParsing.text(doc.select("#gd5").first())
+        return try GalleryInfoMetadata(language: table["Language:"], fileSize: table["File Size:"],
+            favoriteCount: favoriteCount, ratingCount: infoCount(rating, pattern: #"^\#(countPattern)$"#),
+            torrentCount: infoCount(downloads, pattern: #"\bTorrent\s+Download\s*\(\s*\#(countPattern)\s*\)"#))
+    }
+
+    private static let countPattern = #"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)"#
+
+    private static func infoCount(_ text: String?, pattern: String) throws -> NonnegativeCount? {
+        guard let text, let number = try HTMLParsing.capture(text, pattern),
+              let value = Int(number.replacingOccurrences(of: ",", with: "")) else { return nil }
+        return try NonnegativeCount(value)
     }
 }

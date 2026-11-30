@@ -45,7 +45,7 @@ struct LibraryFeedRow: Identifiable, Equatable {
         case error(AppError, busy: Bool)
         case rules(AccountID, hidden: Int, revealed: Bool, error: String?)
         case downloadUnavailable
-        case gallery(GallerySummary, SessionScope, GalleryDownloadStatus?)
+        case gallery(GallerySummary, SessionScope, GalleryDownloadStatus?, showsSeparator: Bool)
         case footer(LibraryPaginationRow)
     }
     let id: ID

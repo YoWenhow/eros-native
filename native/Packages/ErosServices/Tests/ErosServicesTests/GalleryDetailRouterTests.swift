@@ -15,7 +15,10 @@ private actor RoutedDetailRepository: GalleryRepository {
     func detail(request: GalleryRequest) throws -> GalleryDetail {
         detailSites.append(request.scope.storage.site)
         if let failure { throw failure }
-        return GalleryDetail(summary: try GallerySummary(reference: request.reference, title: "Synthetic detail"))
+        let summary = try GallerySummary(reference: request.reference, title: "Synthetic detail")
+        let info = GalleryInfoMetadata(language: request.scope.storage.site == .eh ? "Japanese" : "English",
+            favoriteCount: try NonnegativeCount(7))
+        return GalleryDetail(summary: summary, infoMetadata: info)
     }
 
     func thumbnails(request: ReaderPagesRequest) throws -> PagedResult<GalleryThumbnail> {
@@ -49,6 +52,8 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
         await model.load(reference: reference, scope: scope)
         XCTAssertEqual(model.detailSite, .eh)
         XCTAssertEqual(model.detail?.summary.reference, reference)
+        XCTAssertEqual(model.detail?.infoMetadata?.language, "Japanese")
+        XCTAssertEqual(model.detail?.infoMetadata?.favoriteCount?.value, 7)
         XCTAssertEqual(model.context?.scope, scope)
         let ehRequests = await eh.detailSites, ehPreviews = await eh.previewSites, exRequests = await ex.detailSites
         XCTAssertEqual(ehRequests, [.eh])
@@ -65,6 +70,7 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
         let model = GalleryDetailViewModel(repository: ex, router: router)
         await model.load(reference: reference, scope: scope)
         XCTAssertEqual(model.detailSite, .ex)
+        XCTAssertEqual(model.detail?.infoMetadata?.language, "English")
         await model.load(reference: reference, scope: scope)
         let ehRequests = await eh.detailSites, exRequests = await ex.detailSites, exPreviews = await ex.previewSites
         XCTAssertEqual(ehRequests, [.eh])

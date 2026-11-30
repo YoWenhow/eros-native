@@ -39,7 +39,13 @@ struct GalleryCommentsView: View {
                             Task { await mutations?.vote(id:comment.id,direction:direction) }
                         } reply: {
                             Task { if await mutations?.prepareReply(commentID:comment.id) == true { showComposer=true } }
-                        }.environment(\.openURL,OpenURLAction {url in
+                        }
+                        .overlay(alignment: .bottom) {
+                            if comment.id != page.items.last?.id {
+                                Divider().padding(.horizontal).accessibilityHidden(true).allowsHitTesting(false)
+                            }
+                        }
+                        .environment(\.openURL,OpenURLAction {url in
                             switch CommentLinkPolicy.action(url) {
                             case .gallery:openGalleryLink(url);return .handled
                             case .browser(let safe):return .systemAction(safe)
@@ -157,6 +163,5 @@ private struct CommentRow: View {
                 Button(expanded ? "收起" : "展开全文") { expanded.toggle() }.font(.caption)
             }
         }.frame(maxWidth:.infinity,alignment:.leading).padding()
-            .background(.background,in:RoundedRectangle(cornerRadius:16))
     }
 }

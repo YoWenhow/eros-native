@@ -1,6 +1,7 @@
 import SwiftUI
 
-enum DetailTagSpacing {
+enum DetailTagMetrics {
+    static let fontSize: CGFloat = 13
     static let tag: CGFloat = 4
     static let namespace = 3 * tag
 }
@@ -28,9 +29,9 @@ struct TagWrappingLayout: Layout {
         for view in views {
             let natural = view.sizeThatFits(.unspecified)
             let size = view.sizeThatFits(ProposedViewSize(width:min(width,natural.width),height:nil))
-            if x > 0 && x + size.width > width { y += height + DetailTagSpacing.tag; x = 0; height = 0 }
+            if x > 0 && x + size.width > width { y += height + DetailTagMetrics.tag; x = 0; height = 0 }
             result.append(CGRect(x:x,y:y,width:min(width,size.width),height:size.height))
-            x += size.width + DetailTagSpacing.tag; height = max(height,size.height)
+            x += size.width + DetailTagMetrics.tag; height = max(height,size.height)
         }
         return (result,result.isEmpty ? 0 : y+height)
     }
@@ -60,6 +61,6 @@ enum TagNamespaceColor {
             return UIColor(red:CGFloat((rgb >> 16)&255)/255,green:CGFloat((rgb >> 8)&255)/255,blue:CGFloat(rgb&255)/255,alpha:1)
         })
     }
-    static var tagBackground: Color { Color(uiColor:UIColor { $0.userInterfaceStyle == .dark ? .secondaryLabel : UIColor(white:238.0/255,alpha:1) }) }
-    static var tagText: Color { Color(uiColor:UIColor { $0.userInterfaceStyle == .dark ? .systemGray4 : UIColor(white:80.0/255,alpha:1) }) }
+    // An adaptive gray fill gives the Flutter palette similar separation on the flat grouped surface.
+    static let tagBackground = Color(uiColor: .tertiarySystemFill)
 }

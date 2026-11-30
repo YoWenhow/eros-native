@@ -16,10 +16,10 @@ struct CompactGalleryRow: View {
     }
 
     func label(title: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: GalleryListRowStyle.spacing) {
             GalleryCoverSource(source: detailSource) {
                 CompactGalleryCover(summary: summary, previews: previews, scope: scope)
-            }.frame(width: 108, height: 144)
+            }.frame(width: GalleryListRowStyle.coverWidth, height: 144)
             CompactGalleryInfo(summary: summary, title: title, downloadStatus: downloadStatus)
         }.accessibilityElement(children: .combine).contentShape(Rectangle())
     }
@@ -37,11 +37,11 @@ struct CompactHistoryRow: View {
     @ObservedObject private var preferences = PreferencesStore.shared
     var body: some View {
         let title = entry.summary.displayTitle(preferred: preferences.value.galleryTitleStyle)
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: GalleryListRowStyle.spacing) {
             Button(action: openCover) {
                 GalleryCoverSource(source: detailSource) {
                     CompactGalleryCover(summary: entry.summary, previews: previews, scope: scope)
-                }.frame(width: 108, height: 144)
+                }.frame(width: GalleryListRowStyle.coverWidth, height: 144)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("打开画廊详情：" + title)
             Button(action: openReader) {
@@ -59,7 +59,7 @@ private struct CompactGalleryCover: View {
     let scope: SessionScope
     var body: some View {
         OnlinePreview(url: summary.coverURL, loader: previews, scope: scope)
-            .frame(width: 108, height: 144).clipped().accessibilityHidden(true).id(scope)
+            .frame(width: GalleryListRowStyle.coverWidth, height: 144).clipped().accessibilityHidden(true).id(scope)
     }
 }
 
@@ -139,11 +139,11 @@ struct CompactDownloadRow: View {
     }
 
     private func row(title: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: GalleryListRowStyle.spacing) {
             Button(action: openCover) {
                 GalleryCoverSource(source: galleryDetailSource) {
                     LocalDownloadCover(item: item, coordinator: coordinator, scope: scope)
-                }.frame(width: 108, height: 150).contentShape(Rectangle())
+                }.frame(width: GalleryListRowStyle.coverWidth, height: 150).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .allowsHitTesting(!selecting)
@@ -217,21 +217,21 @@ struct CompactDownloadRow: View {
                         if item.state == .completed {
                             Image(systemName:item.sourceKind == .archive ? "archivebox.fill" : "checkmark.circle.fill")
                                 .font(.title2).foregroundStyle(.green)
-                                .frame(width:44,height:44)
+                                .frame(width: GalleryListRowStyle.controlWidth, height: 44)
                                 .accessibilityLabel(item.sourceKind == .archive ? "归档下载完成" : "下载完成")
                         } else {
                             Button(action:control) {
                                 Group {
                                     if controlBusy { ProgressView() }
                                     else { Image(systemName:DownloadStateMachine.restartable(item.state) ? "pause.fill" : "play.fill") }
-                                }.frame(width:44,height:44)
+                                }.frame(width: GalleryListRowStyle.controlWidth, height: 44)
                             }.buttonStyle(.plain).foregroundStyle(.tint)
                                 .accessibleGlass(in:Circle()).disabled(controlBusy)
                                 .accessibilityLabel(DownloadStateMachine.restartable(item.state) ? "暂停下载" : "继续下载")
                         }
                     }.contentShape(Rectangle()).onTapGesture { }
                     Spacer(minLength:0)
-                }.frame(width:44,height:150)
+                }.frame(width: GalleryListRowStyle.controlWidth, height: 150)
             }
         }
         .contentShape(Rectangle())

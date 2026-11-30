@@ -51,7 +51,9 @@ struct OnlineDetailView: View {
     @ObservedObject private var rules = LocalRulesCatalog.shared
     @ObservedObject private var preferences = PreferencesStore.shared
     @State private var temporarilyVisible = false
-    @State private var websiteFavorite:Bool?
+    @State private var websiteFavorite: GalleryInformation.WebsiteFavorite?
+    @State private var websiteFavoriteRefresh = UUID()
+    @State private var selectedInformation: GalleryInformation?
     @State private var downloadState:DownloadJobState?
     @Environment(\.scenePhase) private var phase
     @Environment(\.openReader) private var openReader
@@ -69,8 +71,9 @@ struct OnlineDetailView: View {
     @State private var autoLoadingThumbnails = false
     @State private var autoThumbnailTask: Task<Void, Never>?
     @ScaledMetric(relativeTo: .footnote) private var footerMessageHeight: CGFloat = 36
+    @ScaledMetric(relativeTo: .caption) private var tagFontSize = DetailTagMetrics.fontSize
     @State private var savedPage: PageIndex?
-    @State private var showInteractions = false
+    @State private var interactionSheet: GalleryInteractionSheet.Destination?
     @State private var showRemoteFavorite = false
     @State private var localFavorites: LocalFavoritesViewModel
     init(services: AppContainer, previews: PreviewImageLoader, route: GalleryDetailRoute,
@@ -94,6 +97,11 @@ struct OnlineDetailView: View {
               rules.snapshots[scope.storage.accountID] != nil,
               !rules.decision(summary, account: scope.storage.accountID).hidden else { return nil }
         return summary
+    }
+
+    private var galleryURL: URL? {
+        guard let request = try? GalleryRequest(reference: reference, scope: scope) else { return nil }
+        return try? EndpointBuilder().detail(request).url
     }
 
     var body: some View {
@@ -134,6 +142,9 @@ struct OnlineDetailView: View {
                 loadStatus
             }
         }
+        .fullScreenCover(item: $selectedInformation) { information in
+            GalleryInfoView(information: information, websiteFavorite: $websiteFavorite)
+        }
         .sheet(item:$downloadSheet) { selected in
             switch selected {
             case .destination:
@@ -147,10 +158,11 @@ struct OnlineDetailView: View {
                 }
             }
         }
-        .sheet(isPresented:$showInteractions) {
-            if let request=try? GalleryRequest(reference:reference,scope:scope) {
-                GalleryInteractionSheet(request:request,services:services,snapshot:model.detail?.interaction) { value,failed in
-                    model.acceptInteractionReadback(value,scope:scope,metadataSaveFailed:failed)
+        .sheet(item: $interactionSheet) { destination in
+            if let request = try? GalleryRequest(reference: reference, scope: scope) {
+                GalleryInteractionSheet(destination: destination, request: request, services: services,
+                    snapshot: model.detail?.interaction) { value, failed in
+                    model.acceptInteractionReadback(value, scope: scope, metadataSaveFailed: failed)
                 }
             }
         }
@@ -158,9 +170,13 @@ struct OnlineDetailView: View {
         .task(id: scope.storage.accountID) { await LocalRulesCatalog.shared.load(scope.storage.accountID) }
         .navigationTitle("画廊详情").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if let request = try? GalleryRequest(reference: reference, scope: scope),
-                   let url = try? EndpointBuilder().detail(request).url {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if model.detail != nil, !readOnly, !showsBlockedNotice {
+                    Button { interactionSheet = .tags } label: {
+                        Label("标签", systemImage: "tag").labelStyle(.iconOnly)
+                    }
+                }
+                if let url = galleryURL {
                     ShareLink(item: url) {
                         Label("分享画廊", systemImage: "square.and.arrow.up")
                     }
@@ -176,7 +192,9 @@ struct OnlineDetailView: View {
         }
         .task { await observeReadingProgress() }
         .task { await localFavorites.load() }
-        .task { if !readOnly { await refreshWebsiteFavorite() } }
+        .task(id: websiteFavoriteRefresh) {
+            if !readOnly { await refreshWebsiteFavorite() }
+        }
         .task(id:phase) {
             guard phase == .active else { return }
             while !Task.isCancelled {
@@ -189,7 +207,11 @@ struct OnlineDetailView: View {
                 } catch { return }
             }
         }
-        .sheet(isPresented: $showRemoteFavorite,onDismiss:{ Task { await refreshWebsiteFavorite() } }) { if let request = try? GalleryRequest(reference: reference, scope: scope) { RemoteFavoriteEditorView(repository: services.remoteFavorites, request: request) } }
+        .sheet(isPresented: $showRemoteFavorite, onDismiss: { websiteFavoriteRefresh = UUID() }) {
+            if let request = try? GalleryRequest(reference: reference, scope: scope) {
+                RemoteFavoriteEditorView(repository: services.remoteFavorites, request: request)
+            }
+        }
         .nativeTabPage(routeID: route.id, nonScrolling: model.detail == nil || showsBlockedNotice)
     }
     private func observeReadingProgress() async {
@@ -271,43 +293,87 @@ struct OnlineDetailView: View {
                 Text(verbatim: secondary).font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
+            if let detail {
+                let information = GalleryInformation(detail: detail, url: galleryURL)
+                GalleryInfoBar(information: information) { selectedInformation = information }
+            }
+            ratingRow(summary)
+        }.padding(10)
+    }
+
+    private func ratingRow(_ summary: GallerySummary) -> some View {
+        let rating = HStack {
+            if let value = summary.rating {
+                GalleryStars(rating: value)
+                Text(String(format: "%.1f", value)).foregroundStyle(.secondary)
+            }
+        }
+        let dateAndCategory = HStack {
+            if let postedAt = summary.postedAt {
+                let date = postedAt.formatted(.iso8601.year().month().day())
+                Text(date).monospacedDigit()
+                    .accessibilityLabel("发布日期 \(date)")
+            }
+            if let category = summary.category {
+                GalleryCategoryBadge(category: category, fontSize: tagFontSize)
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
             HStack {
-                if let rating = summary.rating {
-                    GalleryStars(rating: rating)
-                    Text(String(format: "%.1f", rating)).font(.caption).foregroundStyle(.secondary)
+                rating
+                Spacer(minLength: 8)
+                dateAndCategory
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                rating
+                dateAndCategory
+            }
+        }
+        .font(.system(size: tagFontSize))
+    }
+
+    private var detailActions: some View {
+        HStack(alignment: .top, spacing: 8) {
+            if !readOnly {
+                Button { interactionSheet = .rating } label: {
+                    actionLabel("评分", icon: "star")
                 }
-                if detail != nil, !readOnly { Button("评分与标签") { showInteractions = true }.font(.caption) }
-                Spacer()
-                if let count = summary.pageCount { Text("\(count.value) 页").font(.caption) }
-                if let category = summary.category { GalleryCategoryBadge(category: category) }
             }
-            if let origin = model.detailSite, origin != scope.storage.site {
-                Text("详情来源 · \(origin.rawValue.uppercased())").font(.caption).foregroundStyle(.secondary)
+            if downloads != nil {
+                Button { if downloadSheet == nil { downloadSheet = .destination } } label: {
+                    actionLabel(downloadAppearance.title, icon: downloadAppearance.icon)
+                }
+                Button { if downloadSheet == nil { downloadSheet = .archiveQuote } } label: {
+                    actionLabel("归档下载", icon: "archivebox")
+                }
             }
-        }.modifier(GalleryCardStyle())
+            NavigationLink(value: OnlineRoute.comments(reference, scope)) {
+                actionLabel("评论", icon: "text.bubble")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+        .foregroundStyle(.tint)
+    }
+
+    private func actionLabel(_ title: String, icon: String) -> some View {
+        VStack(spacing: 7) {
+            Image(systemName: icon).font(.title2).accessibilityHidden(true)
+            Text(title).font(.caption).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(minWidth: 44, maxWidth: 88, minHeight: 60)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder private func detailContent(_ detail: GalleryDetail) -> some View {
-        if downloads != nil {
-            HStack {
-                Button { if downloadSheet == nil { downloadSheet = .destination } } label: {
-                    VStack(spacing:7) { Image(systemName:downloadAppearance.icon).font(.title2); Text(downloadAppearance.title).font(.caption) }
-                        .frame(minWidth:88,minHeight:60).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.tint)
-                Button { if downloadSheet == nil { downloadSheet = .archiveQuote } } label: {
-                    VStack(spacing:7) { Image(systemName:"archivebox").font(.title2); Text("归档下载").font(.caption) }
-                        .frame(minWidth:88,minHeight:60).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.tint)
-                Spacer()
-            }
-        }
+        detailActions
         if model.metadataSaveFailed { Text("下载标签未能保存，稍后可刷新详情重试。").font(.footnote).foregroundStyle(.secondary) }
         if localFavorites.error != nil { Text("本地收藏保存或读取失败，请重试。").font(.footnote).foregroundStyle(.secondary) }
         VStack(alignment:.leading,spacing:8) {
             ForEach(Array(detail.tags.enumerated()),id:\.offset) { _,group in TranslatedTagGroupView(group:group,scope:scope) }
-        }.modifier(GalleryCardStyle())
+        }.padding(10)
         if readOnly { Text("跨站浏览。可在「设置 → 当前账号」切换至此站点，再进行网站操作或下载。").font(.footnote).foregroundStyle(.secondary) }
-        NavigationLink(value:OnlineRoute.comments(reference,scope)) { Label("评论",systemImage:"text.bubble") }
         Text("页面预览").font(.title3.bold())
         thumbnailGrid
         thumbnailFooter
@@ -377,11 +443,16 @@ struct OnlineDetailView: View {
         }.buttonStyle(.plain)
     }
     private func refreshWebsiteFavorite() async {
+        let ticket = websiteFavoriteRefresh
         do {
-            let form=try await services.remoteFavorites.popup(request:GalleryRequest(reference:reference,scope:scope))
-            guard !Task.isCancelled,try await services.sessions.current().scope == scope else { return }
-            websiteFavorite=form.isFavorite
-        } catch { websiteFavorite=nil }
+            let form = try await services.remoteFavorites.popup(request: GalleryRequest(reference: reference, scope: scope))
+            guard try await services.sessions.current().scope == scope,
+                  !Task.isCancelled, websiteFavoriteRefresh == ticket else { return }
+            let groupTitle = form.selectedGroup.flatMap { id in form.groups.first { $0.id == id }?.title }
+            websiteFavorite = GalleryInformation.WebsiteFavorite(isFavorite: form.isFavorite, groupTitle: groupTitle)
+        } catch {
+            if !Task.isCancelled, websiteFavoriteRefresh == ticket { websiteFavorite = nil }
+        }
     }
     private var downloadAppearance:(icon:String,title:String) {
         switch downloadState {
@@ -402,8 +473,8 @@ struct OnlineDetailView: View {
             .accessibilityLabel(localFavorites.contains(reference.key.galleryID) ? "移除本地收藏" : "加入本地收藏")
             .disabled(localFavorites.loading || localFavorites.pending.contains(reference.key.galleryID))
         if !readOnly { Button { showRemoteFavorite=true } label: {
-            VStack(spacing:2) { Image(systemName:websiteFavorite == true ? "heart.circle.fill" : "heart.circle"); Text("网站").font(.caption2) }.frame(minWidth:38,minHeight:44)
-        }.buttonStyle(.plain).foregroundStyle(.pink).accessibilityLabel(websiteFavorite == true ? "已加入网站收藏" : "网站收藏") }
+            VStack(spacing:2) { Image(systemName:websiteFavorite?.isFavorite == true ? "heart.circle.fill" : "heart.circle"); Text("网站").font(.caption2) }.frame(minWidth:38,minHeight:44)
+        }.buttonStyle(.plain).foregroundStyle(.pink).accessibilityLabel(websiteFavorite?.isFavorite == true ? "已加入网站收藏" : "网站收藏") }
     }
     @ViewBuilder private var readButton:some View {
         if let savedPage {

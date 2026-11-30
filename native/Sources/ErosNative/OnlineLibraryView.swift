@@ -857,8 +857,8 @@ struct OnlineFeedView: View {
             }
             ForEach(visibleItems, id: \.reference.key) { summary in
                 if let scope = feed.context?.scope {
-                    galleryButton(summary, scope: scope,
-                        status: rowStatuses[summary.reference.key.galleryID])
+                    galleryButton(summary, scope: scope, status: rowStatuses[summary.reference.key.galleryID],
+                        showsSeparator: summary.reference.key != visibleItems.last?.reference.key)
                     .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                     .listRowSeparator(.hidden).listRowBackground(Color.clear)
                     .background {
@@ -912,9 +912,11 @@ struct OnlineFeedView: View {
         }
         if let scope = feed.context?.scope {
             let statuses = galleryDownloads.rowStatuses(scope: scope)
+            let lastGallery = items.last?.reference.key
             rows.append(contentsOf: items.map { summary in
-                let status = statuses[summary.reference.key.galleryID]
-                return .init(id: .gallery(summary.reference.key), value: .gallery(summary, scope, status))
+                let key = summary.reference.key
+                let status = statuses[key.galleryID]
+                return .init(id: .gallery(key), value: .gallery(summary, scope, status, showsSeparator: key != lastGallery))
             })
         }
         if feed.hasLoaded {
@@ -937,8 +939,8 @@ struct OnlineFeedView: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 8)
         case .downloadUnavailable:
             GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).padding(.horizontal, 12).padding(.vertical, 8)
-        case let .gallery(summary, scope, status):
-            galleryButton(summary, scope: scope, status: status)
+        case let .gallery(summary, scope, status, showsSeparator):
+            galleryButton(summary, scope: scope, status: status, showsSeparator: showsSeparator)
                 .padding(.horizontal, 12).padding(.vertical, 4)
         case let .footer(state):
             paginationFooter(state).padding(.horizontal).padding(.vertical, 8)
@@ -964,28 +966,29 @@ struct OnlineFeedView: View {
         }.accessibilityElement(children: .contain)
     }
     @ViewBuilder private func galleryButton(_ summary: GallerySummary, scope: SessionScope,
-                                            status: GalleryDownloadStatus?) -> some View {
+                                            status: GalleryDownloadStatus?, showsSeparator: Bool) -> some View {
         let source = DetailTransitionSource(item: .gallery(summary.reference.key), namespace: detailNamespace)
         let row = CompactGalleryRow(summary: summary, previews: previews, scope: scope, downloadStatus: status, detailSource: source)
         if libraryActions != nil {
             GalleryTitleView(summary: summary, scope: scope, titleAndSource: { title, sourceTitles in
                 let snapshot = sourceTitles.flatMap { try? summary.withSourceTitles($0) } ?? summary
-                galleryButton(snapshot, scope: scope, source: source, status: status, label: row.label(title: title))
+                galleryButton(snapshot, scope: scope, source: source, status: status,
+                    showsSeparator: showsSeparator, label: row.label(title: title))
             })
         } else {
-            galleryButton(summary, scope: scope, source: source, status: status, label: row)
+            galleryButton(summary, scope: scope, source: source, status: status, showsSeparator: showsSeparator, label: row)
         }
     }
 
     private func galleryButton(_ summary: GallerySummary, scope: SessionScope, source: DetailTransitionSource,
-                               status: GalleryDownloadStatus?, label: some View) -> some View {
+                               status: GalleryDownloadStatus?, showsSeparator: Bool, label: some View) -> some View {
         Button {
             onResultTap?()
             openGallery(GalleryDetailRoute(reference: summary.reference, scope: scope, source: source, summary: summary,
                 waitsForInitialJapaneseTitle: libraryActions != nil,
                 prepareNavigation: { [libraryActions] in libraryActions?.prepareNavigation() }))
         } label: {
-            label.modifier(GalleryCardStyle())
+            label.modifier(GalleryListRowStyle(showsSeparator: showsSeparator))
         }.buttonStyle(.plain).galleryDownloadAccessibility(status)
     }
     private func paginationRow(lastPageHidden: Bool) -> LibraryPaginationRow {

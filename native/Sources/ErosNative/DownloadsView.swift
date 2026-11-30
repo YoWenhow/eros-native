@@ -112,6 +112,7 @@ struct DownloadsView: View {
 
     private var downloadList: some View {
         let hidden = Set(queriedItems.filter { rules.decision($0.summary, account: scope.storage.accountID).hidden }.map(\.jobID))
+        let items = presentedItems
         return List(selection: Binding(get: { model.selection }, set: { ids in
             if selecting, !deletingSelection { model.setSelection(ids) }
         })) {
@@ -141,7 +142,7 @@ struct DownloadsView: View {
                     .listRowSeparator(.hidden).listRowBackground(Color.clear)
                     .selectionDisabled()
             }
-            ForEach(presentedItems,id:\.jobID) { item in
+            ForEach(items,id:\.jobID) { item in
                 let detailSource = DetailTransitionSource(item: .download(item.jobID), namespace: detailNamespace)
                 let gallerySource = DetailTransitionSource(item: .download(item.jobID), namespace: galleryNamespace)
                 CompactDownloadRow(item: item, coordinator: coordinator, scope: scope, selecting: selecting,
@@ -149,8 +150,8 @@ struct DownloadsView: View {
                     let reference = item.summary.reference.onSite(scope.storage.site)
                     openGallery(GalleryDetailRoute(reference: reference, scope: scope, source: gallerySource, download: item))
                 }, openReader: { open(item) }, controlBusy: model.busyIDs.contains(item.jobID), control: { operate(item) })
-                .modifier(GalleryCardStyle()).detailTransitionSource(detailSource).background(NativeMainScrollAnchor())
-                .contentShape(RoundedRectangle(cornerRadius: 14))
+                .modifier(GalleryListRowStyle(showsSeparator: item.jobID != items.last?.jobID, hasTrailingControl: !selecting))
+                .detailTransitionSource(detailSource).background(NativeMainScrollAnchor())
                 .background {
                     if !selecting {
                         Button { open(item) } label: {

@@ -3,6 +3,14 @@ import ErosCore
 import ErosServices
 
 struct GalleryInteractionSheet: View {
+    enum Destination: String, Identifiable {
+        case rating = "评分"
+        case tags = "标签"
+
+        var id: String { rawValue }
+    }
+
+    private let destination: Destination
     @State private var model: GalleryInteractionModel
     @State private var rating=0
     @State private var namespace="artist"
@@ -10,9 +18,12 @@ struct GalleryInteractionSheet: View {
     @State private var resolving=false
     @Environment(\.dismiss) private var dismiss
     let onReadback: (GalleryDetail,Bool) -> Void
-    init(request: GalleryRequest,services: AppContainer,snapshot: GalleryInteractionSnapshot?,onReadback: @escaping (GalleryDetail,Bool)->Void) {
-        _model=State(initialValue:GalleryInteractionModel(request:request,service:services.galleryInteractions,sessions:services.sessions,snapshot:snapshot))
-        self.onReadback=onReadback
+    init(destination: Destination, request: GalleryRequest, services: AppContainer, snapshot: GalleryInteractionSnapshot?,
+         onReadback: @escaping (GalleryDetail, Bool) -> Void) {
+        self.destination = destination
+        _model = State(initialValue: GalleryInteractionModel(request: request, service: services.galleryInteractions,
+            sessions: services.sessions, snapshot: snapshot))
+        self.onReadback = onReadback
     }
     private var tag:TagMutation? { try? TagMutation(namespace:namespace,original:original,direction:1) }
     var body:some View {
@@ -22,17 +33,20 @@ struct GalleryInteractionSheet: View {
                 if !model.message.isEmpty { Section { Text(model.message).foregroundStyle(.secondary) } }
                 if model.metadataSaveFailed { Text("网站数据已读回，下载标签尚未保存，请刷新详情重试。").font(.footnote).foregroundStyle(.secondary) }
                 if model.unresolved { verification }
-                ratingSection
-                tagSection
+                switch destination {
+                case .rating: ratingSection
+                case .tags: tagSection
+                }
                 if model.busy { ProgressView("正在等待网站响应…") }
             }
-            .navigationTitle("评分与标签").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(destination.rawValue).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button(model.busy ? "结束等待" : "关闭") { if model.busy { model.cancel() } else { dismiss() } } }
                 ToolbarItem(placement:.confirmationAction) { Button("刷新") { Task { await model.refresh() } }.disabled(model.busy || !model.loaded) }
             }
             .task {
                 await model.load()
+                guard !Task.isCancelled else { return }
                 if let value=model.snapshot?.personalRating { rating=Int(value*2) }
                 if let action=model.record?.action,model.unresolved {
                     switch action { case .rating(let value): rating=value.steps
@@ -58,7 +72,7 @@ struct GalleryInteractionSheet: View {
         }
     }
     private var ratingSection:some View {
-        Section("画廊评分") {
+        Section {
             if let average=model.snapshot?.averageRating { Text(String(format:"网站平均分：%.2f",average)) }
             if let value=model.snapshot?.personalRating { Text(String(format:"我的评分：%.1f 星",value)) }
             else { Text(model.snapshot?.hasPersonalRating == false ? "尚未评分" : "个人评分暂未识别").foregroundStyle(.secondary) }

@@ -359,6 +359,76 @@ final class ParsingTests: XCTestCase {
         let saved = try JSONDecoder().decode(GallerySummary.self, from: JSONEncoder().encode(detail.summary))
         XCTAssertEqual(saved.listTags?.first?.tags, ["japanese"])
     }
+    func testDetailGalleryInformationUsesSiteMetadataAndDecodesEarlierDetails() throws {
+        let f = try load("detail-basic")
+        let html = f.html
+            .replacingOccurrences(of: "<td>Japanese</td>", with: "<td>Japanese <span>TR</span></td>")
+            .replacingOccurrences(of: "<tr><td>Visible:", with: """
+                <tr><td>File Size:</td><td>148.2 MB</td></tr>
+                <tr><td>Favorited:</td><td>1,234 times</td></tr><tr><td>Visible:
+                """)
+            .replacingOccurrences(of: "<span id=\"rating_label\">", with: """
+                <span id="rating_count">5,678</span><span id="rating_label">
+                """)
+            .replacingOccurrences(of: "</body>", with: """
+                <div id="gd5"><span>Torrent Download (0)</span></div></body>
+                """)
+        let detail = try GalleryDetailParser(policy: policy).parse(response(f, html: html), reference: ref())
+        let info = try XCTUnwrap(detail.infoMetadata)
+        XCTAssertEqual(info.language, "Japanese TR")
+        XCTAssertEqual(info.fileSize, "148.2 MB")
+        XCTAssertEqual(info.favoriteCount?.value, 1234)
+        XCTAssertEqual(info.ratingCount?.value, 5678)
+        XCTAssertEqual(detail.summary.pageCount?.value, 3)
+        XCTAssertEqual(info.torrentCount?.value, 0)
+
+        let encoded = try JSONEncoder().encode(detail)
+        XCTAssertEqual(try JSONDecoder().decode(GalleryDetail.self, from: encoded), detail)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "infoMetadata")
+        let restored = try JSONDecoder().decode(GalleryDetail.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(restored.infoMetadata)
+        XCTAssertEqual(restored.summary, detail.summary)
+    }
+
+    func testDetailGalleryInformationDistinguishesMissingFromZero() throws {
+        let f = try load("detail-basic")
+        let parser = GalleryDetailParser(policy: policy)
+        let missing = try XCTUnwrap(parser.parse(f.response, reference: ref()).infoMetadata)
+        XCTAssertNil(missing.fileSize)
+        XCTAssertNil(missing.favoriteCount)
+        XCTAssertNil(missing.ratingCount)
+        XCTAssertNil(missing.torrentCount)
+
+        for (favorite, expected) in [("Never", 0), ("Once", 1), ("1 time", 1), ("1234 times", 1234)] {
+            let html = f.html
+                .replacingOccurrences(of: "<tr><td>Visible:", with: """
+                    <tr><td>Favorited:</td><td>\(favorite)</td></tr><tr><td>Visible:
+                    """)
+                .replacingOccurrences(of: "<span id=\"rating_label\">", with: """
+                    <span id="rating_count">0</span><span id="rating_label">
+                    """)
+                .replacingOccurrences(of: "</body>", with: """
+                    <div id="gd5"><a href="#">Torrent Download (2)</a></div></body>
+                    """)
+            let info = try XCTUnwrap(parser.parse(response(f, html: html), reference: ref()).infoMetadata)
+            XCTAssertEqual(info.favoriteCount?.value, expected)
+            XCTAssertEqual(info.ratingCount?.value, 0)
+            XCTAssertEqual(info.torrentCount?.value, 2)
+        }
+
+        let malformed = f.html
+            .replacingOccurrences(of: "<tr><td>Visible:", with: """
+                <tr><td>Favorited:</td><td>-5 times</td></tr><tr><td>Visible:
+                """)
+            .replacingOccurrences(of: "<span id=\"rating_label\">", with: """
+                <span id="rating_count">1,2</span><span id="rating_label">
+                """)
+        let info = try XCTUnwrap(parser.parse(response(f, html: malformed), reference: ref()).infoMetadata)
+        XCTAssertNil(info.favoriteCount)
+        XCTAssertNil(info.ratingCount)
+    }
+
     func testDetailReferenceMismatchAndTitleFallback() throws {
         let f = try load("detail-basic")
         XCTAssertThrowsError(try GalleryDetailParser(policy: policy).parse(response(f, url: "https://eh.example.invalid/g/43/synthetictoken/"), reference: ref()))

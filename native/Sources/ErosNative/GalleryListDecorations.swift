@@ -23,11 +23,17 @@ struct GalleryCategoryBadge: View {
     let category: String
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .caption2) private var fontSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var defaultFontSize: CGFloat = 10
+    private let fontSize: CGFloat?
+
+    init(category: String, fontSize: CGFloat? = nil) {
+        self.category = category
+        self.fontSize = fontSize
+    }
 
     var body: some View {
         let color = GalleryCategoryPalette.color(for: category, scheme: scheme)
-        TranslatedCategoryText(category: category).font(.system(size: fontSize))
+        TranslatedCategoryText(category: category).font(.system(size: fontSize ?? defaultFontSize))
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(contrast == .increased || color == nil ? Color.primary : .white)
             .padding(.horizontal, 4).padding(.vertical, 2.5)
@@ -159,9 +165,25 @@ struct GalleryListLoadingStatus: View {
     }
 }
 
-struct GalleryCardStyle: ViewModifier {
+struct GalleryListRowStyle: ViewModifier {
+    static let coverWidth: CGFloat = 108
+    static let spacing: CGFloat = 10
+    static let controlWidth: CGFloat = 44
+    let showsSeparator: Bool
+    var hasTrailingControl = false
+    private let inset: CGFloat = 10
+
     func body(content: Content) -> some View {
-        content.padding(10).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        content.padding(inset).contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                if showsSeparator {
+                    Divider()
+                        .padding(.leading, inset + Self.coverWidth + Self.spacing)
+                        .padding(.trailing, inset + (hasTrailingControl ? Self.spacing + Self.controlWidth : 0))
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 

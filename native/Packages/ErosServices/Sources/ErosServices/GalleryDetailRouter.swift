@@ -82,6 +82,6 @@ public actor GalleryDetailRouter {
             listTags: original.listTags, postedAt: original.postedAt, sourceTitles: original.sourceTitles)
         return GalleryDetail(summary: summary, originalTitle: detail.originalTitle, translatedTitle: detail.translatedTitle,
             tags: detail.tags, thumbnailPageCount: detail.thumbnailPageCount, availability: detail.availability,
-            sourceTitles: detail.sourceTitles)
+            sourceTitles: detail.sourceTitles, infoMetadata: detail.infoMetadata)
     }
 }

@@ -73,7 +73,7 @@ struct RemoteFavoritesView: View {
                     openGallery(GalleryDetailRoute(reference: item.reference, scope: model.scope, source: source, summary: item))
                 } label: {
                     CompactGalleryRow(summary: item, previews: previews, scope: model.scope, downloadStatus: status, detailSource: source)
-                        .modifier(GalleryCardStyle())
+                        .modifier(GalleryListRowStyle(showsSeparator: item.reference.key != visibleItems.last?.reference.key))
                 }.buttonStyle(.plain).galleryDownloadAccessibility(status).background(NativeMainScrollAnchor())
                 .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
