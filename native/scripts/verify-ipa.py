@@ -15,6 +15,7 @@ parser.add_argument('ipa', type=Path)
 parser.add_argument('--expected-bundle-id', default='org.erosnative.app')
 parser.add_argument('--signed', action='store_true', help='Require a profile and Mach-O code signature; device install verifies Apple trust.')
 parser.add_argument('--expected-icon-catalog', type=Path, help='Require the known compiled app icon asset catalog.')
+parser.add_argument('--require-file-sharing', action='store_true', help='Require a Documents folder visible in Files.')
 args = parser.parse_args()
 
 def require(condition, message):
@@ -46,6 +47,10 @@ with zipfile.ZipFile(args.ipa) as archive:
     require(plist['CFBundleSupportedPlatforms'] == ['iPhoneOS'], 'not an iPhoneOS bundle')
     require(plist['UIRequiredDeviceCapabilities'] == ['arm64'], 'ARM64 capability missing')
     require(plist['LSRequiresIPhoneOS'] is True, 'iPhoneOS requirement missing')
+    file_sharing = {key: plist.get(key) is True for key in (
+        'UIFileSharingEnabled', 'LSSupportsOpeningDocumentsInPlace')}
+    if args.require_file_sharing:
+        require(all(file_sharing.values()), 'both file sharing keys must be Boolean true')
     binary = archive.read(prefix + plist['CFBundleExecutable'])
     executable_mode = archive.getinfo(prefix + plist['CFBundleExecutable']).external_attr >> 16
     require(executable_mode & 0o111, 'executable permission missing from ZIP')
@@ -102,7 +107,7 @@ with zipfile.ZipFile(args.ipa) as archive:
         'build': plist['CFBundleVersion'], 'minimumOS': plist['MinimumOSVersion'],
         'deviceFamily': plist['UIDeviceFamily'], 'orientations': orientations,
         'machO': build, 'icon': icon_name, 'iconSHA256': hashlib.sha256(icon).hexdigest(),
-        'archiveEntryCount': len(names),
+        'archiveEntryCount': len(names), 'fileSharing': file_sharing,
         'sha256': hashlib.sha256(args.ipa.read_bytes()).hexdigest(),
         'signingAndDeviceInstall': 'signature-present-device-install-NOT_RUN' if args.signed else 'NOT_RUN'
     }

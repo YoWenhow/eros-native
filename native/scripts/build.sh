@@ -9,7 +9,7 @@ case "$configuration" in debug|release) ;; *) echo 'Usage: build.sh [debug|relea
 mkdir -p "dist/$configuration"
 swift package resolve --force-resolved-versions
 xtool dev build --configuration "$configuration" --triple arm64-apple-ios27.0 --ipa
-python3 scripts/verify-ipa.py xtool/ErosNative.ipa --expected-icon-catalog Resources/AppIconCatalog/Assets.car > "dist/$configuration/verification.json"
+python3 scripts/verify-ipa.py xtool/ErosNative.ipa --require-file-sharing --expected-icon-catalog Resources/AppIconCatalog/Assets.car > "dist/$configuration/verification.json"
 cp xtool/ErosNative.ipa "dist/$configuration/ErosNative-unsigned.ipa"
 sha256sum "dist/$configuration/ErosNative-unsigned.ipa" > "dist/$configuration/SHA256SUMS"
 cat "dist/$configuration/verification.json"

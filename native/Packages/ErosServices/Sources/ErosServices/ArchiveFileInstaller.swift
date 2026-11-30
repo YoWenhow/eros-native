@@ -34,7 +34,7 @@ public struct ArchiveFileInstaller: Sendable {
     public init(stagingRoot: URL, downloadsRoot: URL, validate: @escaping ImageValidator,
                 extractor: ArchiveExtractor = ArchiveExtractor(), publicRoot: PublicDownloadRoot? = nil) {
         self.stagingRoot = stagingRoot
-        self.downloadsRoot = downloadsRoot
+        self.downloadsRoot = publicRoot?.directory ?? downloadsRoot
         self.publicRoot = publicRoot
         self.validate = validate
         self.extractor = extractor
@@ -231,20 +231,20 @@ public struct ArchiveFileInstaller: Sendable {
         let final = published(jobID)
         guard !FileManager.default.fileExists(atPath: final.path) else { throw AppError.accessDenied }
         if let publicRoot {
-            try publicRoot.check()
-            guard let identity = try DownloadStorageFiles.DirectoryIdentity.inspect(ready) else { throw AppError.unsupportedContent }
             try publicRoot.rememberReceipt(receiptData, job: jobID)
-            try DownloadStorageFiles.publish(ready, to: final, identity: identity)
+            try publicRoot.publishArchive(ready, job: jobID)
         } else {
             try FileManager.default.moveItem(at: ready, to: final)
         }
-        // The final directory survives an interrupted SQLite commit.
-        try? removeStaging(jobID: jobID)
+        // Verify the published location before discarding the staged archive.
         guard let pages = try recover(jobID: jobID, expectedPages: expectedPages) else {
             throw AppError.unsupportedContent
         }
+        if publicRoot == nil { try? removeStaging(jobID: jobID) }
         return pages
     }
+
+    func checkPublishedRoot() throws { try publicRoot?.check() }
 
     private static func digest(_ data: Data) -> String {
         var hash = StreamingSHA256()

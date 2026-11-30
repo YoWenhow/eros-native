@@ -7,7 +7,8 @@ extension StorageLayout {
         applicationSupport: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
         documents: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0],
         caches: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0],
-        temporary: FileManager.default.temporaryDirectory
+        temporary: FileManager.default.temporaryDirectory,
+        requiresSharedDownloads: true
     )
 }
 
@@ -27,6 +28,7 @@ enum NativeStoragePhase: Equatable {
     case stopping
     case maintenance
     case migrating(DownloadStorageMigration)
+    case preparingSharedDownloads
     case reopening
     case stopFailed(String)
     case reopenFailed(String)

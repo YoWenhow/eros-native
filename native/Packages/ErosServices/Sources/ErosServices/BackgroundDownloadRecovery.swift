@@ -36,6 +36,7 @@ public actor BackgroundDownloadRecovery {
     private var generation: Generation?
     private var attached = false
     private var preparing: Task<Generation, any Error>?
+    private var preparingSharedDownloads = false
 
     public init(layout: StorageLayout, validateImage: @escaping ArchiveFileInstaller.ImageValidator, attach: @escaping Attach) {
         self.layout = layout
@@ -45,8 +46,14 @@ public actor BackgroundDownloadRecovery {
 
     public func prepare(protectedStorageAvailable: Bool, resuming: Bool = false) async throws -> Generation {
         guard protectedStorageAvailable else { throw StorageMaintenanceError.protectedDataUnavailable }
-        if let generation, generation.storage.lease.isActive, attached { return generation }
-        if generation?.storage.lease.isActive == false, !resuming { throw StorageMaintenanceError.maintenance }
+        guard !preparingSharedDownloads else { throw StorageMaintenanceError.maintenance }
+        if let generation, generation.storage.lease.isActive, attached {
+            do { try generation.storage.publicDownloads?.check() }
+            catch StorageMaintenanceError.downloadRootUnavailable where layout.requiresSharedDownloads {
+                throw StorageMaintenanceError.sharedDownloadsNeedPreparation
+            }
+            return generation
+        }
         if let preparing { return try await preparing.value }
         let task = Task { try await prepareGeneration(resuming: resuming) }
         preparing = task
@@ -54,7 +61,32 @@ public actor BackgroundDownloadRecovery {
         return try await task.value
     }
 
+    public func prepareSharedDownloads(report: @Sendable (SharedDownloadPlan) -> Void = { _ in }) async throws {
+        guard preparing == nil, !preparingSharedDownloads else { throw StorageMaintenanceError.controlBusy }
+        preparingSharedDownloads = true
+        defer { preparingSharedDownloads = false }
+        if let generation {
+            guard !generation.storage.lease.isActive else { throw StorageMaintenanceError.controlBusy }
+            try await generation.storage.closeForMaintenance()
+            self.generation = nil
+            attached = false
+        }
+        try await DownloadStorageMigration.prepareSharedDownloads(in: layout, validateImage: validateImage, report: report)
+    }
+
     private func prepareGeneration(resuming: Bool) async throws -> Generation {
+        if generation?.storage.lease.isActive == false {
+            if !resuming {
+                throw layout.requiresSharedDownloads ? StorageMaintenanceError.sharedDownloadsNeedPreparation
+                    : StorageMaintenanceError.maintenance
+            }
+            // The foreground has drained its generation, or a daemon wake
+            // revoked the root before the foreground adopted these handles.
+            try await generation?.storage.closeForMaintenance()
+            generation = nil
+            attached = false
+            try Task.checkCancellation()
+        }
         let candidate: Generation
         if let generation, generation.storage.lease.isActive {
             candidate = generation // A failed attachment must retry against the same handles.

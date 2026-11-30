@@ -86,7 +86,8 @@ struct AppPreferencesView: View {
                         StorageSettingsView(
                             coordinator: coordinator, pipeline: model.readerPipeline, previews: model.previews,
                             sessions: services.sessions, scope: scope,
-                            refreshDownloadFiles: services.storage?.publicDownloads == nil ? nil : { await model.refreshPublicDownloadFiles() }
+                            refreshDownloadFiles: services.storage?.publicDownloads == nil ? nil : { await model.refreshPublicDownloadFiles() },
+                            missingPagesAtRegistration: services.storage?.publicDownloads?.missingPagesAtRegistration
                         )
                         .id(scope)
                     }

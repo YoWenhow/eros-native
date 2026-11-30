@@ -11,13 +11,20 @@ public enum DownloadStorageMigrationError: Error, Equatable, Sendable {
     case insufficientSpace
 }
 
+public struct SharedDownloadPlan: Sendable {
+    public let bytesToCopy: Int64
+    public let requiredFreeBytes: Int64
+    public let missingPages: Int
+}
+
 public enum DownloadStorageMigration: Equatable, Sendable {
     case moveToDocuments
     case restorePrivate
 
     @concurrent
     public static func available(in layout: StorageLayout) async throws -> Self? {
-        guard let record = try layout.storageControl.load(), record.state == .maintenance else { return nil }
+        guard !layout.requiresSharedDownloads,
+              let record = try layout.storageControl.load(), record.state == .maintenance else { return nil }
         if let id = record.maintenanceID, record.activationID == id { return nil }
         return record.root == .documents ? .restorePrivate : .moveToDocuments
     }
@@ -25,6 +32,93 @@ public enum DownloadStorageMigration: Equatable, Sendable {
     @concurrent
     public func perform(in layout: StorageLayout, validateImage: @escaping ArchiveFileInstaller.ImageValidator) async throws {
         try perform(in: layout, validateImage: validateImage, capacity: Self.availableBytes, reached: { _ in })
+    }
+
+    /// Foreground preparation. Background wakes can open a registered root
+    /// or leave receipts parked until this operation finishes.
+    @concurrent
+    static func prepareSharedDownloads(in layout: StorageLayout, validateImage: @escaping ArchiveFileInstaller.ImageValidator,
+                                       report: @Sendable (SharedDownloadPlan) -> Void = { _ in }) async throws {
+        try await prepareSharedDownloads(in: layout, validateImage: validateImage, capacity: availableBytes, reached: { _ in },
+                                         report: report)
+    }
+
+    static func prepareSharedDownloads(in layout: StorageLayout,
+        validateImage: @escaping ArchiveFileInstaller.ImageValidator,
+        capacity: (URL) throws -> Int64, reached: (Checkpoint) throws -> Void,
+        report: (SharedDownloadPlan) -> Void = { _ in }) async throws {
+        guard layout.requiresSharedDownloads else { throw DownloadStorageMigrationError.maintenanceRequired }
+        try Task.checkCancellation()
+        let control = layout.storageControl
+        try control.begin()
+        defer { control.end() }
+        let previous = try control.load(allowMissingMarker: true)
+        if let previous, previous.root == .documents {
+            do {
+                if let root = try registeredDownloads(layout: layout, record: previous) {
+                    try root.check()
+                    return
+                }
+            } catch StorageMaintenanceError.downloadRootUnavailable, StorageMaintenanceError.invalidControl {
+                if try restoreRenamedSharedRoot(layout: layout, record: previous) { return }
+                // A new transaction will preserve the obstruction and rebuild.
+            }
+        }
+
+        if previous == nil {
+            // Bring old schema/WAL stores forward using the existing migration
+            // and backups. This opens no download services or private writers.
+            try layout.requireUnregisteredLibrary()
+            if try !DownloadStorageFiles.itemExists(layout.database),
+               (try? layout.requireDownloadRoot(.documents)) != nil,
+               try FileManager.default.contentsOfDirectory(atPath: layout.documentsDownloads.path)
+                    .contains(where: { UUID(uuidString: $0) != nil }) {
+                throw StorageMaintenanceError.missingOrInvalidStore
+            }
+            if try !DownloadStorageFiles.itemExists(layout.library) {
+                try StorageLayout.createPrivateDirectory(layout.library)
+            }
+            let source = layout.downloadRoot(.original)
+            if try DownloadStorageFiles.itemExists(source) { try layout.requireDownloadRoot(.original) }
+            let database = try await SQLiteDatabase.openDownloadLibrary(url: layout.database, downloadRoot: source,
+                maximumImageBytes: ImagePipeline.maximumBytes, validateImage: validateImage)
+            do {
+                let archive = try ArchiveOperationStore(url: layout.archiveDatabase)
+                try await archive.checkpointAndClose()
+                try await database.checkpointAndClose()
+            } catch {
+                await database.close()
+                throw error
+            }
+        }
+        try layout.requireDatabases()
+        try Task.checkCancellation()
+
+        var current = previous ?? StorageControl.Record(state: .active)
+        if let id = current.maintenanceID, current.activationID != id {
+            if let old = try journal(id, control: control), old.sharedSources == nil || old.source != current.root {
+                current = current.enteringMaintenance()
+            }
+        } else {
+            current = current.enteringMaintenance()
+        }
+        if current != previous { try control.save(current) }
+
+        do {
+            try withSpaceErrors {
+                try Self.moveToDocuments.migrate(in: layout, validateImage: validateImage, capacity: capacity,
+                                                 reached: reached, report: report)
+            }
+        } catch DownloadStorageMigrationError.destinationExists, DownloadStorageMigrationError.mediaChanged {
+            // A concurrent Files edit can invalidate a candidate after its plan
+            // was saved. Start one new plan and retain the interrupted source and candidate.
+            try Task.checkCancellation()
+            try control.save(current.enteringMaintenance())
+            try withSpaceErrors {
+                try Self.moveToDocuments.migrate(in: layout, validateImage: validateImage, capacity: capacity,
+                                                 reached: reached, report: report)
+            }
+        }
     }
 
     enum Checkpoint: Codable, Equatable, Sendable {
@@ -44,16 +138,29 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         var manifest: DownloadStorageFiles.Manifest?
         var directory: DownloadStorageFiles.DirectoryIdentity?
         var volumeUUID: UUID?
+        var sharedSources: [SharedDownloadSource]?
+        var trustedSource: SharedDownloadSource?
 
-        init(id: UUID, source: StorageControl.Root, destination: StorageControl.Root) {
+        init(id: UUID, source: StorageControl.Root, destination: StorageControl.Root, shared: Bool) {
             version = 1
             self.id = id
             self.source = source
             self.destination = destination
             phase = .started
+            if shared {
+                sharedSources = []
+                switch source {
+                case .original: trustedSource = .original
+                case .recovery(let id): trustedSource = .recovery(id)
+                case .documents: break
+                }
+            }
         }
 
         var isValid: Bool {
+            if let sharedSources {
+                guard destination == .documents, Set(sharedSources).count == sharedSources.count else { return false }
+            } else if trustedSource != nil { return false }
             switch version {
             case 1: guard volumeUUID == nil else { return false }
             case 2: guard phase == .published, destination == .documents, volumeUUID != nil else { return false }
@@ -69,9 +176,17 @@ public enum DownloadStorageMigration: Equatable, Sendable {
 
     func perform(in layout: StorageLayout, validateImage: @escaping ArchiveFileInstaller.ImageValidator,
                  capacity: (URL) throws -> Int64, reached: (Checkpoint) throws -> Void) throws {
-        do {
+        let control = layout.storageControl
+        try control.begin()
+        defer { control.end() }
+        try Self.withSpaceErrors {
             try migrate(in: layout, validateImage: validateImage, capacity: capacity, reached: reached)
-        } catch AppError.storageFull {
+        }
+    }
+
+    private static func withSpaceErrors(_ operation: () throws -> Void) throws {
+        do { try operation() }
+        catch AppError.storageFull {
             throw DownloadStorageMigrationError.insufficientSpace
         } catch CocoaError.fileWriteOutOfSpace {
             throw DownloadStorageMigrationError.insufficientSpace
@@ -81,11 +196,10 @@ public enum DownloadStorageMigration: Equatable, Sendable {
     }
 
     private func migrate(in layout: StorageLayout, validateImage: @escaping ArchiveFileInstaller.ImageValidator,
-                         capacity: (URL) throws -> Int64, reached: (Checkpoint) throws -> Void) throws {
+                         capacity: (URL) throws -> Int64, reached: (Checkpoint) throws -> Void,
+                         report: (SharedDownloadPlan) -> Void = { _ in }) throws {
         try Task.checkCancellation()
         let control = layout.storageControl
-        try control.begin()
-        defer { control.end() }
         guard var current = try control.load(), current.state == .maintenance else {
             throw DownloadStorageMigrationError.maintenanceRequired
         }
@@ -95,6 +209,9 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         }
         guard let id = current.maintenanceID else { throw StorageMaintenanceError.invalidControl }
         let target: StorageControl.Root = self == .moveToDocuments ? .documents : .recovery(id)
+        if layout.requiresSharedDownloads && target != .documents {
+            throw DownloadStorageMigrationError.maintenanceRequired
+        }
         if current.activationID == id {
             guard current.root == target else { throw DownloadStorageMigrationError.maintenanceRequired }
             try layout.requireDownloadRoot(target)
@@ -102,29 +219,35 @@ public enum DownloadStorageMigration: Equatable, Sendable {
             try StorageBackupPolicy.excluded.apply(toDirectory: layout.downloadRoot(target))
             return
         }
-        guard (current.root == .documents) == (self == .restorePrivate) else {
-            throw DownloadStorageMigrationError.maintenanceRequired
-        }
         try layout.requireDatabases()
-        try layout.requireDownloadRoot(current.root)
-        let publicRoot = try Self.registeredDownloads(layout: layout, record: current)
-        try publicRoot?.check()
-        try StorageBackupPolicy.excluded.apply(toDirectory: layout.downloadRoot(current.root))
+        let shared = layout.requiresSharedDownloads
         let source = layout.downloadRoot(current.root)
         let destination = layout.downloadRoot(target)
-        guard source.path != destination.path else { throw DownloadStorageMigrationError.destinationExists }
+        let publicRoot: PublicDownloadRoot?
+        if shared {
+            publicRoot = nil
+        } else {
+            guard (current.root == .documents) == (self == .restorePrivate) else {
+                throw DownloadStorageMigrationError.maintenanceRequired
+            }
+            try layout.requireDownloadRoot(current.root)
+            publicRoot = try Self.registeredDownloads(layout: layout, record: current)
+            try publicRoot?.check()
+            try StorageBackupPolicy.excluded.apply(toDirectory: source)
+            guard source.path != destination.path else { throw DownloadStorageMigrationError.destinationExists }
+        }
         let workspace = layout.recoveryWorkspace(id)
         let staged = workspace.appendingPathComponent("CandidateDownloads")
         let journalURL = control.journal(id)
-        var journal = Journal(id: id, source: current.root, destination: target)
-        if let data = try control.read(journalURL) {
-            guard let saved = try? JSONDecoder().decode(Journal.self, from: data), saved.isValid,
-                  saved.id == id, saved.source == current.root, saved.destination == target else {
+        let sources = SharedDownloadSources(layout: layout, workspace: workspace, validate: validateImage)
+        var journal = Journal(id: id, source: current.root, destination: target, shared: shared)
+        if let saved = try Self.journal(id, control: control) {
+            guard saved.source == current.root, saved.destination == target, (saved.sharedSources != nil) == shared else {
                 throw StorageMaintenanceError.invalidControl
             }
             journal = saved
         } else {
-            guard try DownloadStorageFiles.DirectoryIdentity.inspect(destination) == nil else {
+            if !shared, try DownloadStorageFiles.DirectoryIdentity.inspect(destination) != nil {
                 throw DownloadStorageMigrationError.destinationExists
             }
             try control.write(JSONEncoder().encode(journal), to: journalURL)
@@ -136,6 +259,9 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         try StorageLayout.createPrivateDirectory(workspace)
         try StorageLayout.requireDirectory(workspace)
         try StorageBackupPolicy.excluded.apply(toDirectory: workspace)
+        if shared && journal.phase == .started {
+            try sources.preserveDestination()
+        }
         if target == .documents {
             try StorageLayout.requireDirectory(layout.documents)
             let parent = destination.deletingLastPathComponent()
@@ -160,7 +286,14 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         let media = DownloadStorageFiles(validate: validateImage)
         if journal.phase == .started {
             try reached(.snapshotsSaved)
-            journal.manifest = try media.inventory(root: source, snapshot: snapshot, publicRoot: publicRoot)
+            if shared {
+                let selected = try sources.discover(primary: journal.trustedSource, id: id)
+                let prior = current.activationID.flatMap { try? Self.journal($0, control: control)?.manifest }
+                journal.sharedSources = selected
+                journal.manifest = try sources.inventory(sources: selected, primary: journal.trustedSource, snapshot: snapshot, prior: prior)
+            } else {
+                journal.manifest = try media.inventory(root: source, snapshot: snapshot, publicRoot: publicRoot)
+            }
             journal.phase = .planned
             let record = try JSONEncoder().encode(journal)
             try Self.checkSpace(at: workspace, bytes: Int64(record.count), capacity: capacity)
@@ -171,8 +304,10 @@ public enum DownloadStorageMigration: Equatable, Sendable {
 
         let needsCopy = journal.phase == .planned
         if needsCopy {
-            try Self.copy(manifest, from: source, to: staged, workspace: workspace,
-                          journalBytes: Int64(JSONEncoder().encode(journal).count), capacity: capacity, reached: reached)
+            let roots = try journal.sharedSources.map { try $0.compactMap { try sources.directory($0) } + [sources.receipts] } ?? [source]
+            try Self.copy(manifest, from: roots, to: staged, workspace: workspace,
+                          journalBytes: Int64(JSONEncoder().encode(journal).count), capacity: capacity,
+                          reached: reached, report: report)
             guard let identity = try DownloadStorageFiles.DirectoryIdentity.inspect(staged) else {
                 throw DownloadStorageMigrationError.mediaChanged
             }
@@ -223,7 +358,7 @@ public enum DownloadStorageMigration: Equatable, Sendable {
 
         // Files can edit the public source during a rollback. Recheck its
         // inventory before activating the private copy.
-        if self == .restorePrivate {
+        if !shared && self == .restorePrivate {
             try layout.requireDownloadRoot(current.root)
             guard try media.inventory(root: source, snapshot: snapshot, publicRoot: publicRoot) == manifest else {
                 throw DownloadStorageMigrationError.mediaChanged
@@ -238,6 +373,42 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         try reached(.activated)
     }
 
+    /// A rename inside Files can leave the exact registered directory nearby,
+    /// including new downloads that do not exist in any legacy backup.
+    private static func restoreRenamedSharedRoot(layout: StorageLayout, record: StorageControl.Record) throws -> Bool {
+        guard let id = record.activationID,
+              let journal = try? journal(id, control: layout.storageControl), journal.phase == .published,
+              journal.destination == .documents, let saved = journal.directory,
+              (try? StorageLayout.requireDirectory(layout.documents)) != nil,
+              (try? StorageLayout.requireDirectory(layout.publicLibrary)) != nil,
+              try !DownloadStorageFiles.itemExists(layout.documentsDownloads) else { return false }
+        let files = FileManager.default
+        let documents = try files.contentsOfDirectory(at: layout.documents, includingPropertiesForKeys: nil)
+        let library = try files.contentsOfDirectory(at: layout.publicLibrary, includingPropertiesForKeys: nil)
+        for candidate in documents + library {
+            try Task.checkCancellation()
+            guard let actual = try? DownloadStorageFiles.DirectoryIdentity.inspectRegistration(candidate),
+                  actual.identity.inode == saved.inode else { continue }
+            if let volume = journal.volumeUUID {
+                guard actual.volumeUUID == volume else { continue }
+            } else {
+                guard actual.identity.device == saved.device else { continue }
+            }
+            try DownloadStorageFiles.publish(candidate, to: layout.documentsDownloads, identity: actual.identity)
+            try registeredDownloads(layout: layout, record: record)?.check()
+            return true
+        }
+        return false
+    }
+
+    private static func journal(_ id: UUID, control: StorageControl) throws -> Journal? {
+        guard let data = try control.read(control.journal(id)) else { return nil }
+        guard let saved = try? JSONDecoder().decode(Journal.self, from: data), saved.id == id, saved.isValid else {
+            throw StorageMaintenanceError.invalidControl
+        }
+        return saved
+    }
+
     /// The caller holds storage control admission through validation and any journal upgrade.
     static func registeredDownloads(layout: StorageLayout, record: StorageControl.Record,
                                     lease: StorageLease? = nil) throws -> PublicDownloadRoot? {
@@ -245,9 +416,8 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         let control = layout.storageControl
         guard let id = record.activationID else { throw StorageMaintenanceError.invalidControl }
         let journalURL = control.journal(id)
-        guard let data = try control.read(journalURL),
-              var journal = try? JSONDecoder().decode(Journal.self, from: data),
-              journal.id == id, journal.destination == .documents, journal.phase == .published, journal.isValid,
+        guard var journal = try Self.journal(id, control: control),
+              journal.destination == .documents, journal.phase == .published,
               let manifest = journal.manifest else {
             throw StorageMaintenanceError.invalidControl
         }
@@ -291,9 +461,9 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         return current.identity
     }
 
-    private static func copy(_ manifest: DownloadStorageFiles.Manifest, from source: URL, to staged: URL, workspace: URL,
+    private static func copy(_ manifest: DownloadStorageFiles.Manifest, from sources: [URL], to staged: URL, workspace: URL,
                              journalBytes: Int64, capacity: (URL) throws -> Int64,
-                             reached: (Checkpoint) throws -> Void) throws {
+                             reached: (Checkpoint) throws -> Void, report: (SharedDownloadPlan) -> Void) throws {
         if try DownloadStorageFiles.DirectoryIdentity.inspect(staged) == nil {
             try StorageLayout.createPrivateDirectory(staged)
         }
@@ -306,31 +476,47 @@ public enum DownloadStorageMigration: Equatable, Sendable {
 
         var pending: [(Int, DownloadStorageFiles.Entry)] = []
         for (offset, entry) in manifest.entries.enumerated() {
-            try Task.checkCancellation()
-            let target = DownloadStorageFiles.url(entry, in: staged)
-            let parent = target.deletingLastPathComponent()
-            if try DownloadStorageFiles.DirectoryIdentity.inspect(parent) != nil, files.fileExists(atPath: target.path) {
-                _ = try DownloadStorageFiles.data(for: entry, in: staged)
-            } else {
-                pending.append((offset, entry))
+            try DownloadStorageFiles.withAutoreleasePool {
+                try Task.checkCancellation()
+                let target = DownloadStorageFiles.url(entry, in: staged)
+                let parent = target.deletingLastPathComponent()
+                if try DownloadStorageFiles.DirectoryIdentity.inspect(parent) != nil, files.fileExists(atPath: target.path) {
+                    _ = try DownloadStorageFiles.data(for: entry, in: staged)
+                } else {
+                    pending.append((offset, entry))
+                }
             }
         }
         // Round up each file and allow directory allocation alongside the next atomic journal write.
         let allocated = pending.reduce(Int64(0)) { $0 + (Int64($1.1.bytes) + 4_095) / 4_096 * 4_096 }
         let directories = Int64(Set(pending.map { $0.1.jobID }).count) * 4_096
-        try checkSpace(at: workspace, bytes: allocated + directories + journalBytes, capacity: capacity)
+        let space = allocated + directories + journalBytes
+        report(SharedDownloadPlan(bytesToCopy: pending.reduce(0) { $0 + Int64($1.1.bytes) },
+                                  requiredFreeBytes: space + spaceReserve, missingPages: manifest.missingPages))
+        try checkSpace(at: workspace, bytes: space, capacity: capacity)
         for (offset, entry) in pending {
-            try Task.checkCancellation()
-            let data = try DownloadStorageFiles.data(for: entry, in: source)
-            let target = DownloadStorageFiles.url(entry, in: staged)
-            try StorageLayout.createPrivateDirectory(target.deletingLastPathComponent())
-            #if os(iOS)
-            try data.write(to: partial, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
-            #else
-            try data.write(to: partial, options: .withoutOverwriting)
-            #endif
-            try files.moveItem(at: partial, to: target)
-            try reached(.fileCopied(offset + 1))
+            try DownloadStorageFiles.withAutoreleasePool {
+                try Task.checkCancellation()
+                var bytes: Data?
+                for source in sources {
+                    do {
+                        bytes = try DownloadStorageFiles.data(for: entry, in: source)
+                        break
+                    } catch DownloadStorageMigrationError.mediaChanged, DownloadStorageMigrationError.invalidMedia {
+                        continue
+                    }
+                }
+                guard let data = bytes else { throw DownloadStorageMigrationError.mediaChanged }
+                let target = DownloadStorageFiles.url(entry, in: staged)
+                try StorageLayout.createPrivateDirectory(target.deletingLastPathComponent())
+                #if os(iOS)
+                try data.write(to: partial, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+                #else
+                try data.write(to: partial, options: .withoutOverwriting)
+                #endif
+                try files.moveItem(at: partial, to: target)
+                try reached(.fileCopied(offset + 1))
+            }
         }
     }
 
@@ -355,9 +541,10 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         return bytes
     }
 
+    private static let spaceReserve: Int64 = 8 * 1_024 * 1_024
+
     private static func checkSpace(at directory: URL, bytes: Int64, capacity: (URL) throws -> Int64) throws {
-        let reserve: Int64 = 8 * 1_024 * 1_024
-        guard try capacity(directory) >= bytes + reserve else { throw DownloadStorageMigrationError.insufficientSpace }
+        guard try capacity(directory) >= bytes + spaceReserve else { throw DownloadStorageMigrationError.insufficientSpace }
     }
 
     private static func availableBytes(at directory: URL) throws -> Int64 {

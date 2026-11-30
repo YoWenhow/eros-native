@@ -8,6 +8,7 @@ public enum StorageMaintenanceError: Error, Equatable, Sendable {
     case invalidControl
     case controlBusy
     case downloadRootUnavailable
+    case sharedDownloadsNeedPreparation
 }
 
 /// D1 B keeps authoritative SQLite and recovery material privately rooted.
@@ -17,12 +18,15 @@ public struct StorageLayout: Sendable, Equatable {
     public let caches: URL
     public let temporary: URL
     public let downloads: URL
+    public let requiresSharedDownloads: Bool
 
-    public init(applicationSupport: URL, documents: URL, caches: URL, temporary: URL, downloads: URL? = nil) {
+    public init(applicationSupport: URL, documents: URL, caches: URL, temporary: URL,
+                downloads: URL? = nil, requiresSharedDownloads: Bool = false) {
         self.applicationSupport = applicationSupport.standardizedFileURL
         self.documents = documents.standardizedFileURL
         self.caches = caches.standardizedFileURL
         self.temporary = temporary.standardizedFileURL
+        self.requiresSharedDownloads = requiresSharedDownloads
         self.downloads = (downloads ?? applicationSupport.appendingPathComponent("ErosLibrary/Downloads")).standardizedFileURL
     }
 
@@ -73,6 +77,9 @@ public struct StorageLayout: Sendable, Equatable {
             .map { applicationSupport.appendingPathComponent($0) }
         for (directories, policy) in [(excluded, StorageBackupPolicy.excluded), (included, .included)] {
             for directory in directories where directory.path != downloads.path && files.fileExists(atPath: directory.path) {
+                // A retained legacy source can be unavailable after shared storage is registered.
+                if requiresSharedDownloads, directory == library.appendingPathComponent("Downloads"),
+                   (try? Self.requireDirectory(directory)) == nil { continue }
                 try Self.requireDirectory(directory)
                 policies[directory] = policy
             }
@@ -98,7 +105,7 @@ public struct StorageLayout: Sendable, Equatable {
 
     func selecting(_ root: StorageControl.Root) -> Self {
         Self(applicationSupport: applicationSupport, documents: documents, caches: caches,
-             temporary: temporary, downloads: downloadRoot(root))
+             temporary: temporary, downloads: downloadRoot(root), requiresSharedDownloads: requiresSharedDownloads)
     }
 
     func requireDownloadRoot(_ root: StorageControl.Root) throws {
@@ -121,23 +128,12 @@ public struct StorageLayout: Sendable, Equatable {
         if control?.state == .maintenance && !resuming { throw StorageMaintenanceError.maintenance }
         let root = control?.root ?? .original
         let selected = selecting(root)
-        let files = FileManager.default
         let legacyDownloads = library.appendingPathComponent("Downloads")
-        let databaseExists = files.fileExists(atPath: database.path)
         if control != nil || resuming {
             try requireDatabases()
             try requireDownloadRoot(root)
         } else {
-            // Older installations may have a private library without downloads
-            // or an archive journal. An orphaned journal or download tree signals loss.
-            if files.fileExists(atPath: library.path) || (try? files.destinationOfSymbolicLink(atPath: library.path)) != nil {
-                try Self.requireDirectory(library)
-                if !databaseExists, try !files.contentsOfDirectory(atPath: library.path).isEmpty {
-                    throw StorageMaintenanceError.missingOrInvalidStore
-                }
-            }
-            if databaseExists { try Self.requireFile(database) }
-            if files.fileExists(atPath: archiveDatabase.path) { try Self.requireFile(archiveDatabase) }
+            try requireUnregisteredLibrary()
             if downloads.path == legacyDownloads.path {
                 try Self.createPrivateDirectory(downloads)
             }
@@ -153,6 +149,21 @@ public struct StorageLayout: Sendable, Equatable {
         defer { control.end() }
         guard let record = try control.load(), record.state == .maintenance else { throw StorageMaintenanceError.maintenance }
         return try work(record)
+    }
+
+    /// Older stores can predate the archive journal. A missing main database
+    /// beside existing library files must never be replaced by an empty store.
+    func requireUnregisteredLibrary() throws {
+        let files = FileManager.default
+        let databaseExists = try DownloadStorageFiles.itemExists(database)
+        if try DownloadStorageFiles.itemExists(library) {
+            try Self.requireDirectory(library)
+            if !databaseExists, try !files.contentsOfDirectory(atPath: library.path).isEmpty {
+                throw StorageMaintenanceError.missingOrInvalidStore
+            }
+        }
+        if databaseExists { try Self.requireFile(database) }
+        if try DownloadStorageFiles.itemExists(archiveDatabase) { try Self.requireFile(archiveDatabase) }
     }
 
     func requireDatabases() throws {

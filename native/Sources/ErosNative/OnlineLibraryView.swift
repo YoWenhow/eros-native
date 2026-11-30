@@ -28,6 +28,8 @@ private struct NativeDownloadSite {
     @Published private(set) var storagePhase: NativeStoragePhase = .running
     @Published private(set) var storageMigration: DownloadStorageMigration?
     @Published private(set) var storageMigrationMessage: String?
+    @Published private(set) var sharedDownloadPlan: SharedDownloadPlan?
+    private var sharedPreparationID: UUID?
     @Published private(set) var maintenanceBusy = false
     @Published private(set) var canReviewPublicDownloads = false
     private var retiringServices: AppContainer?
@@ -120,7 +122,12 @@ private struct NativeDownloadSite {
         do {
             try await storage.closeForMaintenance()
             retiringServices = nil
-            await showStorageMaintenance()
+            if storageLayout.requiresSharedDownloads {
+                storagePhase = .reopening
+                await prepare(resuming: true)
+            } else {
+                await showStorageMaintenance()
+            }
         } catch PersistenceError.checkpointBusy {
             storagePhase = .stopFailed("数据库仍有读取操作，请等待后重试。")
         } catch {
@@ -177,20 +184,29 @@ private struct NativeDownloadSite {
     }
 
     func observePublicDownloadFiles() async {
-        guard let storage = services?.storage, storage.publicDownloads != nil else { return }
+        guard let storage = services?.storage, let root = storage.publicDownloads else { return }
         let presenter = NativeDownloadFilePresenter(directory: storage.layout.downloads)
         NSFileCoordinator.addFilePresenter(presenter)
         defer { NSFileCoordinator.removeFilePresenter(presenter) }
-        await refreshPublicDownloadFiles()
-        for await _ in presenter.events {
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            guard services?.storage === storage, storagePhase == .running else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { [weak self] in
+                for await _ in root.invalidationEvents() {
+                    await self?.refreshPublicDownloadFiles(observing: storage)
+                }
+            }
+            defer { group.cancelAll() }
             await refreshPublicDownloadFiles()
+            for await _ in presenter.events {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                guard services?.storage === storage, storagePhase == .running else { return }
+                await refreshPublicDownloadFiles()
+            }
         }
     }
 
-    func refreshPublicDownloadFiles() async {
-        guard canEnterStorageMaintenance, let storage = services?.storage, let root = storage.publicDownloads else { return }
+    func refreshPublicDownloadFiles(observing expected: LibraryStorage? = nil) async {
+        guard canEnterStorageMaintenance, let storage = services?.storage, let root = storage.publicDownloads,
+              expected == nil || expected === storage else { return }
         do {
             try root.check()
             await storage.database.invalidateObservedDownloadFiles()
@@ -198,7 +214,10 @@ private struct NativeDownloadSite {
             // A writer may have already revoked this generation even if the
             // original directory has since been put back.
             guard !storage.lease.isActive else { return }
-            await enterStorageMaintenance()
+            // Detaching the invalid generation cancels the view's file
+            // observation task. The admitted repair must still finish.
+            let repair = Task { await enterStorageMaintenance() }
+            await repair.value
             if storagePhase == .maintenance {
                 storageMigrationMessage = "公开下载目录曾失效。请确认原目录已放回，再重开资料库。"
             }
@@ -271,7 +290,23 @@ private struct NativeDownloadSite {
         }
         preparing = true; preparationError = nil
         do {
-            let generation = try await downloadRecovery.prepare(protectedStorageAvailable: true, resuming: resuming)
+            let generation: BackgroundDownloadRecovery.Generation
+            do {
+                generation = try await downloadRecovery.prepare(protectedStorageAvailable: true, resuming: resuming)
+            } catch StorageMaintenanceError.sharedDownloadsNeedPreparation {
+                storagePhase = .preparingSharedDownloads
+                let id = UUID()
+                sharedPreparationID = id
+                sharedDownloadPlan = nil
+                try await downloadRecovery.prepareSharedDownloads { [weak self] plan in
+                    Task { @MainActor in
+                        guard let self, self.sharedPreparationID == id else { return }
+                        self.sharedDownloadPlan = plan
+                    }
+                }
+                storagePhase = .reopening
+                generation = try await downloadRecovery.prepare(protectedStorageAvailable: true, resuming: true)
+            }
             if services == nil {
                 services = AppContainer.live(storage: generation.storage, sessions: sessions,
                     availableDownloadSites: { [sessions] account in await sessions.availableDownloadSites(account: account) },
@@ -346,6 +381,8 @@ private struct NativeDownloadSite {
             // A failed online check must still publish the current local owner,
             // while a storage/snapshot failure must never expose the old scope.
             bootstrapped = true
+            sharedPreparationID = nil
+            sharedDownloadPlan = nil
             storagePhase = .running
             preparing = false
             observe()
@@ -355,10 +392,19 @@ private struct NativeDownloadSite {
         } catch StorageMaintenanceError.maintenance {
             await showStorageMaintenance()
             preparing = false
-        } catch StorageMaintenanceError.downloadRootUnavailable {
+        } catch DownloadStorageMigrationError.insufficientSpace {
+            preparing = false
+            storagePhase = .reopenFailed("剩余空间不足。释放空间后可以继续准备共享下载目录。")
+        } catch DownloadStorageMigrationError.destinationExists, DownloadStorageMigrationError.mediaChanged {
+            preparing = false
+            storagePhase = .reopenFailed("共享下载目录正在变化。请等待文件 App 完成当前操作后重试。")
+        } catch DownloadStorageMigrationError.invalidMedia {
+            preparing = false
+            storagePhase = .reopenFailed("部分原下载文件未通过校验。原件已保留，请核对后重试。")
+        } catch StorageMaintenanceError.downloadRootUnavailable, StorageMaintenanceError.sharedDownloadsNeedPreparation {
             preparing = false
             Task { await AppLog.shared.record(.libraryOpenFailed, fields: [.failureKind: .label("downloadRootUnavailable")]) }
-            storagePhase = .reopenFailed("公开下载目录的身份已变化。请放回原目录后重试。")
+            storagePhase = .reopenFailed("暂时无法准备共享下载目录。请确认设备已解锁后重试。")
         } catch StorageMaintenanceError.missingOrInvalidStore {
             preparing = false
             Task { await AppLog.shared.record(.libraryOpenFailed, fields: [.failureKind: .label("missingOrInvalidStore")]) }
@@ -369,11 +415,13 @@ private struct NativeDownloadSite {
             storagePhase = .reopenFailed("存储控制记录无法读取，请恢复后重试。")
         } catch is CancellationError {
             preparing = false
-            if resuming { storagePhase = .reopenFailed("本机资料库尚未重开，请重试。") }
+            if resuming || storagePhase == .preparingSharedDownloads || storagePhase == .reopening {
+                storagePhase = .reopenFailed("准备共享下载目录已中断，可以继续。")
+            }
         } catch {
             bootstrapped = false; state = nil; downloadScope = nil; exAvailable = false; preparing = false
             Task { await AppLog.shared.record(.libraryOpenFailed) }
-            if resuming {
+            if resuming || storagePhase == .preparingSharedDownloads || storagePhase == .reopening {
                 storagePhase = .reopenFailed("本机资料库尚未重开，请确认资料与设备解锁状态后重试。")
             }
             preparationError = services == nil

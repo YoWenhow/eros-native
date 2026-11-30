@@ -848,11 +848,18 @@ public actor ArchiveOperationService {
         try await checkScope(scope, executionScoped: executionScoped)
         if snapshot.job.state != .completed {
             let complete=try DownloadStateMachine.replacing(snapshot,state:.completed,pages:pages)
-            try await database.updateDownload(complete,expectedGeneration:snapshot.job.generation)
+            try await database.updateDownload(job: snapshot.job, expectedGeneration: snapshot.job.generation) { [installer] _ in
+                try installer?.checkPublishedRoot()
+                return complete
+            }
         } else {
+            try installer?.checkPublishedRoot()
             guard snapshot.pages == pages else { throw AppError.unsupportedContent }
         }
-        guard operation.state != .completed else { return operation }
+        guard operation.state != .completed else {
+            try? installer?.removeStaging(jobID: snapshot.job.id)
+            return operation
+        }
         var updated = operation
         try updated.completeTransfer(jobID: snapshot.job.id, scope: scope)
         let completed = updated
@@ -860,6 +867,7 @@ public actor ArchiveOperationService {
         // The pages are already committed in their original scope. Finish the
         // local journal without issuing work for the new scope or cancelling it.
         try await Task { try await store.replace(completed, expected: operation) }.value
+        try? installer?.removeStaging(jobID: snapshot.job.id)
         return completed
     }
 }

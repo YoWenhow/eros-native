@@ -17,7 +17,7 @@ public actor BackgroundReceiptReceiver {
     private let storageLease: StorageLease?
     private let publicRoot: PublicDownloadRoot?
     public init(database: SQLiteDatabase,root: URL,validate: @escaping @Sendable (Data) throws -> Void,imageBlocks: ImageBlockService? = nil, storageLease: StorageLease? = nil, publicRoot: PublicDownloadRoot? = nil) {
-        self.database=database;self.root=root.standardizedFileURL.resolvingSymlinksInPath();self.validate=validate;self.imageBlocks=imageBlocks
+        self.database=database;self.root=(publicRoot?.directory ?? root).standardizedFileURL.resolvingSymlinksInPath();self.validate=validate;self.imageBlocks=imageBlocks
         self.storageLease = storageLease
         self.publicRoot = publicRoot
     }
@@ -43,15 +43,14 @@ public actor BackgroundReceiptReceiver {
         guard try Data(contentsOf:temporary)==bytes else{throw AppError.unsupportedContent}
         let page=try DownloadPage(jobID:ticket.jobID,index:ticket.index,state:blocked ? .skipped : .completed,
             relativePath:RelativePath("\(ticket.jobID.uuidString)/\(ticket.index.value).img"),size:NonnegativeCount(bytes.count),contentDigest:digest)
-        return try await database.acceptBackgroundPage(jobID:ticket.jobID,scope:ticket.storage,generation:ticket.generation,page:page) {
+        let accepted = try await database.acceptBackgroundPage(jobID:ticket.jobID,scope:ticket.storage,generation:ticket.generation,page:page) {
             guard directory.resolvingSymlinksInPath()==directory,target.resolvingSymlinksInPath()==target else{throw AppError.accessDenied}
             if let publicRoot {
                 try publicRoot.check()
-                if !FileManager.default.fileExists(atPath: directory.path) {
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                if (try? StorageDocuments.read(target, maximumBytes: ImagePipeline.maximumBytes)) != bytes {
+                    try publicRoot.publishFile(temporary, to: target)
                 }
-                if (try? StorageDocuments.read(target, maximumBytes: ImagePipeline.maximumBytes)) == bytes { return }
-                try publicRoot.publishFile(temporary, to: target)
+                try publicRoot.check()
                 return
             }
             try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
@@ -59,6 +58,8 @@ public actor BackgroundReceiptReceiver {
             // moveItem cannot replace, so use a same-directory backup-free rename.
             try FileManager.default.replaceOrMoveReceipt(at:temporary,to:target)
         }
+        try publicRoot?.check()
+        return accepted
     }
 }
 

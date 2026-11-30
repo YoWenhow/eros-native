@@ -64,8 +64,11 @@ struct StorageControl: Sendable {
         _ = Self.operations.withLock { $0.remove(directory.path) }
     }
 
-    func load() throws -> Record? {
+    func load(allowMissingMarker: Bool = false) throws -> Record? {
         guard let bytes = try read(marker) else {
+            // A shipping store with a missing marker must rebuild a shared
+            // registration from the private databases. It cannot open .original.
+            if allowMissingMarker { return nil }
             // A lost pointer must not select a stale original when a journal is still present.
             do {
                 let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)

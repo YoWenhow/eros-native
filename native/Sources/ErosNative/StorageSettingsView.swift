@@ -10,6 +10,7 @@ struct StorageSettingsView: View {
     let sessions: any SessionProvider
     let scope: SessionScope
     let refreshDownloadFiles: (() async -> Void)?
+    let missingPagesAtRegistration: Int?
     @State private var downloadBytes: Int64?
     @State private var cacheBytes: Int64?
     @State private var logBytes: Int64?
@@ -34,6 +35,11 @@ struct StorageSettingsView: View {
             }
             if let refreshDownloadFiles {
                 Section {
+                    Text("文件 → 我的 iPhone → Eros Native → ErosLibrary → Downloads")
+                    if let missingPagesAtRegistration, missingPagesAtRegistration > 0 {
+                        Text("最近一次迁移或修复时有 \(missingPagesAtRegistration) 页未找到可校验的原件。")
+                            .foregroundStyle(.secondary)
+                    }
                     Button("更新公开下载状态") { Task { await refreshDownloadFiles() } }
                 }
             }

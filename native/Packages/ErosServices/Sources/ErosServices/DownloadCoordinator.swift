@@ -87,7 +87,7 @@ public actor DownloadCoordinator {
         self.database = database; self.repository = repository; self.sessions = sessions
         self.archiveOperations=archiveOperations
         self.displayDownloads = displayDownloads
-        self.root = root; self.validate = validate; self.load = load; self.reload = reload
+        self.root = publicRoot?.directory ?? root; self.validate = validate; self.load = load; self.reload = reload
     }
     private func check(_ expected: SessionScope, requiresNetwork: Bool = false) async throws {
         try Task.checkCancellation()
@@ -892,8 +892,10 @@ public actor DownloadCoordinator {
         }
 
         let directory = try owned(job.id.uuidString)
-        if !FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: publicRoot == nil)
+        if let publicRoot {
+            try publicRoot.ensureJobDirectory(job.id)
+        } else if !FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
         let galleries = siteContexts[scope.storage.site]?.galleries ?? repository
         let document = ReaderDocument(reference: job.reference, scope: scope, repository: galleries) { [weak self] in
@@ -930,7 +932,8 @@ public actor DownloadCoordinator {
         if let imageBlocks { blocked = Set(try await imageBlocks.entries(owner: scope.storage.accountID).map(\.digest)) }
         else { blocked = nil }
         try await current(job.id, epoch: job.generation, scope: scope)
-        let finished = try await database.settlePageDownload(job: job) { stored in
+        let finished = try await database.settlePageDownload(job: job) { [publicRoot] stored in
+            try publicRoot?.check()
             let pages = try stored.pages.map { page in
                 guard let blocked, let digest = page.contentDigest,
                       page.state == .completed || page.state == .skipped else { return page }
@@ -1014,7 +1017,10 @@ public actor DownloadCoordinator {
         } else { blocked = false }
         let page = try DownloadPage(jobID: job.id, index: ticket.index, state: blocked ? .skipped : .completed,
             relativePath: RelativePath(relative), size: NonnegativeCount(bytes.count), contentDigest: digest)
-        try await checkpoint(page, state: .downloading, job: job, scope: scope, promote: promote)
+        try await checkpoint(page, state: .downloading, job: job, scope: scope) { [publicRoot] in
+            try promote?()
+            try publicRoot?.check()
+        }
         await backgroundAck?(ticket)
         await ReaderLog.record(.downloadPageCommitted, request: job.id, pageIndex: ticket.index.value, phase: "permanentFileAndDatabase")
     }

@@ -332,6 +332,15 @@ struct NativeTabShell: View {
             .defaultScrollAnchor(.center, for: .alignment)
         case .migrating(let action):
             ProgressView(action.progressTitle)
+        case .preparingSharedDownloads:
+            VStack(spacing: 12) {
+                ProgressView("正在校验并准备共享下载目录…")
+                if let details = sharedDownloadDetails {
+                    Text(details).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding()
         case .reopening:
             ProgressView("正在重新打开本机资料库…")
         case .stopFailed(let message):
@@ -339,10 +348,20 @@ struct NativeTabShell: View {
                 Task { await online.retryStorageStop() }
             }
         case .reopenFailed(let message):
-            NativeStateView(title: "本机资料库待恢复", message: message, symbol: "externaldrive.badge.exclamationmark") {
+            NativeStateView(title: "本机资料库待恢复", message: [message, sharedDownloadDetails].compactMap { $0 }.joined(separator: "\n"),
+                            symbol: "externaldrive.badge.exclamationmark") {
                 Task { await online.resumeStorage() }
             }
         }
+    }
+
+    private var sharedDownloadDetails: String? {
+        guard let plan = online.sharedDownloadPlan else { return nil }
+        let copy = ByteCountFormatter.string(fromByteCount: plan.bytesToCopy, countStyle: .file)
+        let space = ByteCountFormatter.string(fromByteCount: plan.requiredFreeBytes, countStyle: .file)
+        var details = "待复制 \(copy)，需要 \(space) 可用空间。"
+        if plan.missingPages > 0 { details += "\n\(plan.missingPages) 页缺少可校验的原件。" }
+        return details
     }
 
     private var translationLaunchContext: TranslationLaunchContext? {

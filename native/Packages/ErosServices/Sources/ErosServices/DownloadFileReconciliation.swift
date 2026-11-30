@@ -127,9 +127,6 @@ public struct DownloadFileReconciliation: Sendable {
                 throw StorageDocumentError.destinationOccupied
             }
             try root.check()
-            if try DownloadStorageFiles.DirectoryIdentity.inspect(directory) == nil {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            }
             let temporary = try root.temporaryPage()
             defer { try? FileManager.default.removeItem(at: temporary) }
             try StorageDocuments.write(bytes, to: temporary, atomic: false)

@@ -34,11 +34,25 @@ public actor LibraryStorage {
         let control = baseLayout.storageControl
         try control.begin()
         defer { control.end() }
-        let previous = try control.load()
-        let layout = try baseLayout.prepareForOpen(control: previous, resuming: resuming)
+        let previous = try control.load(allowMissingMarker: baseLayout.requiresSharedDownloads)
         let active = previous?.readyToOpen() ?? StorageControl.Record(state: .active)
         let lease = StorageLease()
-        let publicDownloads = try DownloadStorageMigration.registeredDownloads(layout: baseLayout, record: active, lease: lease)
+        let layout: StorageLayout
+        let publicDownloads: PublicDownloadRoot?
+        if baseLayout.requiresSharedDownloads {
+            guard active.root == .documents else { throw StorageMaintenanceError.sharedDownloadsNeedPreparation }
+            do {
+                publicDownloads = try DownloadStorageMigration.registeredDownloads(layout: baseLayout, record: active, lease: lease)
+            } catch StorageMaintenanceError.downloadRootUnavailable, StorageMaintenanceError.invalidControl {
+                throw StorageMaintenanceError.sharedDownloadsNeedPreparation
+            }
+            guard publicDownloads != nil else { throw StorageMaintenanceError.sharedDownloadsNeedPreparation }
+            let committed = previous?.state == .maintenance && previous?.maintenanceID == active.activationID
+            layout = try baseLayout.prepareForOpen(control: previous, resuming: resuming || committed)
+        } else {
+            layout = try baseLayout.prepareForOpen(control: previous, resuming: resuming)
+            publicDownloads = try DownloadStorageMigration.registeredDownloads(layout: baseLayout, record: active, lease: lease)
+        }
         try publicDownloads?.check()
         for (directory, policy) in try layout.backupPolicies() {
             try policy.apply(toDirectory: directory)

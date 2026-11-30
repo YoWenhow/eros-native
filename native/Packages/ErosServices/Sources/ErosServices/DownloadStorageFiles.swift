@@ -1,6 +1,9 @@
 import Foundation
 import ErosCore
 import ErosPersistence
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 #if canImport(Darwin)
 import Darwin
 #else
@@ -8,6 +11,24 @@ import Glibc
 #endif
 
 struct DownloadStorageFiles {
+    /// Each file can create Foundation and ImageIO temporaries. Letting them
+    /// outlive an entire migration can retain many gigabytes on large libraries.
+    static func withAutoreleasePool<Result>(_ work: () throws -> Result) rethrows -> Result {
+        #if canImport(ObjectiveC)
+        try autoreleasepool(invoking: work)
+        #else
+        try work()
+        #endif
+    }
+
+    static func digest(_ bytes: Data) -> String {
+        #if canImport(CryptoKit)
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        #else
+        TranslationDigest.sha256(bytes)
+        #endif
+    }
+
     struct Entry: Codable, Equatable, Sendable {
         let jobID: UUID
         let index: Int?
@@ -140,7 +161,7 @@ struct DownloadStorageFiles {
                     manifest.append(entry)
                 }
                 let receipt = try Self.read(directory.appendingPathComponent("receipt.json"), limit: ArchiveFileInstaller.maximumReceiptBytes)
-                manifest.append(Entry(jobID: job.id, index: nil, bytes: receipt.count, digest: TranslationDigest.sha256(receipt)))
+                manifest.append(Entry(jobID: job.id, index: nil, bytes: receipt.count, digest: Self.digest(receipt)))
             } else {
                 for index in indices {
                     try Task.checkCancellation()
@@ -148,7 +169,7 @@ struct DownloadStorageFiles {
                     do { try validate(data) }
                     catch is CancellationError { throw CancellationError() }
                     catch { throw DownloadStorageMigrationError.invalidMedia }
-                    let entry = Entry(jobID: job.id, index: index, bytes: data.count, digest: TranslationDigest.sha256(data))
+                    let entry = Entry(jobID: job.id, index: index, bytes: data.count, digest: Self.digest(data))
                     try Self.checkMetadata(entry, against: job.publishedPages[index])
                     manifest.append(entry)
                 }
@@ -173,7 +194,7 @@ struct DownloadStorageFiles {
 
     static func data(for entry: Entry, in root: URL) throws -> Data {
         let data = try read(url(entry, in: root), limit: entry.bytes)
-        guard data.count == entry.bytes, TranslationDigest.sha256(data) == entry.digest else {
+        guard data.count == entry.bytes, digest(data) == entry.digest else {
             throw DownloadStorageMigrationError.mediaChanged
         }
         return data
@@ -193,13 +214,29 @@ struct DownloadStorageFiles {
             }
             for entry in entries {
                 try Task.checkCancellation()
-                _ = try data(for: entry, in: root)
+                try withAutoreleasePool { _ = try data(for: entry, in: root) }
             }
         }
     }
 
+    static func itemExists(_ path: URL) throws -> Bool {
+        var attributes = stat()
+        if lstat(path.path, &attributes) == 0 { return true }
+        if errno == ENOENT { return false }
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+
     static func publish(_ source: URL, to destination: URL, identity: DirectoryIdentity) throws {
-        guard try DirectoryIdentity.inspect(destination.deletingLastPathComponent())?.device == identity.device else {
+        guard try DirectoryIdentity.inspect(source) == identity else {
+            throw DownloadStorageMigrationError.mediaChanged
+        }
+        try moveWithoutReplacing(source, to: destination)
+    }
+
+    /// Preserve even an obstructing file or symlink without traversing it.
+    static func moveWithoutReplacing(_ source: URL, to destination: URL) throws {
+        guard let device = try DirectoryIdentity.inspect(source.deletingLastPathComponent())?.device,
+              try DirectoryIdentity.inspect(destination.deletingLastPathComponent())?.device == device else {
             throw DownloadStorageMigrationError.differentVolume
         }
         #if canImport(Darwin)
@@ -213,7 +250,7 @@ struct DownloadStorageFiles {
         #endif
     }
 
-    private static func read(_ file: URL, limit: Int) throws -> Data {
+    static func read(_ file: URL, limit: Int) throws -> Data {
         let parent = open(file.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard parent >= 0 else { throw DownloadStorageMigrationError.mediaChanged }
         defer { _ = close(parent) }
