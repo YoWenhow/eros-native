@@ -46,17 +46,25 @@ struct OnlineDetailView: View {
     let route: GalleryDetailRoute
     let downloads: DownloadCoordinator?
     let readOnly: Bool
+    let websiteFavoritesAvailable: Bool
     private var reference: GalleryReference { route.reference }
     private var scope: SessionScope { route.scope }
     @ObservedObject private var rules = LocalRulesCatalog.shared
     @ObservedObject private var preferences = PreferencesStore.shared
     @State private var temporarilyVisible = false
-    @State private var websiteFavorite: GalleryInformation.WebsiteFavorite?
-    @State private var websiteFavoriteRefresh = UUID()
+    @State private var websiteFavorites: RemoteFavoriteEditorModel?
+    @State private var websiteFavoriteTask: Task<Void, Never>?
+    private enum WebsiteFavoriteSheet: String, Identifiable {
+        case edit, choose
+        var id: Self { self }
+    }
+    @State private var websiteFavoriteSheet: WebsiteFavoriteSheet?
     @State private var selectedInformation: GalleryInformation?
     @State private var downloadState:DownloadJobState?
     @Environment(\.scenePhase) private var phase
     @Environment(\.openReader) private var openReader
+    @Environment(\.openDetailSearch) private var openDetailSearch
+    @State private var showMissingSimilarTitle = false
     private enum DownloadSheet: String, Identifiable {
         case destination, archiveQuote
         var id:String { rawValue }
@@ -74,18 +82,23 @@ struct OnlineDetailView: View {
     @ScaledMetric(relativeTo: .caption) private var tagFontSize = DetailTagMetrics.fontSize
     @State private var savedPage: PageIndex?
     @State private var interactionSheet: GalleryInteractionSheet.Destination?
-    @State private var showRemoteFavorite = false
     @State private var localFavorites: LocalFavoritesViewModel
     init(services: AppContainer, previews: PreviewImageLoader, route: GalleryDetailRoute,
-        downloads: DownloadCoordinator? = nil, readOnly: Bool = false, router: GalleryDetailRouter? = nil) {
+        downloads: DownloadCoordinator? = nil, readOnly: Bool = false, router: GalleryDetailRouter? = nil,
+        websiteFavoritesAvailable: Bool) {
         self.route = route
         self.readOnly = readOnly
+        self.websiteFavoritesAvailable = websiteFavoritesAvailable && !readOnly
         self.downloads = downloads
         self.services = services
         self.previews = previews
         _model = State(initialValue: GalleryDetailViewModel(repository: services.galleries,
             downloadLibrary: DownloadDetailMetadataService(database: services.database, sessions: services.sessions), router: router))
         _localFavorites = State(initialValue: LocalFavoritesViewModel(database: services.database, sessions: services.sessions, scope: route.scope))
+        let request = readOnly ? nil : try? GalleryRequest(reference: route.reference, scope: route.scope)
+        _websiteFavorites = State(initialValue: request.map {
+            RemoteFavoriteEditorModel(repository: services.remoteFavorites, sessions: services.sessions, request: $0)
+        })
     }
     private var showsBlockedNotice: Bool {
         guard let detail = model.detail else { return false }
@@ -93,7 +106,8 @@ struct OnlineDetailView: View {
             rules.decision(detail.summary, account: scope.storage.accountID, tags: detail.tags).hidden)
     }
     private var initialSummary: GallerySummary? {
-        guard let summary = route.summary, summary.reference.key.galleryID == reference.key.galleryID,
+        guard let summary = model.unavailableSummary ?? route.summary,
+              summary.reference.key.galleryID == reference.key.galleryID,
               rules.snapshots[scope.storage.accountID] != nil,
               !rules.decision(summary, account: scope.storage.accountID).hidden else { return nil }
         return summary
@@ -143,7 +157,7 @@ struct OnlineDetailView: View {
             }
         }
         .fullScreenCover(item: $selectedInformation) { information in
-            GalleryInfoView(information: information, websiteFavorite: $websiteFavorite)
+            GalleryInfoView(information: information, websiteFavorites: websiteFavoritesAvailable ? websiteFavorites : nil)
         }
         .sheet(item:$downloadSheet) { selected in
             switch selected {
@@ -166,7 +180,12 @@ struct OnlineDetailView: View {
                 }
             }
         }
-        .onDisappear { autoThumbnailTask?.cancel(); autoThumbnailTask = nil; autoLoadingThumbnails = false }
+        .onDisappear {
+            autoThumbnailTask?.cancel()
+            autoThumbnailTask = nil
+            autoLoadingThumbnails = false
+            cancelWebsiteFavoriteAction()
+        }
         .task(id: scope.storage.accountID) { await LocalRulesCatalog.shared.load(scope.storage.accountID) }
         .navigationTitle("画廊详情").navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -192,8 +211,14 @@ struct OnlineDetailView: View {
         }
         .task { await observeReadingProgress() }
         .task { await localFavorites.load() }
-        .task(id: websiteFavoriteRefresh) {
-            if !readOnly { await refreshWebsiteFavorite() }
+        .task(id: websiteFavoritesAvailable) {
+            if websiteFavoritesAvailable { await websiteFavorites?.loadStatus() }
+        }
+        .onChange(of: websiteFavoritesAvailable) { _, available in
+            if !available {
+                cancelWebsiteFavoriteAction()
+                websiteFavoriteSheet = nil
+            }
         }
         .task(id:phase) {
             guard phase == .active else { return }
@@ -207,10 +232,13 @@ struct OnlineDetailView: View {
                 } catch { return }
             }
         }
-        .sheet(isPresented: $showRemoteFavorite, onDismiss: { websiteFavoriteRefresh = UUID() }) {
-            if let request = try? GalleryRequest(reference: reference, scope: scope) {
-                RemoteFavoriteEditorView(repository: services.remoteFavorites, request: request)
+        .sheet(item: $websiteFavoriteSheet) { destination in
+            if let websiteFavorites {
+                RemoteFavoriteEditorView(model: websiteFavorites, reuseForm: destination == .choose)
             }
+        }
+        .alert("暂无可搜索标题", isPresented: $showMissingSimilarTitle) {
+            Button("好", role: .cancel) {}
         }
         .nativeTabPage(routeID: route.id, nonScrolling: model.detail == nil || showsBlockedNotice)
     }
@@ -289,6 +317,7 @@ struct OnlineDetailView: View {
                     }
                 }.frame(minHeight: 156, alignment: .topLeading).frame(maxWidth: .infinity, alignment: .leading)
             }
+            websiteFavoriteFeedback
             if let secondary = titles.secondary {
                 Text(verbatim: secondary).font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -332,28 +361,56 @@ struct OnlineDetailView: View {
         .font(.system(size: tagFontSize))
     }
 
-    private var detailActions: some View {
-        HStack(alignment: .top, spacing: 8) {
-            if !readOnly {
-                Button { interactionSheet = .rating } label: {
-                    actionLabel("评分", icon: "star")
-                }
+    private func detailActions(_ detail: GalleryDetail) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 8) {
+                ratingAndDownloadActions
+                similarAndCommentActions(detail)
             }
-            if downloads != nil {
-                Button { if downloadSheet == nil { downloadSheet = .destination } } label: {
-                    actionLabel(downloadAppearance.title, icon: downloadAppearance.icon)
+            VStack(alignment: .leading, spacing: 8) {
+                if !readOnly || downloads != nil {
+                    HStack(alignment: .top, spacing: 8) { ratingAndDownloadActions }
                 }
-                Button { if downloadSheet == nil { downloadSheet = .archiveQuote } } label: {
-                    actionLabel("归档下载", icon: "archivebox")
-                }
-            }
-            NavigationLink(value: OnlineRoute.comments(reference, scope)) {
-                actionLabel("评论", icon: "text.bubble")
+                HStack(alignment: .top, spacing: 8) { similarAndCommentActions(detail) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.plain)
         .foregroundStyle(.tint)
+    }
+
+    @ViewBuilder private var ratingAndDownloadActions: some View {
+        if !readOnly {
+            Button { interactionSheet = .rating } label: {
+                actionLabel("评分", icon: "star")
+            }
+        }
+        if downloads != nil {
+            Button { if downloadSheet == nil { downloadSheet = .destination } } label: {
+                actionLabel(downloadAppearance.title, icon: downloadAppearance.icon)
+            }
+            Button { if downloadSheet == nil { downloadSheet = .archiveQuote } } label: {
+                actionLabel("归档下载", icon: "archivebox")
+            }
+        }
+    }
+
+    @ViewBuilder private func similarAndCommentActions(_ detail: GalleryDetail) -> some View {
+        Button {
+            let sourceTitles = detail.sourceTitles ?? detail.summary.sourceTitles
+            guard let terms = SimilarGallerySearch.terms(englishTitle: sourceTitles?.gn) else {
+                showMissingSimilarTitle = true
+                return
+            }
+            openDetailSearch(terms, scope)
+        } label: {
+            actionLabel("相似", icon: "photo.on.rectangle.angled")
+        }
+        .accessibilityLabel("相似画廊")
+
+        NavigationLink(value: OnlineRoute.comments(reference, scope)) {
+            actionLabel("评论", icon: "text.bubble")
+        }
     }
 
     private func actionLabel(_ title: String, icon: String) -> some View {
@@ -367,7 +424,7 @@ struct OnlineDetailView: View {
     }
 
     @ViewBuilder private func detailContent(_ detail: GalleryDetail) -> some View {
-        detailActions
+        detailActions(detail)
         if model.metadataSaveFailed { Text("下载标签未能保存，稍后可刷新详情重试。").font(.footnote).foregroundStyle(.secondary) }
         if localFavorites.error != nil { Text("本地收藏保存或读取失败，请重试。").font(.footnote).foregroundStyle(.secondary) }
         VStack(alignment:.leading,spacing:8) {
@@ -442,16 +499,50 @@ struct OnlineDetailView: View {
             }.frame(minWidth: 0, maxWidth: .infinity).frame(height: 176)
         }.buttonStyle(.plain)
     }
-    private func refreshWebsiteFavorite() async {
-        let ticket = websiteFavoriteRefresh
-        do {
-            let form = try await services.remoteFavorites.popup(request: GalleryRequest(reference: reference, scope: scope))
-            guard try await services.sessions.current().scope == scope,
-                  !Task.isCancelled, websiteFavoriteRefresh == ticket else { return }
-            let groupTitle = form.selectedGroup.flatMap { id in form.groups.first { $0.id == id }?.title }
-            websiteFavorite = GalleryInformation.WebsiteFavorite(isFavorite: form.isFavorite, groupTitle: groupTitle)
-        } catch {
-            if !Task.isCancelled, websiteFavoriteRefresh == ticket { websiteFavorite = nil }
+    private var websiteFavoriteActionEnabled: Bool {
+        websiteFavoritesAvailable && websiteFavoriteSheet == nil && websiteFavoriteTask == nil && websiteFavorites?.busy == false
+    }
+
+    private func activateWebsiteFavorite() {
+        guard websiteFavoriteActionEnabled else { return }
+        if preferences.value.quickWebsiteFavorite {
+            performWebsiteFavorite { model in
+                if await model.quickAdd(), !Task.isCancelled { websiteFavoriteSheet = .choose }
+            }
+        } else {
+            websiteFavoriteSheet = .edit
+        }
+    }
+
+    private func chooseWebsiteFavorite() {
+        guard websiteFavoriteActionEnabled else { return }
+        websiteFavoriteSheet = .edit
+    }
+
+    private func performWebsiteFavorite(_ action: @escaping @MainActor (RemoteFavoriteEditorModel) async -> Void) {
+        guard websiteFavoriteActionEnabled, let websiteFavorites else { return }
+        websiteFavoriteTask = Task {
+            defer { if !Task.isCancelled { websiteFavoriteTask = nil } }
+            await action(websiteFavorites)
+        }
+    }
+
+    private func cancelWebsiteFavoriteAction() {
+        websiteFavoriteTask?.cancel()
+        websiteFavoriteTask = nil
+    }
+
+    @ViewBuilder private var websiteFavoriteFeedback: some View {
+        if websiteFavoritesAvailable, let websiteFavorites, let message = websiteFavorites.message {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message).foregroundStyle(.secondary)
+                if websiteFavorites.canVerify {
+                    Button("刷新核验") {
+                        performWebsiteFavorite { model in _ = await model.load() }
+                    }.disabled(!websiteFavoriteActionEnabled)
+                }
+            }
+            .font(.footnote)
         }
     }
     private var downloadAppearance:(icon:String,title:String) {
@@ -472,9 +563,10 @@ struct OnlineDetailView: View {
         }.buttonStyle(.plain).foregroundStyle(.orange)
             .accessibilityLabel(localFavorites.contains(reference.key.galleryID) ? "移除本地收藏" : "加入本地收藏")
             .disabled(localFavorites.loading || localFavorites.pending.contains(reference.key.galleryID))
-        if !readOnly { Button { showRemoteFavorite=true } label: {
-            VStack(spacing:2) { Image(systemName:websiteFavorite?.isFavorite == true ? "heart.circle.fill" : "heart.circle"); Text("网站").font(.caption2) }.frame(minWidth:38,minHeight:44)
-        }.buttonStyle(.plain).foregroundStyle(.pink).accessibilityLabel(websiteFavorite?.isFavorite == true ? "已加入网站收藏" : "网站收藏") }
+        if websiteFavoritesAvailable, let websiteFavorites {
+            WebsiteFavoriteButton(isFavorite: websiteFavorites.form?.isFavorite == true, busy: websiteFavoriteTask != nil,
+                enabled: websiteFavoriteActionEnabled, activate: activateWebsiteFavorite, chooseGroup: chooseWebsiteFavorite)
+        }
     }
     @ViewBuilder private var readButton:some View {
         if let savedPage {
@@ -572,7 +664,17 @@ private func detailError(_ error: AppError) -> String {
     case .authenticationRequired, .staleSession: "会话已变化或需要验证，请返回账号设置检查。"
     case .parseMismatch, .unsupportedContent: "暂时无法识别该详情或页面预览结构，请重试。"
     case .rateLimited: "请求较频繁，请稍后重试。"
-    case .quotaExceeded: "站点配额暂不可用，请稍后重试。"
+    case .quotaExceeded: "图片配额已用完，请稍后重试。"
+    case .gallerySite(let issue):
+        switch issue {
+        case .contentWarning: "网站仍显示内容警告，暂时无法加载这部画廊。"
+        case .removed: "网站已移除这部画廊。"
+        case .copyrightRestricted: "这部画廊因版权限制无法访问。"
+        case .emptyResponse: "网站返回了空页面，请检查账号的站点访问权限。"
+        case .ipRestricted: "网站限制了当前网络的访问，请稍后重试。"
+        case .browserChallenge: "网站要求在浏览器中完成访问验证。"
+        case .serverError: "网站处理详情时发生错误，请稍后重试。"
+        }
     default: "网络请求未完成，请检查连接后重试。"
     }
 }
@@ -632,7 +734,8 @@ struct OnlineDestination: View {
                 if let services, activeScope == detail.scope, model.canRequestNetwork {
                     OnlineDetailView(services: services, previews: previews, route: detail,
                         downloads: context == nil ? model.downloads : nil, readOnly: context != nil,
-                        router: context == nil ? model.detailRouter : nil).id(detail.id)
+                        router: context == nil ? model.detailRouter : nil,
+                        websiteFavoritesAvailable: model.state?.authentication == .authenticated).id(detail.id)
                 } else {
                     NativeStateView(title: "会话已变化", message: "请返回列表重新打开。", symbol: "person.crop.circle")
                         .nativeTabPage(routeID: detail.id, nonScrolling: true)

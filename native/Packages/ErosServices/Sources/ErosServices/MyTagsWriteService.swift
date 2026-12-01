@@ -7,6 +7,17 @@ public struct MyTagsWriteResult:Sendable {
     public let snapshot:MyTagsSnapshot?
     public let cacheSaveFailed:Bool
 }
+struct MyTagsTagSetWriteResult: Sendable {
+    enum Status: Sendable {
+        case confirmed
+        case rejected(MyTagsTagSetRejection?)
+        case unknown
+    }
+
+    let status: Status
+    var readback: MyTagsReadResult? = nil
+}
+
 private enum MyTagsPreflight:Error { case changed(MyTagsEntry?),alreadyPresent(MyTagsEntry) }
 public actor MyTagsWriteService {
     public let store:MyTagsMutationStore
@@ -76,6 +87,7 @@ public actor MyTagsWriteService {
                 post=try builder.myTagsUpdate(action,scope:scope,api:parser.api(source,scope:scope))
             case .add,.remove: post=try builder.myTagsForm(action,scope:scope,form:parser.form(source,scope:scope))
             }
+            if case .add = action { try await store.rememberTagIDs(beforeIDs, for: step, scope: scope) }
             try await check(scope);try client.classifier.policy.validate(post);try Task.checkCancellation()
             dispatched=true
             let reply=try await client.transport.send(request:post)
@@ -116,14 +128,101 @@ public actor MyTagsWriteService {
             if !dispatched { state=(error is CancellationError || error as? AppError == .cancelled) ? .draft : .rejected;reason=state == .draft ? .cancelled : .unavailable }
             else { state = .unknown;reason = .unconfirmed }
         }
-        var batch=(try? await store.load(scope:scope)) ?? MyTagsMutationBatch(id:batchID,generation:scope.generation,steps:[step])
+        var batch=MyTagsMutationBatch(id:batchID,generation:scope.generation,steps:[step])
         do { batch=try await store.finish(batchID:batchID,step:step,state:state,reason:reason,latest:latest,scope:scope) }
         catch { if let i=batch.steps.firstIndex(where:{$0.id==stepID}) { batch.steps[i].state=dispatched ? .unknown : .rejected;batch.steps[i].reason = .unconfirmed } }
         if batch.steps.first(where:{$0.id==stepID})?.state == .confirmed,(try? await sessions.current().scope)==scope { await signal.confirmed(scope:scope.storage) }
         return MyTagsWriteResult(batch:batch,snapshot:snapshot,cacheSaveFailed:cacheFailed)
     }
-    public func resolve(batchID:UUID,stepID:UUID,attemptID:UUID,success:Bool,scope:SessionScope) async throws->MyTagsMutationBatch {
-        let batch=try await store.resolve(batchID:batchID,stepID:stepID,attemptID:attemptID,success:success,scope:scope)
-        if success,(try? await sessions.current().scope)==scope { await signal.confirmed(scope:scope.storage) };return batch
+    func reconcile(_ snapshot: MyTagsSnapshot, scope: SessionScope) async throws {
+        try await check(scope)
+        var allTagIDs: Set<String>?
+        let owner = scope.storage.accountID
+        if !pending.contains(owner), try await store.removalsNeedingReadback(snapshot, scope: scope),
+           let entries = try? await allEntries(snapshot.page, scope: scope) {
+            allTagIDs = Set(entries.map(\.tagID))
+        }
+        if try await store.reconcile(snapshot, scope: scope, allTagIDs: allTagIDs), (try? await sessions.current().scope) == scope {
+            await signal.confirmed(scope: scope.storage)
+        }
+    }
+
+    func changeTagSet(
+        _ requestedAction: MyTagsTagSetAction, in snapshot: MyTagsSnapshot, scope: SessionScope
+    ) async throws -> MyTagsTagSetWriteResult {
+        try storageLease?.admit()
+        defer { storageLease?.finish() }
+        let owner = scope.storage.accountID
+        guard pending.insert(owner).inserted else { throw CommentMutationError.pending }
+        defer { pending.remove(owner) }
+        try await check(scope)
+
+        let action = try requestedAction.normalized()
+        let setID = snapshot.page.selectedSetID
+        try await store.checkTagSetTarget(action, setID: setID, scope: scope)
+        let (source, before) = try await reader.source(scope: scope, setID: setID)
+        let attempt = MyTagsTagSetAttempt(action: action, page: before)
+        if attempt.confirmedSetID(in: before) != nil {
+            let readback = MyTagsReadResult(snapshot: MyTagsSnapshot(page: before, fetchedAt: Date()))
+            return MyTagsTagSetWriteResult(status: .confirmed, readback: readback)
+        }
+        switch action {
+        case .create: break
+        case .rename:
+            guard before.sets.first(where: { $0.id == setID })?.name
+                    == snapshot.page.sets.first(where: { $0.id == setID })?.name else { throw AppError.staleSession }
+        case .setEnabled:
+            guard let enabled = before.enabled, enabled == snapshot.page.enabled else { throw AppError.staleSession }
+        }
+        let parser = MyTagsWriteParser()
+        let builder = EndpointBuilder(policy: client.classifier.policy)
+        let form: MyTagsTagSetForm
+        do { form = try parser.tagSetForm(source, scope: scope, setID: setID, action: action) }
+        catch let reason as MyTagsTagSetRejection { return MyTagsTagSetWriteResult(status: .rejected(reason)) }
+        catch AppError.accessDenied {
+            let reason = (try? parser.tagSetRejection(source, scope: scope)) ?? nil
+            return MyTagsTagSetWriteResult(status: .rejected(reason))
+        }
+        let post = try builder.myTagsTagSet(action, scope: scope, setID: setID, form: form)
+        try client.classifier.policy.validate(post)
+        try await store.beginTagSet(attempt, scope: scope)
+        var dispatched = false
+        do {
+            try await check(scope)
+            dispatched = true
+            let reply = try await client.transport.send(request: post)
+            try await check(scope)
+            guard reply.requestID == post.id, reply.scope == scope, reply.finalURL == post.url else { throw AppError.staleSession }
+            if [401, 403, 429].contains(reply.status) {
+                try await store.finishTagSet(attempt, resolved: true, scope: scope)
+                return MyTagsTagSetWriteResult(status: .rejected(nil))
+            }
+            guard [200, 302, 303].contains(reply.status) else { throw AppError.httpStatus(reply.status) }
+            if let raw = ResponseClassifier.header("location", in: reply),
+               let target = URL(string: raw, relativeTo: post.url)?.absoluteURL {
+                if client.classifier.policy.isLogin(target) {
+                    try await store.finishTagSet(attempt, resolved: true, scope: scope)
+                    return MyTagsTagSetWriteResult(status: .rejected(nil))
+                }
+                try client.classifier.policy.validate(target, scope: scope)
+                guard target.path == "/mytags" else { throw AppError.accessDenied }
+            }
+            if reply.status == 200, let reason = try? parser.tagSetRejection(reply, scope: scope) {
+                try await store.finishTagSet(attempt, resolved: true, scope: scope)
+                return MyTagsTagSetWriteResult(status: .rejected(reason))
+            }
+
+            let after = try await read(scope: scope, setID: setID)
+            guard let confirmedID = attempt.confirmedSetID(in: after.snapshot.page) else { throw AppError.parseMismatch }
+            let result = confirmedID == setID ? after : try await read(scope: scope, setID: confirmedID)
+            guard attempt.confirmedSetID(in: result.snapshot.page) == confirmedID else { throw AppError.parseMismatch }
+            try await store.finishTagSet(attempt, resolved: true, scope: scope)
+            if (try? await sessions.current().scope) == scope { await signal.confirmed(scope: scope.storage) }
+            return MyTagsTagSetWriteResult(status: .confirmed, readback: result)
+        } catch {
+            try? await store.finishTagSet(attempt, resolved: !dispatched, scope: scope)
+            if !dispatched { throw error }
+            return MyTagsTagSetWriteResult(status: .unknown)
+        }
     }
 }

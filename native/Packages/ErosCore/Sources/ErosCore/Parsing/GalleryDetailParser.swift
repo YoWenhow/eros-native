@@ -8,16 +8,16 @@ public struct GalleryDetailParser: Sendable {
     public func parse(_ response: HTTPResponse, reference: GalleryReference) throws -> GalleryDetail {
         try HTMLParsing.mapped {
             let context = RequestContext(scope: response.scope, queryID: response.requestID)
-            let doc = try HTMLParsing.document(response, context: context, policy: policy)
+            let doc = try HTMLParsing.document(response, context: context, policy: policy, detectBareBan: false)
             try HTMLParsing.checkReference(reference, response: response)
             let gn = try HTMLParsing.text(doc.select("#gn").first())
             let gj = try HTMLParsing.text(doc.select("#gj").first())
             guard let title = gn ?? gj, try doc.select("#gdd").first() != nil else {
-                let text = try doc.body()?.text().lowercased() ?? ""
-                if text.hasPrefix("this gallery is not available on e-hentai") ||
-                    text.hasPrefix("this gallery has been removed") ||
-                    text.hasPrefix("this gallery is no longer available") {
-                    throw AppError.notFound
+                if let error = try GallerySiteNotice.documentError(doc, response: response, reference: reference, policy: policy) {
+                    throw error
+                }
+                if let body = doc.body(), body.children().isEmpty(), try body.text().lowercased().contains("banned") {
+                    throw AppError.accessDenied
                 }
                 throw AppError.parseMismatch
             }

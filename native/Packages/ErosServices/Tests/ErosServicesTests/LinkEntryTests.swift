@@ -24,6 +24,7 @@ private actor EntrySessions:SessionProvider {
     init(_ scope:SessionScope) {state=SessionState(scope:scope,authentication:.guest)}
     func current() -> SessionState {state}
     func advance() throws {state=SessionState(scope:try state.scope.advanced(),authentication:.guest)}
+    func update(to scope: SessionScope) { state = SessionState(scope: scope, authentication: .guest) }
 }
 private actor EntryTransport:HTTPTransport {
     private(set) var requests:[HTTPRequest]=[]
@@ -101,6 +102,29 @@ private actor EntryTransport:HTTPTransport {
         XCTAssertTrue(requests.allSatisfy{$0.method == .get && $0.body==nil && $0.headers["Accept"]=="text/html" && $0.url.path.hasPrefix("/s/")})
         // The returned contract contains a GalleryRequest, no reader index or progress mutation.
     }
+    func testClipboardImageResponseCannotOpenAfterAccountChangeOrCancellation() async throws {
+        for cancel in [false, true] {
+            let origin = scope(), sessions = EntrySessions(origin), transport = EntryTransport()
+            await transport.setPause()
+            let resolver = ExternalLinkResolver(client: HTTPClient(transport: transport), sessions: sessions)
+            let image = try ExternalLinkParser.parse("https://exhentai.org/s/abcdef0123/42-2")
+            let task = Task {
+                try await resolver.resolveClipboardDetail(image, scope: origin, preferredEH: { nil }, sourceSite: { _ in nil })
+            }
+            while !(await transport.started) { await Task.yield() }
+            if cancel { task.cancel() } else { await sessions.update(to: scope()) }
+            await transport.finish()
+            do {
+                _ = try await task.value
+                XCTFail("The source can no longer receive this detail")
+            } catch is CancellationError {
+                XCTAssertTrue(cancel)
+            } catch AppError.staleSession {
+                XCTAssertFalse(cancel)
+            }
+        }
+    }
+
     func testImageResponseAfterScopeChangeNeverProducesDetail() async throws {
         let scope=scope(),sessions=EntrySessions(scope),transport=EntryTransport()
         await transport.setPause()

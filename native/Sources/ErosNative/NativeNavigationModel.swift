@@ -5,6 +5,13 @@ import ErosSession
 import ErosNetworking
 import ErosPersistence
 
+extension SiteReadSession {
+    nonisolated func readClient(policy: NetworkPolicy) -> HTTPClient {
+        let transport = SiteReadTransport(base: URLSessionTransport(policy: policy, credentials: self), sessions: self)
+        return HTTPClient(transport: transport, policy: policy)
+    }
+}
+
 @MainActor final class LinkBrowseContext {
     let origin:SessionScope
     let scope:SessionScope
@@ -14,8 +21,7 @@ import ErosPersistence
     init(origin:SessionScope,scope:SessionScope,sessions:SiteReadSession,base:AppContainer) {
         self.origin=origin;self.scope=scope
         let policy=NetworkPolicy()
-        let transport=SiteReadTransport(base:URLSessionTransport(policy:policy,credentials:sessions),sessions:sessions)
-        let client=HTTPClient(transport:transport,policy:policy)
+        let client = sessions.readClient(policy: policy)
         let resolver=LiveImagePageResolver(client:client,sessions:sessions,policy:policy)
         services=AppContainer(galleries:LiveGalleryRepository(client:client,sessions:sessions,policy:policy),
             images: resolver, sessions: sessions, client: client, database: base.database,
@@ -237,10 +243,10 @@ struct OnlineRouteHost:View {
             }
             navigation.presentReader(reader, from: route, in: tab)
         }
-        .environment(\.openTagSearch) { key,scope in
-            guard model.canRequestNetwork,
-                  scope==model.state?.scope || navigation.contexts[scope]?.origin==model.state?.scope else{return}
-            let search = SearchResultsRoute(scope: scope, terms: TagTranslationPresentation.searchTerms(for: key))
+        .environment(\.openDetailSearch) { terms, scope in
+            guard model.canRequestNetwork, let activeScope = model.state?.scope,
+                  scope == activeScope || navigation.context(for: scope, origin: activeScope) != nil else { return }
+            let search = SearchResultsRoute(scope: scope, terms: terms)
             navigation.openSearchResults(search, from: route, in: tab)
         }
         .modifier(GalleryRouteTransition(route: route, reduceMotion: reduceMotion))

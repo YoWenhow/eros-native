@@ -49,6 +49,7 @@ struct AppPreferencesView: View {
                     Label("原标题", systemImage: "text.alignleft").tag(GalleryTitleStyle.original)
                     Label("日文标题", systemImage: "character.bubble").tag(GalleryTitleStyle.japanese)
                 }
+                Toggle("优先使用 120 Hz", isOn: $preferences.value.prefer120Hz)
                 Toggle("是否显示画廊副标题", isOn: $preferences.value.showsGallerySubtitle)
             }
             Section("默认阅读方式") {
@@ -75,6 +76,10 @@ struct AppPreferencesView: View {
                 Text("阅读预加载")
             } footer: {
                 Text("预加载可能增加流量并消耗站点图片配额。")
+            }
+            Section("高级") {
+                Toggle("读取剪贴板", isOn: $preferences.value.readsClipboard)
+                Toggle("单点网站收藏", isOn: $preferences.value.quickWebsiteFavorite)
             }
             Section("存储配置") {
                 Picker("图片缓存上限", selection: $preferences.value.cacheMiB) {

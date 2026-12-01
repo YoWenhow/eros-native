@@ -79,6 +79,22 @@ final class SiteReadSessionTests:XCTestCase,@unchecked Sendable {
             XCTAssertEqual(try store.load(),bytes)
         }
     }
+    func testAReadLeaseCannotStartFromAnAlreadyReplacedOrigin() async throws {
+        let (manager, store) = try await authenticated()
+        let origin = try await manager.current().scope
+        try await manager.select(site: .ex)
+        let afterSwitch = try await manager.current().scope
+        let storedArchive = try store.load()
+        do {
+            _ = try await manager.readSession(site: .eh, verifier: Verifier(result: .authenticated(subject: "synthetic-member")),
+                                              origin: origin)
+            XCTFail("The caller must still own the live session before alternate verification")
+        } catch AppError.staleSession {}
+        let current = try await manager.current().scope
+        XCTAssertEqual(current, afterSwitch)
+        XCTAssertEqual(try store.load(), storedArchive)
+    }
+
     func testVerificationLateAfterManualSiteChangeCannotPublishContext() async throws {
         let (manager,_)=try await authenticated()
         let delayed=DelayedVerifier()

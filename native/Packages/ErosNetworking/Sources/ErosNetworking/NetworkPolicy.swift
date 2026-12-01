@@ -11,12 +11,13 @@ public struct NetworkPolicy: Sendable {
     public let allowForumProfileRead: Bool
     public let allowForumAvatarRead: Bool
     public let allowImageQuotaReset: Bool
+    public let allowSiteConfigurationWrite: Bool
     public let allowMPVAPI: Bool
     public let parsing: ParsingPolicy
     public let mediaHosts: Set<String>
     public let allowHathThumbnailSprites: Bool
     public let allowHathReaderImages: Bool
-    public init(parsing: ParsingPolicy = ParsingPolicy(), mediaHosts: Set<String> = [], allowHathThumbnailSprites: Bool = false, allowHathReaderImages: Bool = false, allowMPVAPI: Bool = false, allowGalleryAPI: Bool = false, allowGalleryInteractions: Bool = false, allowMyTagsWrite: Bool = false, allowOriginalImageRequests: Bool = false, allowArchiveWrite: Bool = false, allowGalleryTitleReads: Bool = false, allowForumProfileRead: Bool = false, allowForumAvatarRead: Bool = false, allowImageQuotaReset: Bool = false) {
+    public init(parsing: ParsingPolicy = ParsingPolicy(), mediaHosts: Set<String> = [], allowHathThumbnailSprites: Bool = false, allowHathReaderImages: Bool = false, allowMPVAPI: Bool = false, allowGalleryAPI: Bool = false, allowGalleryInteractions: Bool = false, allowMyTagsWrite: Bool = false, allowOriginalImageRequests: Bool = false, allowArchiveWrite: Bool = false, allowGalleryTitleReads: Bool = false, allowForumProfileRead: Bool = false, allowForumAvatarRead: Bool = false, allowImageQuotaReset: Bool = false, allowSiteConfigurationWrite: Bool = false) {
         self.allowOriginalImageRequests = allowOriginalImageRequests
         self.allowArchiveWrite = allowArchiveWrite
         self.allowMyTagsWrite=allowMyTagsWrite
@@ -26,6 +27,7 @@ public struct NetworkPolicy: Sendable {
         self.allowForumProfileRead = allowForumProfileRead
         self.allowForumAvatarRead = allowForumAvatarRead
         self.allowImageQuotaReset = allowImageQuotaReset
+        self.allowSiteConfigurationWrite = allowSiteConfigurationWrite
         self.allowMPVAPI = allowMPVAPI
         self.parsing = parsing; self.mediaHosts = Set(mediaHosts.map { $0.lowercased() })
         self.allowHathThumbnailSprites = allowHathThumbnailSprites
@@ -77,6 +79,23 @@ public struct NetworkPolicy: Sendable {
         return url.scheme == "https" && url.host?.lowercased() == parsing.forumHost && url.user == nil && url.password == nil && (url.port == nil || url.port == 443) &&
         URLComponents(url: url,resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name.lowercased() == "act" && $0.value?.lowercased() == "login" } == true
     }
+    func isGalleryHTMLRead(_ request: HTTPRequest, at url: URL) -> Bool {
+        let host = parsing.host(for: request.scope.storage.site)
+        let path = request.url.path.split(separator: "/")
+        guard request.method == .get, request.url.host?.lowercased() == host, url.host?.lowercased() == host,
+              path.count == 3, path[0] == "g", let gid = Int64(path[1]), gid > 0,
+              url.path.split(separator: "/") == path,
+              let accept = request.headers.first(where: { $0.key.lowercased() == "accept" })?.value,
+              accept.lowercased().split(separator: ",").contains(where: {
+                  $0.trimmingCharacters(in: .whitespaces) == "text/html"
+              }) else { return false }
+        let actionNames: Set<String> = ["act", "action", "inline_set", "profile_action"]
+        return [request.url, url].allSatisfy { address in
+            let query = URLComponents(url: address, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return query.allSatisfy { !actionNames.contains($0.name.lowercased()) }
+        }
+    }
+
     public func validate(_ request: HTTPRequest) throws {
         let media = request.headers.first { $0.key.lowercased() == "accept" }?.value.hasPrefix("image/") == true
         try validate(request.url,scope: request.scope,allowMedia: media)
@@ -89,6 +108,13 @@ public struct NetworkPolicy: Sendable {
                   !key.contains("\r"), !key.contains("\n"), !value.contains("\r"), !value.contains("\n") else { throw AppError.accessDenied }
         }
         guard request.method != .get || request.body == nil else { throw AppError.invalidInput }
+        if request.method == .post, request.url.path == SiteConfigurationEndpoint.path {
+            guard allowSiteConfigurationWrite,
+                  request.url == SiteConfigurationEndpoint.url(for: request.scope.storage.site),
+                  request.headers.first(where: { $0.key.lowercased() == "content-type" })?.value == SiteConfigurationEndpoint.contentType,
+                  let body = request.body, !body.isEmpty, body.count <= SiteConfigurationEndpoint.maximumFormBytes
+            else { throw AppError.accessDenied }
+        }
         if request.method == .post, request.url.path == AccountOverviewEndpoint.quota.path {
             guard allowImageQuotaReset, request.scope.storage.site == .eh, request.url == AccountOverviewEndpoint.quota,
                   request.body == AccountOverviewEndpoint.resetBody,
@@ -126,13 +152,30 @@ public struct NetworkPolicy: Sendable {
                       !name.isEmpty,!name.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)}) else {throw AppError.invalidInput}
                 return URLQueryItem(name:name,value:value)
             }
-            guard fields.count<=100,fields.filter({$0.name=="usertag_action"}).count==1,fields.filter({$0.name=="usertag_target"}).count==1,
-                  fields.first(where:{$0.name=="usertag_target"})?.value=="0",!fields.contains(where:{$0.name.hasPrefix("tagset_")}) else { throw AppError.accessDenied }
-            let query=URLComponents(url:request.url,resolvingAgainstBaseURL:false)?.queryItems ?? []
-            guard query.count<=1,query.allSatisfy({$0.name=="tagset" && (try? MyTagsIdentity.validate($0.value ?? "",allowZero:true)) != nil}) else { throw AppError.accessDenied }
-            let action=fields.first(where:{$0.name=="usertag_action"})?.value
-            let targets=fields.filter{$0.name=="modify_usertags[]"}
-            guard (action=="add" && targets.isEmpty) || (action=="mass" && targets.count==1 && (try? MyTagsIdentity.validate(targets[0].value ?? "")) != nil) else { throw AppError.accessDenied }
+            guard fields.count <= 100 else { throw AppError.accessDenied }
+            let parts = URLComponents(url: request.url, resolvingAgainstBaseURL: false)
+            let query = parts?.queryItems ?? []
+            guard query.count <= 1, query.allSatisfy({
+                $0.name == "tagset" && (try? MyTagsIdentity.validate($0.value ?? "", allowZero: true)) != nil
+            }) else { throw AppError.accessDenied }
+            if fields.contains(where: { $0.name == "tagset_action" }) {
+                let target = query.first?.value
+                guard request.url.host == parsing.host(for: request.scope.storage.site), request.url.port == nil,
+                      parts?.percentEncodedPath == "/mytags",
+                      parts?.percentEncodedQuery == target.map({ "tagset=" + $0 }),
+                      target != "1" else { throw AppError.accessDenied }
+                try validateMyTagsTagSet(fields, setID: target ?? "1")
+            } else {
+                guard fields.filter({ $0.name == "usertag_action" }).count == 1,
+                      fields.filter({ $0.name == "usertag_target" }).count == 1,
+                      fields.first(where: { $0.name == "usertag_target" })?.value == "0",
+                      !fields.contains(where: { $0.name.hasPrefix("tagset_") }) else { throw AppError.accessDenied }
+                let action = fields.first(where: { $0.name == "usertag_action" })?.value
+                let targets = fields.filter { $0.name == "modify_usertags[]" }
+                guard (action == "add" && targets.isEmpty) ||
+                      (action == "mass" && targets.count == 1 && (try? MyTagsIdentity.validate(targets[0].value ?? "")) != nil)
+                else { throw AppError.accessDenied }
+            }
         }
 
         if request.url.path == "/api.php",
@@ -164,6 +207,29 @@ public struct NetworkPolicy: Sendable {
             }
         }
     }
+
+    private func validateMyTagsTagSet(_ fields: [URLQueryItem], setID: String) throws {
+        let allowed: Set<String> = ["tagset_action", "tagset_name", "tagset_enable", "tagcolor", "tagset_color",
+                                   "tagset", "csrf", "csrf_token", "_token"]
+        guard Set(fields.map(\.name)).count == fields.count, fields.allSatisfy({ field in
+            guard allowed.contains(field.name), let value = field.value else { return false }
+            return value.utf8.count <= 4096 && value.rangeOfCharacter(from: .controlCharacters) == nil
+        }) else { throw AppError.accessDenied }
+        let values = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value ?? "") })
+        let action = values["tagset_action"]
+        guard values["tagset"].map({ $0 == setID }) ?? true,
+              values["tagset_enable"].map({ ["on", "1"].contains($0) }) ?? true,
+              values["tagcolor"] == nil || values["tagset_color"] == nil else { throw AppError.accessDenied }
+        switch action {
+        case "create", "rename":
+            guard let name = values["tagset_name"],
+                  (try? MyTagsTagSetAction.create(name: name).normalized().name) == name else { throw AppError.invalidInput }
+        case "update":
+            break
+        default:
+            throw AppError.accessDenied
+        }
+    }
 }
 
 public enum ResponseKind: Sendable { case html, json, image, mpvJSON, galleryTitlesJSON, galleryMutationJSON, galleryInteractionJSON, myTagsMutationJSON }
@@ -187,6 +253,10 @@ public struct ResponseClassifier: Sendable {
         try policy.validate(response.finalURL,scope: request.scope,allowMedia: kind == .image)
         if (300...399).contains(response.status), let location = Self.header("location",in: response),
            let target = URL(string: location,relativeTo: response.finalURL)?.absoluteURL, policy.isLogin(target) { throw AppError.authenticationRequired }
+        if kind == .html, policy.isGalleryHTMLRead(request, at: response.finalURL),
+           let error = GallerySiteNotice.responseError(response) {
+            throw error
+        }
         switch response.status {
         case 200: break
         case 401: throw AppError.authenticationRequired
@@ -278,7 +348,8 @@ public struct HTTPClient: Sendable {
     public init(transport: any HTTPTransport, clock: any Clock = SystemNetworkClock(), policy: NetworkPolicy = NetworkPolicy()) {
         self.transport = transport;self.clock = clock;classifier = ResponseClassifier(policy: policy)
     }
-    public func send(_ request: HTTPRequest, expecting kind: ResponseKind, retryTransportFailures: Bool = true, retryRateLimits: Bool = true) async throws -> HTTPResponse {
+    public func send(_ request: HTTPRequest, expecting kind: ResponseKind, retryTransportFailures: Bool = true,
+                     retryRateLimits: Bool = true, allowsRetries: Bool = true) async throws -> HTTPResponse {
         try classifier.policy.validate(request)
         var retries = 0
         while true {
@@ -291,6 +362,7 @@ public struct HTTPClient: Sendable {
                 try classifier.validate(response,request: request,kind: kind,now: now)
                 return response
             } catch let error as AppError {
+                guard allowsRetries else { throw error }
                 if case .transport = error, !retryTransportFailures { throw error }
                 if case .rateLimited = error, !retryRateLimits { throw error }
                 guard let delay = RetryPolicy().delay(request: request,error: error,retries: retries,serverDelay: serverDelay) else { throw error }

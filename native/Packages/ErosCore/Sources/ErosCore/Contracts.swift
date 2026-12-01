@@ -4,11 +4,13 @@ import Foundation
 public protocol GalleryRepository: Sendable {
     func list(request: GalleryListRequest) async throws -> PagedResult<GallerySummary>
     func detail(request: GalleryRequest) async throws -> GalleryDetail
+    func unavailableSummary(request: GalleryRequest) async throws -> GallerySummary?
     func readerPages(request: ReaderPagesRequest) async throws -> PagedResult<ReaderPage>
     func thumbnails(request: ReaderPagesRequest) async throws -> PagedResult<GalleryThumbnail>
 }
 
 extension GalleryRepository {
+    public func unavailableSummary(request: GalleryRequest) async throws -> GallerySummary? { nil }
     public func thumbnails(request: ReaderPagesRequest) async throws -> PagedResult<GalleryThumbnail> { throw AppError.unsupportedContent }
 }
 

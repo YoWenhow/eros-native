@@ -26,8 +26,8 @@
   "deploymentTarget": "27.0",
   "app": {
     "baseBundleID": "org.erosnative.app",
-    "version": "0.20",
-    "build": "274"
+    "version": "0.30",
+    "build": "296"
   },
   "deviceFamily": [
     1

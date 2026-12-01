@@ -20,6 +20,7 @@ import ErosServices
         table?.receive(input, while: eligible)
     }
     func prepareNavigation() { table?.prepareNavigationViewport() }
+    func restoreNavigationScroll() { table?.connectNavigationScroll(reasserting: true) }
     func cancel() { table?.retire() }
     func cancelObsoleteSource() {
         if let table, !table.ownsCurrentSource { table.retire() }
@@ -267,7 +268,7 @@ private struct LibraryFeedHostedRow: View {
         scheduleNavigationViewportRestoration()
     }
 
-    private func connectNavigationScroll() {
+    fileprivate func connectNavigationScroll(reasserting: Bool = false) {
         guard ownsCurrentSource, let tableView = viewIfLoaded, tableView.window != nil,
               let page = nativeNavigationPage(containing: tableView),
               page.navigation.topViewController === page.owner, page.owner !== self else { return }
@@ -278,9 +279,15 @@ private struct LibraryFeedHostedRow: View {
             navigationScrollOwner = page.owner
         }
         // The bar observes the hosting navigation page while the table keeps its refresh control.
-        if newOwner || page.owner.contentScrollView(for: .top) !== table {
+        if reasserting || newOwner || page.owner.contentScrollView(for: .top) !== table {
             page.owner.setContentScrollView(table, for: .top)
         }
+        #if DEBUG
+        if reasserting {
+            NativeUITrace.shared.event("library.scroll.afterFilterSheet",
+                ["observesTable": page.owner.contentScrollView(for: .top) === table])
+        }
+        #endif
     }
 
     private func disconnectNavigationScroll() {

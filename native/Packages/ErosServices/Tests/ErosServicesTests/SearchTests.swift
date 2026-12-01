@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import XCTest
 import ErosCore
 import ErosServices
@@ -285,6 +286,76 @@ private actor SearchRepository: GalleryRepository {
         await model.submit(scope: scope)
         let requests = await repo.requests; XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(requests.last?.query.terms, ""); XCTAssertEqual(requests.last?.query.filters?.requireTorrent, true)
+    }
+}
+
+@MainActor
+struct QuickSearchReplayTests {
+    @Test func replaysSavedSnapshotsOnCurrentSiteAndKeepsOtherSearchState() async throws {
+        let suite = "p3-08-replay-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let owner = AccountID(UUID())
+        let eh = StorageScope(accountID: owner, site: .eh)
+        let current = SessionScope(storage: StorageScope(accountID: owner, site: .ex), generation: 2)
+        let store = QuickSearchPreferences(defaults: defaults)
+        let expression = "artist:\"blue moon\"  title:a+b 中文"
+        let unfilteredExpression = "title:\"空筛选\""
+        var categories = SearchFilterDraft()
+        categories.excludedCategories = [.manga]
+        var advanced = SearchFilterDraft()
+        advanced.ratingEnabled = true
+        advanced.minimumRating = .four
+        advanced.pageRangeEnabled = true
+        advanced.minimumPageCount = "0"
+        advanced.maximumPageCount = "30"
+        advanced.disableTagFilter = true
+        let selected = try SearchFilterSelection(draft: categories)
+        let detailed = try SearchFilterSelection(draft: advanced)
+        let empty = SearchFilterSelection()
+        let saved = [
+            try store.save(terms: expression, filters: selected, account: eh.accountID),
+            try store.save(terms: expression, filters: detailed, account: eh.accountID),
+            try store.save(terms: "", filters: detailed, account: eh.accountID),
+            try store.save(terms: unfilteredExpression, filters: empty, account: eh.accountID),
+        ]
+
+        let history = SearchHistoryStore(defaults: defaults)
+        #expect(history.load(scope: eh).isEmpty)
+        let searchPreferences = SearchFilterPreferences(defaults: defaults)
+        let libraryPreferences = SearchFilterPreferences(defaults: defaults, domain: .library)
+        let defaultsAfterSave = try SearchFilterSelection(query: GalleryQuery(excludedCategories: ["Misc"]))
+        try searchPreferences.save(defaultsAfterSave, scope: current.storage)
+        try libraryPreferences.save(detailed, scope: eh)
+        let repo = SearchRepository()
+        let entry = SearchViewModel(repository: repo, preferences: searchPreferences, history: history)
+        entry.activate(scope: current)
+        entry.draft = "retained search draft"
+
+        let reopened = QuickSearchPreferences(defaults: defaults)
+        let snapshot = try reopened.load(account: current.storage.accountID)
+        for original in saved {
+            let preset = try #require(snapshot.presets.first { $0.id == original.id })
+            let results = SearchViewModel(repository: repo, preferences: searchPreferences, history: history)
+            results.startResults(terms: preset.terms, scope: current, filters: preset.filters)
+            let submission = results.submissionID
+            results.startResults(terms: "second appearance", scope: current, filters: nil)
+            #expect(results.submissionID == submission)
+            await results.refresh(scope: current, submission: submission)
+        }
+
+        let requests = await repo.requests
+        #expect(requests.map(\.query) == [
+            selected.query(terms: expression), detailed.query(terms: expression),
+            detailed.query(terms: ""), GalleryQuery(terms: unfilteredExpression),
+        ])
+        #expect(requests.allSatisfy { $0.context.scope == current && $0.cursor == nil })
+        #expect(Set(requests.map(\.context.queryID)).count == saved.count)
+        #expect(try searchPreferences.load(scope: current.storage) == defaultsAfterSave)
+        #expect(try libraryPreferences.load(scope: current.storage) == detailed)
+        #expect(entry.draft == "retained search draft")
+        #expect(entry.submittedQuery == nil)
+        #expect(history.load(scope: current.storage) == [unfilteredExpression, expression])
     }
 }
 

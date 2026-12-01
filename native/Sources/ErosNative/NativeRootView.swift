@@ -17,6 +17,11 @@ struct NativeRootView: View {
         NativeTabShell(sessionManager: app.sessionManager, incomingURL: $incomingURL)
             .preferredColorScheme(preferences.colorScheme)
             .background(PrivacyWindowBridge().frame(width: 0, height: 0))
+            .background {
+                NativeFrameRateBridge(prefers120Hz: preferences.value.prefer120Hz, sceneIsActive: privacyPhase == .active)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in PrivacyController.shared.phase(.inactive) }
             .onChange(of: privacyPhase, initial: true) { _, phase in PrivacyController.shared.phase(phase) }
             .onOpenURL { incomingURL = $0.absoluteString }
@@ -55,8 +60,21 @@ struct NativeTabShell: View {
     @State private var linkOpeners:[NativeLinkOpeningModel]
     @State private var foregroundClipboard=ForegroundClipboardPrompt()
     @State private var pendingLink:IncomingLinkIntent?
-    @State private var rootSearchFilter: SearchFilterSheetContext?
+    @State private var rootSearchSheet: RootSearchSheet?
     @State private var pendingRootSearch: SearchResultsRoute?
+
+    private enum RootSearchSheet: Identifiable {
+        case filters(SearchFilterSheetContext)
+        case quickSearch(id: UUID, scope: SessionScope, initialFilters: SearchFilterSelection)
+
+        var id: UUID {
+            switch self {
+            case .filters(let context): context.id
+            case .quickSearch(let id, _, _): id
+            }
+        }
+    }
+
     private struct IncomingLinkIntent {
         let id=UUID()
         let value:String
@@ -80,7 +98,7 @@ struct NativeTabShell: View {
     @Environment(\.scenePhase) private var scenePhase
     private var readingPage: Bool { navigation.reader != nil }
     private var showClipboardHint:Bool {
-        !foregroundClipboard.candidates.isEmpty && !readingPage && !navigation.isSelectingDownloads &&
+        preferences.value.readsClipboard && !foregroundClipboard.candidates.isEmpty && !readingPage && !navigation.isSelectingDownloads &&
             !privacy.locked && !profiles.busy && scenePhase == .active
     }
     private func shouldSelectTab(_ tab: Int) -> Bool {
@@ -110,7 +128,8 @@ struct NativeTabShell: View {
         return [
             AnyView(
                 NavigationStack(path: navigation.path(0)) {
-                    OnlineLibraryView(model: online, tabActions: libraryTabs).nativeTabPage(isRoot: true)
+                    OnlineLibraryView(model: online, tabActions: libraryTabs, navigation: navigation)
+                        .nativeTabPage(isRoot: true)
                         .onDisappear{linkOpeners[0].cancel()}
                         .navigationDestination(for: OnlineRoute.self) {
                             OnlineRouteHost(route: $0, model: online, navigation: navigation, tab: 0)
@@ -125,7 +144,8 @@ struct NativeTabShell: View {
             ),
             AnyView(
                 NavigationStack(path:navigation.path(1)) {
-                    OnlineSearchView(model: online, presentFilters: presentRootSearchFilter, openResults: openRootSearchResults)
+                    OnlineSearchView(model: online, presentFilters: presentRootSearchFilter,
+                        presentQuickSearch: presentRootQuickSearch, openResults: openRootSearchResults)
                         .nativeTabPage(isRoot: true)
                         .onDisappear{linkOpeners[1].cancel()}
 
@@ -247,9 +267,10 @@ struct NativeTabShell: View {
         guard showClipboardHint else { return nil }
         return AnyView(
             ClipboardQuickHint(candidates:foregroundClipboard.candidates,ready:online.canRequestNetwork && !linkOpeners[selectedTab].busy) {candidate in
-                guard !readingPage,!privacy.locked,online.canRequestNetwork,!linkOpeners[selectedTab].busy,
+                guard preferences.value.readsClipboard, !readingPage, !privacy.locked, online.canRequestNetwork,
+                      !linkOpeners[selectedTab].busy,
                       let target=foregroundClipboard.take(candidate) else{return}
-                linkOpeners[selectedTab].open(target)
+                linkOpeners[selectedTab].open(target, source: .clipboard)
             } close:{foregroundClipboard.suppress()}
         )
     }
@@ -262,29 +283,57 @@ struct NativeTabShell: View {
         navigation.openSearchResults(search, from: nil, in: 1)
     }
 
+    private func isCurrentSearchRoot(scope: SessionScope) -> Bool {
+        selectedTab == 1 && navigation.paths[1].isEmpty && !readingPage &&
+            scenePhase == .active && !privacy.locked && !profiles.busy &&
+            online.canRequestNetwork && online.state?.scope == scope
+    }
+
     private func presentRootSearchFilter(_ filter: SearchFilterSheetContext) {
-        guard selectedTab == 1, navigation.paths[1].isEmpty,
-              online.canRequestNetwork, online.state?.scope == filter.scope else { return }
-        rootSearchFilter = filter
+        guard rootSearchSheet == nil, pendingRootSearch == nil,
+              isCurrentSearchRoot(scope: filter.scope) else { return }
+        rootSearchSheet = .filters(filter)
+    }
+
+    private func presentRootQuickSearch(_ scope: SessionScope) {
+        guard rootSearchSheet == nil, pendingRootSearch == nil,
+              isCurrentSearchRoot(scope: scope), let search = online.search, search.activeScope == scope else { return }
+        rootSearchSheet = .quickSearch(id: UUID(), scope: scope, initialFilters: search.appliedFilters)
+    }
+
+    @ViewBuilder
+    private func rootSearchSheetContent(_ sheet: RootSearchSheet) -> some View {
+        switch sheet {
+        case .filters(let filter):
+            SearchFilterSheet(context: filter, preferencesMessage: online.search?.preferencesMessage,
+                onApply: applyRootSearchFilters)
+        case .quickSearch(let id, let scope, let initialFilters):
+            let isCurrent = { @MainActor in
+                rootSearchSheet?.id == id && isCurrentSearchRoot(scope: scope)
+            }
+            QuickSearchSheet(scope: scope, initialFilters: initialFilters, isCurrent: isCurrent) { preset in
+                guard isCurrent(), pendingRootSearch == nil else { throw AppError.scopeMismatch }
+                pendingRootSearch = SearchResultsRoute(scope: scope, terms: preset.terms, filters: preset.filters)
+            }
+        }
     }
 
     private func applyRootSearchFilters(_ draft: SearchFilterDraft, scope: SessionScope) throws {
-        guard online.canRequestNetwork, online.state?.scope == scope, let search = online.search else {
-            throw AppError.scopeMismatch
-        }
+        guard isCurrentSearchRoot(scope: scope), let search = online.search else { throw AppError.scopeMismatch }
         try search.saveFilters(draft, scope: scope)
         pendingRootSearch = SearchResultsRoute(scope: scope, terms: search.draft, filters: search.appliedFilters)
     }
 
-    private func rootSearchFilterDismissed() {
+    private func rootSearchSheetDismissed() {
         guard let pendingRootSearch else { return }
         self.pendingRootSearch = nil
+        guard isCurrentSearchRoot(scope: pendingRootSearch.scope) else { return }
         openRootSearchResults(pendingRootSearch)
     }
 
-    private func clearRootSearchFilter() {
+    private func clearRootSearchSheet() {
         pendingRootSearch = nil
-        rootSearchFilter = nil
+        rootSearchSheet = nil
     }
 
     private func retryAfterFirstUnlock() async {
@@ -382,10 +431,7 @@ struct NativeTabShell: View {
             ReaderPresentationView(route: reader.route, model: online,
                 context: navigation.context(for: reader.route.scope, origin: online.state?.scope))
         }
-        .sheet(item: $rootSearchFilter, onDismiss: rootSearchFilterDismissed) { filter in
-            SearchFilterSheet(context: filter, preferencesMessage: online.search?.preferencesMessage,
-                onApply: applyRootSearchFilters)
-        }
+        .sheet(item: $rootSearchSheet, onDismiss: rootSearchSheetDismissed, content: rootSearchSheetContent)
         .task(id: scenePhase == .active && !privacy.locked) {
             guard scenePhase == .active, !privacy.locked, !online.canOpenLocalLibrary else { return }
             await online.start()
@@ -409,7 +455,7 @@ struct NativeTabShell: View {
             await online.observePublicDownloadFiles()
         }
         .onChange(of:online.profileNavigationGeneration){_,_ in
-            clearRootSearchFilter()
+            clearRootSearchSheet()
             tabPages.invalidate(generation: online.profileNavigationGeneration)
             navigation.reset();incomingURL=nil;pendingLink=nil;linkOpeners.forEach{$0.cancel()};foregroundClipboard.suppress()
         }
@@ -445,15 +491,19 @@ struct NativeTabShell: View {
             libraryTabs.invalidate()
             for tab in 0..<4 where old[tab] != new[tab] {linkOpeners[tab].cancel()}
             if let pending=pendingLink,new[pending.tab] != pending.path {pendingLink=nil}
+            if !new[1].isEmpty { clearRootSearchSheet() }
         }
         .onChange(of:privacy.locked){_,locked in
             tabPages.foreground(!locked && scenePhase == .active)
             libraryTabs.invalidate()
             if locked {
-            linkOpeners.forEach{$0.cancel()};pendingLink=nil;foregroundClipboard.suppress()
-        }}
+                clearRootSearchSheet()
+                linkOpeners.forEach{$0.cancel()};pendingLink=nil;foregroundClipboard.suppress()
+            }
+        }
         .onChange(of:selectedTab){_,selected in
             if selected != 0 { libraryTabs.invalidate() }
+            if selected != 1 { clearRootSearchSheet() }
             for (tab,opener) in linkOpeners.enumerated() where tab != selected {opener.cancel()}
             if pendingLink?.tab != selected {pendingLink=nil}
         }
@@ -461,12 +511,16 @@ struct NativeTabShell: View {
             libraryTabs.invalidate()
             if reading {foregroundClipboard.suppress();linkOpeners[selectedTab].cancel()}
         }
+        .onReceive(preferences.$value.map(\.readsClipboard).removeDuplicates()) { enabled in
+            if !enabled { foregroundClipboard.suppress() }
+        }
         .onChange(of:scenePhase,initial:true){_,phase in
             tabPages.foreground(phase == .active && !privacy.locked)
             libraryTabs.invalidate()
             let event:ClipboardAppPhase
             switch phase {case .active:event = .active;case .background:event = .background;default:event = .inactive}
-            foregroundClipboard.phase(event,provider:NativeClipboardProvider()) {
+            foregroundClipboard.phase(event, provider: NativeClipboardProvider(),
+                                      isReadEnabled: { preferences.value.readsClipboard }) {
                 online.storagePhase == .running && !privacy.locked && !profiles.busy && !readingPage
             }
             if phase == .active { Task { await retryAfterFirstUnlock() } }
@@ -480,7 +534,7 @@ struct NativeTabShell: View {
             linkOpeners.forEach{$0.cancel()};pendingLink=nil;foregroundClipboard.suppress()
         }
         .onChange(of: online.state?.scope) { old, _ in
-            clearRootSearchFilter()
+            clearRootSearchSheet()
             if old != nil { navigation.reset(); foregroundClipboard.suppress() }
         }
         .onChange(of: online.preparationError) { _,value in
@@ -488,7 +542,7 @@ struct NativeTabShell: View {
         }
         .onChange(of: online.canRequestNetwork) { old, new in
             if old && !new {
-                clearRootSearchFilter()
+                clearRootSearchSheet()
                 navigation.revokeNetwork()
             }
         }

@@ -38,6 +38,7 @@ import ErosServices
     }
 
     let overview: AccountOverviewService
+    let siteConfigurations: SiteConfigurationService
     private let manager: SessionManager
     private let switcher: ProfileSwitchCoordinator
     private weak var online: OnlineLibraryModel?
@@ -45,6 +46,7 @@ import ErosServices
 
     init(manager: SessionManager, online: OnlineLibraryModel) {
         self.manager = manager
+        siteConfigurations = SiteConfigurationService(manager: manager)
         let eh = AccountDownloadSession(manager: manager, site: .eh)
         let transport = URLSessionTransport(policy: NetworkPolicy(allowImageQuotaReset: true), credentials: eh)
         overview = AccountOverviewService(sessions: eh, transport: transport,

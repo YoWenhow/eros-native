@@ -64,7 +64,7 @@ public actor SiteReadSession: SessionProvider, RequestCredentials {
         try await check(scope)
         guard url.host == (scope.storage.site == .eh ? "e-hentai.org" : "exhentai.org") else { return }
         var next=cookies
-        for c in try SessionCookie.parse(headers:headers,origin:url) {
+        for c in try SessionCookie.parse(headers:headers,origin:url) where c.name != "sp" {
             next.removeAll{$0.key==c.key}
             if c.expires.map({$0>Date()}) ?? true { next.append(c) }
         }

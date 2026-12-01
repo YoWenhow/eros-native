@@ -7,8 +7,9 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
     private let provider: any SessionProvider
     private let builder: EndpointBuilder
     private let parser: FavoritesParser
-    private struct Key: Hashable { let scope: SessionScope; let gallery: GalleryKey }
+    private struct Key: Hashable { let storage: StorageScope; let galleryID: GalleryID }
     private var pending: Set<Key> = []
+    private var unconfirmed: Set<Key> = []
     private let storageLease: StorageLease?
     public init(client: HTTPClient, sessions: any SessionProvider, policy: NetworkPolicy = NetworkPolicy(), storageLease: StorageLease? = nil) {
         self.storageLease = storageLease
@@ -18,7 +19,8 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
         try Task.checkCancellation()
         let state = try await provider.current()
         guard state.scope == scope else { throw AppError.staleSession }
-        guard state.authentication == .authenticated else { throw AppError.authenticationRequired }
+        guard state.permitsNetwork, state.authentication == .authenticated else { throw AppError.authenticationRequired }
+        try Task.checkCancellation()
         try storageLease?.check()
     }
     private func response(_ request: FavoritesListRequest) async throws -> HTTPResponse {
@@ -39,26 +41,61 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
         try await check(request.scope); return try parser.popup(response, request: request)
     }
     public func mutate(request: FavoriteMutation) async throws {
+        let gallery = try GalleryRequest(reference: request.reference, scope: request.scope)
+        guard case .updated = try await update(request: gallery, action: .edit(request.action)) else {
+            throw FavoriteWriteFailure.unconfirmed
+        }
+    }
+
+    public func update(request: GalleryRequest, action: FavoriteUpdate) async throws -> FavoriteUpdateResult {
         try storageLease?.admit()
         defer { storageLease?.finish() }
-        let key = Key(scope: request.scope, gallery: request.reference.key)
+        let key = Key(storage: request.scope.storage, galleryID: request.reference.key.galleryID)
         guard pending.insert(key).inserted else { throw FavoriteWriteFailure.pending }
         defer { pending.remove(key) }
-        let gallery = try GalleryRequest(reference: request.reference, scope: request.scope)
-        let form = try await popup(request: gallery)
-        if case .remove = request.action, !form.isFavorite { return }
-        let post = try builder.favoriteMutation(request, form: form)
+
+        let needsReadback = unconfirmed.contains(key)
+        let form: FavoritePopup
+        do { form = try await popup(request: request) }
+        catch {
+            if needsReadback { throw FavoriteWriteFailure.unconfirmed }
+            throw error
+        }
+        if needsReadback {
+            unconfirmed.remove(key)
+            return .verified(form)
+        }
+
+        let edit: FavoriteAction
+        switch action {
+        case .verify:
+            return .verified(form)
+        case .edit(let value):
+            if case .remove = value, !form.isFavorite { return .updated(form) }
+            edit = value
+        case .quickAdd(let groupID):
+            guard let groupID, form.groups.contains(where: { $0.id == groupID }) else { return .chooseGroup(form) }
+            if form.selectedGroup == groupID { return .alreadyInGroup(form) }
+            edit = .add(groupID: groupID, note: nil)
+        }
+
+        let mutation = try FavoriteMutation(reference: request.reference, scope: request.scope, action: edit)
+        let post = try builder.favoriteMutation(mutation, form: form)
         try await check(request.scope)
-        // Exactly one POST. Any ambiguous transport/response outcome is resolved by
-        // a read, never by replaying the mutation (including redirects).
-        do { _ = try await client.send(post, expecting: .html) } catch { }
+        // Resolve an ambiguous POST with a read. The lock also covers a new detail on the same target.
+        do { _ = try await client.send(post, expecting: .html) } catch {}
         do {
-            let actual = try await popup(request: gallery)
-            switch request.action {
-            case .remove: guard !actual.isFavorite else { throw FavoriteWriteFailure.unconfirmed }
+            let actual = try await popup(request: request)
+            switch edit {
+            case .remove:
+                guard !actual.isFavorite else { throw FavoriteWriteFailure.unconfirmed }
             case .add(let group, let note):
-                guard actual.selectedGroup == group, note == nil || actual.note == note else { throw FavoriteWriteFailure.unconfirmed }
+                guard actual.selectedGroup == group, actual.note == (note ?? form.note) else { throw FavoriteWriteFailure.unconfirmed }
             }
-        } catch { throw FavoriteWriteFailure.unconfirmed }
+            return .updated(actual)
+        } catch {
+            unconfirmed.insert(key)
+            throw FavoriteWriteFailure.unconfirmed
+        }
     }
 }

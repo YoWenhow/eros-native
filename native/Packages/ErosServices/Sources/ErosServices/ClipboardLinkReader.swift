@@ -12,6 +12,7 @@ public struct ClipboardLinkSnapshot:Sendable {
 @MainActor public struct ClipboardLinkReader {
     public init() {}
     public func read(provider:any ClipboardLinkProvider) async throws -> [GalleryLinkCandidate] {
+        try Task.checkCancellation()
         let snapshot=await provider.snapshot()
         try Task.checkCancellation()
         guard !snapshot.changed else{throw ClipboardLinkError.changed}

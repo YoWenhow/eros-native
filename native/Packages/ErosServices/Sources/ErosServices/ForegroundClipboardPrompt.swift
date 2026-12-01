@@ -15,6 +15,7 @@ public enum ClipboardAppPhase:Sendable {case active,inactive,background}
     private let clock:any ErosCore.Clock
     public init(clock:any ErosCore.Clock = SystemNetworkClock()) {self.clock=clock}
     public func phase(_ phase:ClipboardAppPhase,provider:any ClipboardLinkProvider,
+                      isReadEnabled: @escaping @MainActor () -> Bool = { true },
                       allowsPresentation:@escaping @MainActor () -> Bool) {
         switch phase {
         case .inactive:return
@@ -23,13 +24,15 @@ public enum ClipboardAppPhase:Sendable {case active,inactive,background}
         case .active:
             guard !foreground else{return}
             foreground=true;suppress()
+            guard isReadEnabled() else { return }
             let token=epoch;checking=true
             reading=Task {
                 defer {if epoch==token {reading=nil;checking=false}}
+                guard !Task.isCancelled, epoch == token, isReadEnabled() else { return }
                 do {
                     let values=try await ClipboardLinkReader().read(provider:provider)
                     try Task.checkCancellation()
-                    guard foreground,epoch==token,allowsPresentation() else{return}
+                    guard foreground, epoch == token, isReadEnabled(), allowsPresentation() else { return }
                     candidates=values
                     expiry=Task {
                         do {

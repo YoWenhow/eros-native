@@ -13,6 +13,18 @@ public struct ReaderAccessFailure: Error, Equatable, Sendable {
     public init(_ stage: ReaderAccessStage) { self.stage = stage }
 }
 
+public enum GallerySiteIssue: String, Codable, Sendable {
+    case contentWarning
+    case removed
+    case copyrightRestricted
+    case emptyResponse
+    case ipRestricted
+    case browserChallenge
+    case serverError
+
+    public var indicatesRemoval: Bool { self == .removed || self == .copyrightRestricted }
+}
+
 /// Associated values are codes/durations, never raw server text, URLs, or credentials.
 public enum AppError: Error, Codable, Equatable, Sendable {
     case transport(code: Int)
@@ -32,4 +44,5 @@ public enum AppError: Error, Codable, Equatable, Sendable {
     case notFound
     case originalUnavailable
     case originalOutcomeUnknown
+    case gallerySite(GallerySiteIssue)
 }

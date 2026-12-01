@@ -4,6 +4,8 @@ import SwiftSoup
 public struct FavoritePopup: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let groups: [FavoriteGroup]
     public let selectedGroup: String?
+    public let selectedGroupTitle: String?
+    public let initialGroupID: String
     public let note: String
     public let actionURL: URL
     public let fields: [String: String]
@@ -13,6 +15,26 @@ public struct FavoritePopup: Sendable, CustomStringConvertible, CustomDebugStrin
 }
 public protocol RemoteFavoritesRepository: FavoritesRepository {
     func popup(request: GalleryRequest) async throws -> FavoritePopup
+    func update(request: GalleryRequest, action: FavoriteUpdate) async throws -> FavoriteUpdateResult
+}
+
+public enum FavoriteUpdate: Sendable {
+    case edit(FavoriteAction)
+    case quickAdd(groupID: String?)
+    case verify
+}
+
+public enum FavoriteUpdateResult: Sendable {
+    case updated(FavoritePopup)
+    case alreadyInGroup(FavoritePopup)
+    case chooseGroup(FavoritePopup)
+    case verified(FavoritePopup)
+
+    public var form: FavoritePopup {
+        switch self {
+        case .updated(let form), .alreadyInGroup(let form), .chooseGroup(let form), .verified(let form): form
+        }
+    }
 }
 public enum FavoriteWriteFailure: Error, Sendable { case pending, unconfirmed }
 
@@ -75,20 +97,26 @@ public struct FavoritesParser: Sendable {
             let target = action.isEmpty ? response.finalURL : try policy.siteURL(action, base: response.finalURL, site: request.scope.storage.site)
             try validatePopupURL(target, request: request)
             var groups: [FavoriteGroup] = [], selected: String?, canRemove = false
+            var titles: [String: String] = [:]
             var seen: Set<String> = []
             for radio in try form.select("input[type=radio][name=favcat]").array() {
                 let id = try radio.attr("value")
-                guard seen.insert(id).inserted, !radio.hasAttr("disabled") else { throw AppError.parseMismatch }
-                if id == "favdel" { canRemove = true }
-                else {
+                let disabled = radio.hasAttr("disabled")
+                guard seen.insert(id).inserted else { throw AppError.parseMismatch }
+                if id == "favdel" {
+                    guard !disabled else { throw AppError.parseMismatch }
+                    canRemove = true
+                } else {
                     guard let n = Int(id), (0...9).contains(n), String(n) == id,
                           let row = radio.parent()?.parent(), row.children().array().count >= 3,
                           let title = try HTMLParsing.text(row.children().array()[2]) else { throw AppError.parseMismatch }
-                    groups.append(FavoriteGroup(id: id, title: title))
+                    titles[id] = title
+                    if !disabled { groups.append(FavoriteGroup(id: id, title: title)) }
                 }
                 if radio.hasAttr("checked") { guard selected == nil else { throw AppError.parseMismatch }; selected = id }
             }
-            guard groups.count == 10, let selected, selected != "favdel" else { throw AppError.parseMismatch }
+            guard let firstGroup = groups.first, let selected, selected != "favdel" else { throw AppError.parseMismatch }
+            let initialGroupID = groups.contains(where: { $0.id == selected }) ? selected : firstGroup.id
             var fields: [String: String] = [:]
             for input in try form.select("input[type=hidden], input[type=submit][name]").array() {
                 let name = try input.attr("name"), value = try input.attr("value")
@@ -99,6 +127,7 @@ public struct FavoritesParser: Sendable {
             let notes = try form.select("textarea[name=favnote]").array()
             guard fields["update"] != nil, fields["apply"] != nil, fields.count <= 32, notes.count == 1 else { throw AppError.parseMismatch }
             return FavoritePopup(groups: groups, selectedGroup: canRemove ? selected : nil,
+                selectedGroupTitle: canRemove ? titles[selected] : nil, initialGroupID: initialGroupID,
                 note: try notes[0].text(trimAndNormaliseWhitespace: false), actionURL: target, fields: fields)
         }
     }

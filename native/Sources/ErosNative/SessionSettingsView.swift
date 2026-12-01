@@ -7,6 +7,7 @@ import ErosSession
 struct CurrentAccountView: View {
     let manager: SessionManager
     @ObservedObject var account: NativeProfileController
+    @State private var siteConfigurations: SiteConfigurationViewModel
     @State private var loginRequest: ProfileLoginRequest?
     @State private var confirmSignOut = false
     @State private var verifying = false
@@ -15,6 +16,18 @@ struct CurrentAccountView: View {
     @State private var verificationMessage: String?
     @State private var forumVerification: ForumVerificationRequest?
     @State private var avatarRevision = UUID()
+
+    init(manager: SessionManager, account: NativeProfileController) {
+        self.manager = manager
+        self.account = account
+        _siteConfigurations = State(initialValue: SiteConfigurationViewModel(service: account.siteConfigurations))
+    }
+
+    private var settingsScope: SessionScope? {
+        guard let snapshot = account.snapshot, snapshot.activeProfile != nil,
+              snapshot.state.authentication == .authenticated, snapshot.state.permitsNetwork else { return nil }
+        return snapshot.state.scope
+    }
 
     var body: some View {
         Form {
@@ -76,6 +89,8 @@ struct CurrentAccountView: View {
                     }
                     .disabled(account.busy || verifying || selectingSite)
                     if let profile = snapshot.activeProfile {
+                        SiteConfigurationRows(model: siteConfigurations, manager: manager,
+                            disabled: account.busy || verifying || selectingSite)
                         Toggle("优先重定向至表站", isOn: Binding(
                             get: { account.snapshot?.activeProfile?.prefersEHDetails ?? profile.prefersEHDetails },
                             set: { enabled in Task { await saveRedirectPreference(enabled, scope: snapshot.state.scope) } }
@@ -108,6 +123,9 @@ struct CurrentAccountView: View {
         .navigationTitle("当前账号")
         .navigationBarTitleDisplayMode(.inline)
         .nativeTabPage()
+        .onAppear { siteConfigurations.observe(settingsScope) }
+        .onChange(of: settingsScope) { _, next in siteConfigurations.observe(next) }
+        .onDisappear { siteConfigurations.stop() }
         .sheet(item: $loginRequest) { LoginView(manager: manager, request: $0, profiles: account) }
         .sheet(item: $forumVerification) { request in
             ForumVerificationView(manager: manager, request: request) {

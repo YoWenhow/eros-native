@@ -19,6 +19,7 @@ final class SearchFilterSheetContext: Identifiable {
 struct SearchFilterSheet: View {
     @Bindable var context: SearchFilterSheetContext
     let preferencesMessage: String?
+    var purpose: Purpose = .search
     let onApply: @MainActor (SearchFilterDraft, SessionScope) throws -> Void
     @State private var message: String?
     @State private var scrollPhase: ScrollPhase = .idle
@@ -26,6 +27,18 @@ struct SearchFilterSheet: View {
     @FocusState private var pageField: PageField?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+
+    enum Purpose {
+        case search, library, quickSearch
+
+        var siteFilterFooter: String {
+            switch self {
+            case .search: "只影响本次搜索，不修改网站上的账号设置。"
+            case .library: "应用后用于当前账号的浏览和关注请求。"
+            case .quickSearch: "这些条件随快速搜索预设保存。"
+            }
+        }
+    }
 
     private enum PageField: Hashable { case minimum, maximum }
 
@@ -118,7 +131,7 @@ struct SearchFilterSheet: View {
                         .focused($pageField, equals: .maximum))
                 }
             }
-            group("忽略站点过滤", footer: "只影响本次搜索，不修改网站上的账号设置。") {
+            group("忽略站点过滤", footer: purpose.siteFilterFooter) {
                 row(Toggle("忽略语言过滤", isOn: $context.draft.disableLanguageFilter), divider: true)
                 row(Toggle("忽略上传者过滤", isOn: $context.draft.disableUploaderFilter), divider: true)
                 row(Toggle("忽略标签过滤", isOn: $context.draft.disableTagFilter))
@@ -274,48 +287,66 @@ private enum SearchFilterLayout {
     static let tagHitInset = tagSpacing / 2
     static let tagAspectRatio: CGFloat = 14.0 / 5.0
 
-    static func lineHeight(for tagHeight: CGFloat) -> CGFloat { tagHeight * 3 / 5 }
-    static func fontSize(for lineHeight: CGFloat) -> CGFloat { lineHeight * 15 / 20 }
+    static func fontSize(forTagHeight height: CGFloat) -> CGFloat { height * 0.45 }
 }
 
-private struct SearchCategoryTag: View {
+struct SearchCategoryTag: View {
     let category: SearchCategory
     let selected: Bool
+    let title: String?
     let toggle: () -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
+    init(category: SearchCategory, selected: Bool, title: String? = nil, toggle: @escaping () -> Void) {
+        self.category = category
+        self.selected = selected
+        self.title = title
+        self.toggle = toggle
+    }
+
     var body: some View {
+        if let title {
+            button(label: Text(verbatim: title))
+        } else {
+            TranslatedCategoryText(category: category.rawValue) { label in
+                button(label: label)
+            }
+        }
+    }
+
+    private func button(label: Text) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8)
         let color = GalleryCategoryPalette.color(for: category.rawValue, scheme: scheme) ?? Color.secondary
         let fill = contrast == .increased ? Color.primary : color
         let foreground: Color = selected ? (contrast == .increased ? Color(uiColor: .systemBackground) : .white) : .primary
-        Button(action: toggle) {
+
+        return Button(action: toggle) {
             shape.fill(selected ? fill : fill.opacity(0.12))
                 .aspectRatio(SearchFilterLayout.tagAspectRatio, contentMode: .fit)
                 .overlay {
                     GeometryReader { geometry in
-                        let lineHeight = SearchFilterLayout.lineHeight(for: geometry.size.height)
-                        Text(category.label)
-                            .font(.system(size: SearchFilterLayout.fontSize(for: lineHeight), weight: .semibold))
+                        label
+                            .font(.system(size: SearchFilterLayout.fontSize(forTagHeight: geometry.size.height), weight: .semibold))
                             .foregroundStyle(foreground)
-                            .lineLimit(1)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
                             .minimumScaleFactor(0.5)
-                            .frame(width: geometry.size.width, height: lineHeight)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.horizontal, 2)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
                     }
                 }
                 .padding(SearchFilterLayout.tagHitInset)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(category.label))
+        .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityValue(selected ? "显示" : "排除")
     }
 }
 
-private struct SearchCategoryTagGrid: Layout {
+struct SearchCategoryTagGrid: Layout {
     private static let columns = 4
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -354,19 +385,4 @@ private extension SearchCategory {
         .western, .nonH, .imageSet, .cosplay,
         .asianPorn, .misc,
     ]
-
-    var label: String {
-        switch self {
-        case .doujinshi: "同人志"
-        case .manga: "漫画"
-        case .artistCG: "画师CG"
-        case .gameCG: "游戏CG"
-        case .western: "西方"
-        case .nonH: "非成人"
-        case .imageSet: "图集"
-        case .cosplay: "角色扮演"
-        case .asianPorn: "亚洲色情"
-        case .misc: "杂项"
-        }
-    }
 }

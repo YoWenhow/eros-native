@@ -51,6 +51,50 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(restored.translatedTitle, "Unverified old translated field")
     }
 
+    func testContentWarningRequiresTheExpectedGalleryContinuationAndYieldsToARealDetail() throws {
+        let basic = try load("detail-basic")
+        let warning = """
+            <div id="nb"><a href="/">Front Page</a></div>
+            <div>
+              <h1>Content Warning</h1>
+              <p>This gallery has been flagged.</p>
+              <p><a href="/g/42/synthetictoken/?nw=session">View Gallery</a></p>
+              <p><a href="/g/42/synthetictoken/?nw=always">Never Warn Me Again</a></p>
+            </div>
+            """
+        let parser = GalleryDetailParser(policy: policy)
+        let reference = try ref()
+        XCTAssertThrowsError(try parser.parse(response(basic, html: warning), reference: reference)) {
+            XCTAssertEqual($0 as? AppError, .gallerySite(.contentWarning))
+        }
+        let wrongGallery = warning.replacingOccurrences(of: "/42/synthetictoken/", with: "/43/synthetictoken/")
+        XCTAssertThrowsError(try parser.parse(response(basic, html: wrongGallery), reference: reference)) {
+            XCTAssertEqual($0 as? AppError, .parseMismatch)
+        }
+        let validWithWarningText = basic.html.replacingOccurrences(of: "</body>", with: warning + "</body>")
+        XCTAssertEqual(try parser.parse(response(basic, html: validWithWarningText), reference: reference).summary.title, "Synthetic title")
+    }
+
+    func testKnownHTMLSiteMessagesTakePrecedenceOverMissingGalleryMarkup() throws {
+        let basic = try load("detail-basic")
+        let parser = GalleryDetailParser(policy: policy)
+        let reference = try ref()
+        let cases: [(String, AppError)] = [
+            ("This gallery has been removed.", .gallerySite(.removed)),
+            ("This gallery is unavailable due to a copyright claim by Synthetic Publisher.", .gallerySite(.copyrightRestricted)),
+            ("This gallery is not available on E-Hentai.", .notFound),
+            ("Your IP address has been temporarily banned.", .gallerySite(.ipRestricted)),
+            ("You have exceeded your image viewing limits.", .quotaExceeded),
+            ("Page load has been aborted due to a fatal error.", .gallerySite(.serverError))
+        ]
+        for (text, expected) in cases {
+            let html = "<div id='nb'>Front Page</div><div class='d'><p>\(text)</p></div>"
+            XCTAssertThrowsError(try parser.parse(response(basic, html: html), reference: reference)) {
+                XCTAssertEqual($0 as? AppError, expected)
+            }
+        }
+    }
+
     private func ref(_ site: Site = .eh) throws -> GalleryReference {
         GalleryReference(key: GalleryKey(site: site, galleryID: try GalleryID(42)), token: try SensitiveText("synthetictoken"))
     }

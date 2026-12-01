@@ -148,6 +148,169 @@ private actor SourceRepository: GalleryRepository {
         let later = await repo.requests; XCTAssertEqual(later.count, 3); XCTAssertEqual(later.last?.cursor, cursor)
         XCTAssertEqual(later.last?.query.source, .popular); XCTAssertNil(model.current.next)
     }
+    func testLibraryFiltersResetOnlyBrowseAndWatchedAndUseFreshCursor() async throws {
+        let repo = SourceRepository()
+        let model = LibrarySourcesViewModel(repository: repo)
+        model.activate(scope: scope, authenticated: true)
+        for source in LibrarySourceSelection.all { try await model.select(source, scope: scope) }
+        try await model.select(.browse, scope: scope)
+        let oldCursor = try XCTUnwrap(model.current.next)
+        let otherSources = LibrarySourceSelection.all.filter { !$0.supportsLibraryFilters }
+        let otherContexts = otherSources.map { model.state(for: $0).context }
+        await repo.block()
+        let oldPage = Task { try await model.loadMore(scope: scope) }
+        while !(await repo.waiting()) { await Task.yield() }
+
+        var draft = SearchFilterDraft()
+        draft.excludedCategories = [.manga, .western]
+        draft.requireTorrent = true
+        draft.disableTagFilter = true
+        XCTAssertTrue(try model.applyFilters(draft, scope: scope))
+        XCTAssertNil(model.current.next)
+        XCTAssertNil(model.state(for: .watched).context)
+        XCTAssertEqual(otherSources.map { model.state(for: $0).context }, otherContexts)
+
+        try await model.load(scope: scope)
+        let freshCursor = try XCTUnwrap(model.current.next)
+        XCTAssertNotEqual(freshCursor, oldCursor)
+        XCTAssertNil(model.state(for: .watched).context)
+        await repo.release()
+        try await oldPage.value
+        XCTAssertEqual(model.current.items.count, 1)
+        XCTAssertEqual(model.current.next, freshCursor)
+        try await model.loadMore(scope: scope)
+        XCTAssertEqual(model.current.items.count, 2)
+
+        try await model.select(.watched, scope: scope)
+        let requests = await repo.requests
+        let browse = model.appliedFilters.query(terms: "", source: .browse)
+        let watched = model.appliedFilters.query(terms: "", source: .watched)
+        XCTAssertEqual(Array(requests.suffix(3)).map(\.query), [browse, browse, watched])
+        XCTAssertEqual(requests.dropLast().last?.cursor, freshCursor)
+        XCTAssertFalse(try model.applyFilters(draft, scope: scope))
+        XCTAssertTrue(try model.applyFilters(SearchFilterDraft(), scope: scope))
+        try await model.load(scope: scope)
+        let last = await repo.requests.last
+        XCTAssertEqual(last?.query, LibrarySourceSelection.watched.query)
+    }
+
+    func testStagedFiltersPersistWithoutResettingFeedsUntilApplied() async throws {
+        let suite = "library-filter-dismissal-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SearchFilterPreferences(defaults: defaults, domain: .library)
+        let repo = SourceRepository()
+        let model = LibrarySourcesViewModel(repository: repo, filterPreferences: store)
+        model.activate(scope: scope, authenticated: true)
+        try await model.select(.watched, scope: scope)
+        try await model.select(.browse, scope: scope)
+        let browseContext = try XCTUnwrap(model.current.context)
+        let browseCursor = try XCTUnwrap(model.current.next)
+        let watchedContext = try XCTUnwrap(model.state(for: .watched).context)
+        let revision = model.current.presentationRevision
+
+        var draft = SearchFilterDraft()
+        draft.excludedCategories = [.manga]
+        let selection = try SearchFilterSelection(draft: draft)
+        let id = try XCTUnwrap(model.stageFilters(draft, scope: scope))
+        XCTAssertEqual(try store.load(scope: scope.storage), selection)
+        XCTAssertEqual(model.appliedFilters, SearchFilterSelection())
+        XCTAssertEqual(model.current.context, browseContext)
+        XCTAssertEqual(model.current.next, browseCursor)
+        XCTAssertEqual(model.current.presentationRevision, revision)
+        XCTAssertEqual(model.state(for: .watched).context, watchedContext)
+        let requestsBeforeApply = await repo.requests
+        XCTAssertEqual(requestsBeforeApply.count, 2)
+
+        XCTAssertTrue(try model.applyStagedFilters(id, scope: scope))
+        XCTAssertEqual(model.appliedFilters, selection)
+        XCTAssertNil(model.current.context)
+        XCTAssertNil(model.state(for: .watched).context)
+        try await model.load(scope: scope)
+        let latestRequest = await repo.requests.last
+        XCTAssertEqual(latestRequest?.query, selection.query(terms: "", source: .browse))
+        let refreshedContext = model.current.context
+        XCTAssertFalse(try model.applyStagedFilters(id, scope: scope))
+        XCTAssertEqual(model.current.context, refreshedContext)
+    }
+
+    func testStagedFilterCompletionRejectsSupersededAndOldScopeSaves() throws {
+        let model = LibrarySourcesViewModel(repository: SourceRepository())
+        model.activate(scope: scope)
+        var first = SearchFilterDraft()
+        first.excludedCategories = [.manga]
+        var second = first
+        second.requireTorrent = true
+        let older = try XCTUnwrap(model.stageFilters(first, scope: scope))
+        let newer = try XCTUnwrap(model.stageFilters(second, scope: scope))
+        XCTAssertFalse(try model.applyStagedFilters(older, scope: scope))
+        XCTAssertTrue(try model.applyStagedFilters(newer, scope: scope))
+        XCTAssertEqual(model.appliedFilters, try SearchFilterSelection(draft: second))
+
+        let previousScope = try XCTUnwrap(model.stageFilters(first, scope: scope))
+        let other = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 2)
+        model.activate(scope: other)
+        XCTAssertThrowsError(try model.applyStagedFilters(previousScope, scope: scope)) {
+            XCTAssertEqual($0 as? AppError, .scopeMismatch)
+        }
+        XCTAssertFalse(try model.applyStagedFilters(previousScope, scope: other))
+        XCTAssertEqual(model.appliedFilters, SearchFilterSelection())
+    }
+
+    func testSecondFilterAndMyTagsRefreshRejectLateFirstPage() async throws {
+        let repo = SourceRepository()
+        let model = LibrarySourcesViewModel(repository: repo)
+        model.activate(scope: scope, authenticated: true)
+        try await model.select(.watched, scope: scope)
+        var firstDraft = SearchFilterDraft()
+        firstDraft.requireTorrent = true
+        try model.applyFilters(firstDraft, scope: scope)
+        await repo.block()
+        let oldLoad = Task { try await model.load(scope: scope) }
+        while !(await repo.waiting()) { await Task.yield() }
+
+        var secondDraft = SearchFilterDraft()
+        secondDraft.ratingEnabled = true
+        secondDraft.minimumRating = .four
+        try model.applyFilters(secondDraft, scope: scope)
+        try await model.refreshWatchedAfterMyTags(revision: 1, scope: scope)
+        let context = try XCTUnwrap(model.current.context)
+        await repo.release()
+        try await oldLoad.value
+
+        let requests = await repo.requests
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests[1].query.filters?.requireTorrent, true)
+        XCTAssertEqual(requests[2].query.filters?.minimumRating?.value, 4)
+        XCTAssertEqual(requests[2].query.source, .watched)
+        XCTAssertEqual(requests[2].context, context)
+        XCTAssertEqual(model.current.context, context)
+    }
+
+    func testDisabledSourceAndInvalidDraftKeepAppliedQueryAndRequests() async throws {
+        let repo = SourceRepository()
+        let model = LibrarySourcesViewModel(repository: repo)
+        model.activate(scope: scope, authenticated: true)
+        try await model.load(scope: scope)
+        let context = model.current.context
+        var invalid = SearchFilterDraft()
+        invalid.pageRangeEnabled = true
+        invalid.minimumPageCount = "20"
+        invalid.maximumPageCount = "10"
+        XCTAssertThrowsError(try model.applyFilters(invalid, scope: scope)) {
+            XCTAssertEqual($0 as? SearchFilterDraftError, .reversedPageRange)
+        }
+        XCTAssertEqual(model.current.context, context)
+        try await model.select(.popular, scope: scope)
+        invalid.maximumPageCount = "30"
+        XCTAssertThrowsError(try model.applyFilters(invalid, scope: scope)) {
+            XCTAssertEqual($0 as? AppError, .invalidInput)
+        }
+        XCTAssertEqual(model.appliedFilters, SearchFilterSelection())
+        let requests = await repo.requests
+        XCTAssertEqual(requests.map(\.query), [.init(), LibrarySourceSelection.popular.query])
+    }
+
     func testDuplicateCursorStopsOnlyItsOwnSource() async throws {
         let repo = SourceRepository(); let model = LibrarySourcesViewModel(repository: repo); model.activate(scope: scope, authenticated: true)
         await repo.configure(loop: true)
@@ -278,6 +441,63 @@ private actor SourceRepository: GalleryRepository {
         let after = await repo.requests; XCTAssertEqual(after.count, 1); XCTAssertEqual(after[0].query.source, .toplist(period: "12"))
         XCTAssertEqual(after[0].context.scope, ex)
     }
+    func testLibraryFilterPreferencesShareSitesAndKeepSearchSeparate() async throws {
+        let suite = "p3-07-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SearchFilterPreferences(defaults: defaults, domain: .library)
+        let search = SearchFilterPreferences(defaults: defaults)
+        let repo = SourceRepository()
+        let model = LibrarySourcesViewModel(repository: repo, filterPreferences: store)
+        let ex = SessionScope(storage: StorageScope(accountID: scope.storage.accountID, site: .ex), generation: 2)
+        let other = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 3)
+        let searchFilters = try SearchFilterSelection(query: GalleryQuery(excludedCategories: ["Cosplay"]))
+        try search.save(searchFilters, scope: scope.storage)
+        model.activate(scope: scope)
+        var draft = SearchFilterDraft()
+        draft.excludedCategories = [.misc]
+        try model.applyFilters(draft, scope: scope)
+
+        let reopened = LibrarySourcesViewModel(repository: repo, filterPreferences: store)
+        reopened.activate(scope: ex)
+        let expected = try SearchFilterSelection(draft: draft)
+        XCTAssertEqual(reopened.appliedFilters, expected)
+        XCTAssertEqual(try search.load(scope: ex.storage), searchFilters)
+        try await reopened.select(.watched, scope: ex)
+        var updated = draft
+        updated.requireTorrent = true
+        XCTAssertTrue(try reopened.applyFilters(updated, scope: ex))
+        try await reopened.load(scope: ex)
+        XCTAssertTrue(reopened.requiresLogin)
+        let requests = await repo.requests
+        XCTAssertTrue(requests.isEmpty)
+
+        reopened.activate(scope: other)
+        XCTAssertEqual(reopened.appliedFilters, SearchFilterSelection())
+        XCTAssertThrowsError(try reopened.applyFilters(draft, scope: ex)) {
+            XCTAssertEqual($0 as? AppError, .scopeMismatch)
+        }
+        XCTAssertEqual(try store.load(scope: scope.storage), try SearchFilterSelection(draft: updated))
+    }
+
+    func testMalformedLibraryFiltersCanBeReplacedWithoutLoading() async throws {
+        let suite = "p3-07-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SearchFilterPreferences(defaults: defaults, domain: .library)
+        let repo = SourceRepository()
+        let model = LibrarySourcesViewModel(repository: repo, filterPreferences: store)
+        defaults.set(Data("bad".utf8), forKey: "native.library.filters.v1." + scope.storage.accountID.value.uuidString)
+        model.activate(scope: scope)
+        XCTAssertNotNil(model.filterPreferencesMessage)
+        XCTAssertEqual(model.appliedFilters, SearchFilterSelection())
+        XCTAssertFalse(try model.applyFilters(SearchFilterDraft(), scope: scope))
+        XCTAssertNil(model.filterPreferencesMessage)
+        XCTAssertEqual(try store.load(scope: scope.storage), SearchFilterSelection())
+        let requests = await repo.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
     func testFailedSourceSelectionPersistsAndRetryKeepsSource() async throws {
         let suite = "f03b-" + UUID().uuidString; let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

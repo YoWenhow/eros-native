@@ -100,7 +100,7 @@ public final class URLSessionTransport: HTTPTransport, Sendable {
             var wire = URLRequest(url: url);wire.httpMethod = request.method.rawValue;wire.httpBody = request.body;wire.allHTTPHeaderFields = request.headers
             wire.httpShouldHandleCookies = false
             let sessionCookie = try await credentials?.cookieHeader(url: url, scope: request.scope)
-            wire.setValue(thumbnailCookieHeader(sessionCookie, request: request, url: url), forHTTPHeaderField: "Cookie")
+            wire.setValue(galleryCookieHeader(sessionCookie, request: request, url: url), forHTTPHeaderField: "Cookie")
             try Task.checkCancellation()
             let (body,raw) = try await session.data(for: wire)
             try Task.checkCancellation()
@@ -120,15 +120,18 @@ public final class URLSessionTransport: HTTPTransport, Sendable {
         throw AppError.accessDenied
     }
 
-    private func thumbnailCookieHeader(_ sessionCookie: String?, request: HTTPRequest, url: URL) -> String? {
-        // Request thumbnail hashes only on same-site gallery reads, including their pagination.
-        guard request.method == .get, request.headers["Accept"] == "text/html",
-              request.url.path.hasPrefix("/g/"), url.path.hasPrefix("/g/"),
-              url.host == policy.parsing.host(for: request.scope.storage.site) else { return sessionCookie }
+    private func galleryCookieHeader(_ sessionCookie: String?, request: HTTPRequest, url: URL) -> String? {
+        guard policy.isGalleryHTMLRead(request, at: url) else { return sessionCookie }
+        // The website accepts this request cookie for its content-warning interstitial.
+        var flags = ["nw"]
+        if request.headers["Accept"] == "text/html" { flags.append("datatags") }
         let cookies = (sessionCookie ?? "").split(separator: ";")
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.hasPrefix("datatags=") }
-        return (cookies + ["datatags=1"]).joined(separator: "; ")
+            .filter { cookie in
+                let name = cookie.split(separator: "=", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces)
+                return name.map { !flags.contains($0) } ?? true
+            }
+        return (cookies + flags.map { $0 + "=1" }).joined(separator: "; ")
     }
 }
 

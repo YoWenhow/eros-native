@@ -13,6 +13,7 @@ public enum GalleryTitleAPI {
     private struct Payload: Codable {
         let method: String
         let gidlist: [GalleryIdentifier]
+        let namespace: Int?
 
         struct GalleryIdentifier: Codable {
             let id: Int64
@@ -48,8 +49,9 @@ public enum GalleryTitleAPI {
         guard request.method == .post, let body = request.body, body.count <= 4096,
               request.headers.first(where: { $0.key.lowercased() == "content-type" })?.value == "application/json",
               let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              Set(object.keys) == ["method", "gidlist"],
+              Set(object.keys).subtracting(["namespace"]) == ["method", "gidlist"],
               let payload = try? JSONDecoder().decode(Payload.self, from: body),
+              !object.keys.contains("namespace") || payload.namespace == 1,
               payload.method == "gdata", (1...batchSize).contains(payload.gidlist.count),
               payload.gidlist.allSatisfy({ entry in
                   entry.id > 0 && entry.token.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil
@@ -58,14 +60,26 @@ public enum GalleryTitleAPI {
 
     public static func load(_ references: [GalleryReference], scope: SessionScope,
                             client: HTTPClient) async throws -> [GalleryReference: GallerySourceTitles] {
+        let reply = try await fetch(references, scope: scope, client: client, namespace: nil)
+        return try GalleryTitleMetadataParser.parse(reply.body, requested: references)
+    }
+
+    public static func unavailableSummary(_ reference: GalleryReference, scope: SessionScope,
+                                          client: HTTPClient) async throws -> GallerySummary? {
+        let reply = try await fetch([reference], scope: scope, client: client, namespace: 1)
+        return try GalleryTitleMetadataParser.unavailableSummary(reply.body, requested: reference,
+            baseURL: reply.finalURL, policy: client.classifier.policy.parsing)
+    }
+
+    private static func fetch(_ references: [GalleryReference], scope: SessionScope, client: HTTPClient,
+                              namespace: Int?) async throws -> HTTPResponse {
         let policy = client.classifier.policy
         guard policy.allowGalleryTitleReads else { throw AppError.accessDenied }
         for reference in references { try reference.validate(scope: scope) }
-        let payload = Payload(method: "gdata", gidlist: references.map(Payload.GalleryIdentifier.init))
+        let payload = Payload(method: "gdata", gidlist: references.map(Payload.GalleryIdentifier.init), namespace: namespace)
         let request = HTTPRequest(id: UUID(), scope: scope, url: endpoint(for: scope, parsing: policy.parsing),
             method: .post, headers: ["Accept": "application/json", "Content-Type": "application/json"],
             body: try JSONEncoder().encode(payload))
-        let reply = try await client.send(request, expecting: .galleryTitlesJSON)
-        return try GalleryTitleMetadataParser.parse(reply.body, requested: references)
+        return try await client.send(request, expecting: .galleryTitlesJSON)
     }
 }

@@ -68,6 +68,16 @@ public enum ReaderLog {
             case .notFound: "notFound"
             case .originalUnavailable: "originalUnavailable"
             case .originalOutcomeUnknown: "originalOutcomeUnknown"
+            case .gallerySite(let issue):
+                switch issue {
+                case .contentWarning: "contentWarning"
+                case .removed: "galleryRemoved"
+                case .copyrightRestricted: "copyrightRestricted"
+                case .emptyResponse: "emptySiteResponse"
+                case .ipRestricted: "ipRestricted"
+                case .browserChallenge: "browserChallenge"
+                case .serverError: "siteServerError"
+                }
             }
         }
         return switch (error as NSError).domain {

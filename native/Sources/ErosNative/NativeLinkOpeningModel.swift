@@ -1,7 +1,9 @@
 import SwiftUI
 import Observation
 import ErosCore
+import ErosNetworking
 import ErosServices
+import ErosSession
 
 @MainActor struct NativeClipboardProvider:ClipboardLinkProvider {
     func snapshot() async -> ClipboardLinkSnapshot {
@@ -23,7 +25,8 @@ import ErosServices
     private let tab:Int
     private let coordinator=LinkOpenCoordinator<NativeLinkResolution>()
     private var intent:NavigationIntentGate.Ticket?
-    private var retryTarget:ExternalLinkTarget?
+    enum Source { case external, clipboard }
+    private var retryTarget: (target: ExternalLinkTarget, source: Source)?
     private(set) var message:String?
     var busy:Bool {coordinator.busy}
     init(online:OnlineLibraryModel,navigation:NativeNavigationModel,tab:Int) {
@@ -54,12 +57,14 @@ import ErosServices
         catch {message="链接无效，仅支持完整EH/EX画廊或图片页面链接。";return}
         open(target)
     }
-    func open(_ target:ExternalLinkTarget) {
-        guard let (ticket,scope)=begin() else{return}
-        retryTarget=target
-        launch(ticket,scope) {try await self.resolve(target,ticket,scope)}
+    func open(_ target: ExternalLinkTarget, source: Source = .external) {
+        guard let (ticket, scope) = begin() else { return }
+        retryTarget = (target, source)
+        launch(ticket, scope) { try await self.resolve(target, source: source, ticket, scope) }
     }
-    func retry() {if let retryTarget {open(retryTarget)}}
+    func retry() {
+        if let retryTarget { open(retryTarget.target, source: retryTarget.source) }
+    }
     var canRetry:Bool {retryTarget != nil && !busy && message != nil}
     private func launch(_ ticket:NavigationIntentGate.Ticket,_ scope:SessionScope,
                         resolve:@escaping @MainActor () async throws -> NativeLinkResolution) {
@@ -73,16 +78,31 @@ import ErosServices
             self.message="无法打开链接，请检查目标站点权限和网络后重试。原页面已保留。"
         })
     }
-    private func resolve(_ target:ExternalLinkTarget,_ ticket:NavigationIntentGate.Ticket,_ origin:SessionScope) async throws -> NativeLinkResolution {
-        retryTarget=target
-        guard current(ticket,origin),let base=online.services else{throw CancellationError()}
+    private func resolve(_ target: ExternalLinkTarget, source: Source, _ ticket: NavigationIntentGate.Ticket,
+                         _ origin: SessionScope) async throws -> NativeLinkResolution {
+        guard current(ticket, origin), let base = online.services else { throw CancellationError() }
+        if source == .clipboard {
+            let manager = online.sessions
+            let resolver = ExternalLinkResolver(client: base.client, sessions: base.sessions)
+            let detail = try await resolver.resolveClipboardDetail(target, scope: origin, preferredEH: {
+                guard let session = try await manager.preferredEHDetailsSession(origin: origin) else { return nil }
+                return try await ExternalLinkResolver.ReadSource(session: session)
+            }, sourceSite: { site in
+                let session = try await manager.readSession(site: site, origin: origin)
+                return try await ExternalLinkResolver.ReadSource(session: session)
+            })
+            try Task.checkCancellation()
+            guard current(ticket, origin) else { throw CancellationError() }
+            return .detail(detail, nil)
+        }
+
         let context:LinkBrowseContext?;let services:AppContainer;let scope:SessionScope
         if target.site==origin.storage.site {context=nil;services=base;scope=origin}
         else if let existing=navigation.contexts.values.first(where:{$0.origin==origin && $0.scope.storage.site==target.site}),
                 (try? await existing.services.sessions.current().scope)==existing.scope {
             context=existing;services=existing.services;scope=existing.scope
         } else {
-            let session=try await online.sessions.readSession(site:target.site)
+            let session=try await online.sessions.readSession(site:target.site, origin: origin)
             let state=try await session.current()
             try Task.checkCancellation();guard current(ticket,origin) else{throw CancellationError()}
             let value=LinkBrowseContext(origin:origin,scope:state.scope,sessions:session,base:base)
@@ -92,6 +112,14 @@ import ErosServices
         let detail=try await ExternalLinkResolver(client:services.client,sessions:services.sessions).resolveDetail(target,scope:scope)
         try Task.checkCancellation();guard current(ticket,origin) else{throw CancellationError()}
         return .detail(detail,context)
+    }
+}
+
+private extension ExternalLinkResolver.ReadSource {
+    init(session: SiteReadSession) async throws {
+        let scope = try await session.current().scope
+        let resolver = ExternalLinkResolver(client: session.readClient(policy: NetworkPolicy()), sessions: session)
+        self.init(resolver: resolver, scope: scope)
     }
 }
 

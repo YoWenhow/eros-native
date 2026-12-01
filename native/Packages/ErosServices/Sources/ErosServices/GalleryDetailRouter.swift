@@ -42,6 +42,7 @@ public actor GalleryDetailRouter {
                   target.request.reference.key.galleryID == request.reference.key.galleryID,
                   target.request.reference.token == request.reference.token else { throw AppError.scopeMismatch }
             var absentOnEH = false
+            var removalOnEH: AppError?
             do {
                 let remote = try await fetch(target)
                 try await sessions.checkNetwork(request.scope)
@@ -50,11 +51,27 @@ public actor GalleryDetailRouter {
                 switch error {
                 case .notFound, .httpStatus(404), .httpStatus(410): absentOnEH = true
                 case .accessDenied, .authenticationRequired: break
+                case .gallerySite(let issue):
+                    if issue.indicatesRemoval {
+                        absentOnEH = true
+                        removalOnEH = error
+                    }
                 default: throw error
                 }
             }
             try await sessions.checkNetwork(request.scope)
-            let fallback = try await fetch(original)
+            let fallback: GalleryDetail
+            do {
+                fallback = try await fetch(original)
+            } catch let error as AppError {
+                try await sessions.checkNetwork(request.scope)
+                switch error {
+                case .notFound, .httpStatus(404), .httpStatus(410):
+                    throw removalOnEH ?? error
+                default:
+                    throw error
+                }
+            }
             try await sessions.checkNetwork(request.scope)
             if absentOnEH, exOnlyScope == request.scope {
                 if exOnly.count == 256 { exOnly.removeAll(keepingCapacity: true) }

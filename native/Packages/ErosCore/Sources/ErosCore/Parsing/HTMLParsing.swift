@@ -63,17 +63,21 @@ enum HTMLParsing {
         default: throw AppError.httpStatus(response.status)
         }
     }
-    static func document(_ response: HTTPResponse, context: RequestContext, policy: ParsingPolicy) throws -> Document {
+    static func document(_ response: HTTPResponse, context: RequestContext, policy: ParsingPolicy,
+                         detectBareBan: Bool = true) throws -> Document {
         try validateResponse(response, context: context, policy: policy)
-        let mime = header("content-type", response)?.lowercased().split(separator: ";").first?.trimmingCharacters(in: .whitespaces)
-        guard mime == "text/html" || mime == "application/xhtml+xml" else { throw AppError.unsupportedContent }
+        guard isHTML(mimeType(response)) else { throw AppError.unsupportedContent }
         guard let html = String(data: response.body, encoding: .utf8) else { throw AppError.parseMismatch }
         let document = try SwiftSoup.parse(html, response.finalURL.absoluteString)
-        if let body = document.body(), body.children().isEmpty(), try body.text().lowercased().contains("banned") {
+        if detectBareBan, let body = document.body(), body.children().isEmpty(), try body.text().lowercased().contains("banned") {
             throw AppError.accessDenied
         }
         return document
     }
+    static func mimeType(_ response: HTTPResponse) -> String? {
+        header("content-type", response)?.lowercased().split(separator: ";").first?.trimmingCharacters(in: .whitespaces)
+    }
+    static func isHTML(_ mime: String?) -> Bool { mime == "text/html" || mime == "application/xhtml+xml" }
     static func header(_ name: String, _ response: HTTPResponse) -> String? {
         response.headers.first { $0.key.lowercased() == name }?.value
     }

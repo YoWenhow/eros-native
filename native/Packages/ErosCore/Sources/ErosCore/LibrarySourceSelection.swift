@@ -19,7 +19,13 @@ public enum LibrarySourceSelection: Hashable, Codable, Sendable {
         case .toplist(let period): .toplist(period: period.rawValue)
         }
     }
-    /// Library sources do not inherit search terms/categories/filters from the search tab.
+    /// Browse and Watched use the owner's library filters and local display rules.
+    public var supportsLibraryFilters: Bool { self == .browse || self == .watched }
+
     public var query: GalleryQuery { GalleryQuery(source: source) }
+
+    public func query(applying filters: SearchFilterSelection) -> GalleryQuery {
+        supportsLibraryFilters ? filters.query(terms: "", source: source) : query
+    }
     // Site-specific transport belongs to the repository; selecting a source never switches sessions.
 }

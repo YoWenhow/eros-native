@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(WebKit)
+import WebKit
+#endif
 import ErosCore
 import ErosNetworking
 
@@ -169,9 +172,79 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         let host = url.host?.lowercased()
         let mpv = host == (site == .eh ? "api.e-hentai.org" : "s.exhentai.org") && url.path == "/api.php" && url.query == nil && url.fragment == nil
         guard host == (site == .eh ? "e-hentai.org" : "exhentai.org") || mpv else { return nil }
-        let items = archive.cookies.filter { $0.matches(url, now: Date()) }.sorted { $0.path.count > $1.path.count }
+        let selection = host == SiteConfigurationEndpoint.url(for: site).host ? configurationCookie(for: site) : nil
+        return cookieHeader(archive.cookies, matching: url, selection: selection)
+    }
+
+    private func configurationCookie(for site: Site, selectedID: String? = nil, useSaved: Bool = true) -> SessionCookie? {
+        let storage = StorageScope(accountID: archive.account, site: site)
+        guard let id = useSaved ? archive.siteConfigurations[storage] : selectedID,
+              SiteConfigurationEndpoint.isProfileID(id),
+              let host = SiteConfigurationEndpoint.url(for: site).host else { return nil }
+        return try? SessionCookie(name: "sp", value: id, domain: host, httpOnly: false)
+    }
+
+    private func cookieHeader(_ cookies: [SessionCookie], matching url: URL, selection: SessionCookie?) -> String? {
+        let now = Date()
+        let items = (cookies.filter { $0.name != "sp" } + [selection].compactMap { $0 })
+            .filter { $0.matches(url, now: now) }.sorted { $0.path.count > $1.path.count }
         return items.isEmpty ? nil : items.map { $0.name + "=" + $0.value }.joined(separator: "; ")
     }
+
+    func siteConfigurationSelection(scope expected: SessionScope) throws -> String? {
+        try check(expected)
+        guard try current().authentication == .authenticated, ehAuthenticated,
+              expected.storage.site == .eh || accessEvidence?.ex == .verified else { throw AppError.authenticationRequired }
+        return archive.siteConfigurations[expected.storage]
+    }
+
+    func siteConfigurationCookieHeader(scope expected: SessionScope, selectedID: String?) throws -> String? {
+        _ = try siteConfigurationSelection(scope: expected)
+        let site = expected.storage.site
+        return cookieHeader(archive.cookies, matching: SiteConfigurationEndpoint.url(for: site),
+                            selection: configurationCookie(for: site, selectedID: selectedID, useSaved: false))
+    }
+
+    /// Only a selection read back from the settings page reaches the persisted browsing cookie.
+    func confirmSiteConfiguration(_ id: String, scope expected: SessionScope, settingsChanged: Bool) throws -> SessionScope {
+        try Task.checkCancellation()
+        let previous = try siteConfigurationSelection(scope: expected)
+        guard SiteConfigurationEndpoint.isProfileID(id) else { throw AppError.invalidInput }
+        guard previous != id || settingsChanged else { return expected }
+        let refreshBrowsing = settingsChanged || previous != nil
+        var next = archive
+        next.siteConfigurations[expected.storage] = id
+        if refreshBrowsing { next.generation = try expected.advanced().generation }
+        try persist(&next)
+        if refreshBrowsing {
+            invalidateLogin()
+            cancelBrowsingRequests()
+            browsingSiteChanges += 1
+        }
+        archive = next
+        changed()
+        return scope()
+    }
+
+    #if canImport(WebKit)
+    /// Cookies are scoped to the web sheet's exact site and are never written back wholesale.
+    public func siteConfigurationWebCookies(scope expected: SessionScope) throws -> [HTTPCookie] {
+        _ = try siteConfigurationSelection(scope: expected)
+        let site = expected.storage.site
+        let url = SiteConfigurationEndpoint.url(for: site)
+        let now = Date()
+        let cookies = archive.cookies.filter { $0.name != "sp" && $0.domain == url.host }
+            + [configurationCookie(for: site)].compactMap { $0 }
+        return cookies.filter { $0.matches(url, now: now) }.compactMap { item in
+            var properties: [HTTPCookiePropertyKey: Any] = [.name: item.name, .value: item.value,
+                .domain: item.domain, .path: item.path, .secure: "TRUE"]
+            if item.httpOnly { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+            if let expires = item.expires { properties[.expires] = expires }
+            return HTTPCookie(properties: properties)
+        }
+    }
+    #endif
+
     public func availableDownloadSites(account: AccountID) -> Set<Site> {
         guard archive.account == account else { return [] }
         return Set([Site.eh, .ex].filter { (try? downloadState(site: $0).permitsNetwork) == true })
@@ -218,7 +291,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     public func merge(_ cookies: [SessionCookie], scope: SessionScope) throws {
         try check(scope)
         var next = archive
-        for c in cookies {
+        for c in cookies where c.name != "sp" {
             // Explicit expiry always deletes; an invalid non-expired igneous never overwrites a good value.
             if c.expires.map({ $0 <= Date() }) ?? false { next.cookies.removeAll { $0.key == c.key }; continue }
             if c.name == "igneous" && (c.value.isEmpty || c.value == "mystery") { continue }
@@ -255,7 +328,8 @@ public actor SessionManager: SessionProvider, RequestCredentials {
               ehAuthenticated, status == .authenticated, !archive.localOnly else { return nil }
         let now = Date()
         let address = URL(string: "https://e-hentai.org/")!
-        let cookies = archive.cookies.filter { $0.matches(address, now: now) }
+        let cookies = archive.cookies.filter { $0.name != "sp" && $0.matches(address, now: now) }
+            + [configurationCookie(for: .eh)].compactMap { $0 }
         let names = ["ipb_member_id", "ipb_pass_hash"]
         guard names.allSatisfy({ name in cookies.filter { $0.name == name && !$0.value.isEmpty }.count == 1 })
         else { return nil }
@@ -267,11 +341,12 @@ public actor SessionManager: SessionProvider, RequestCredentials {
 
     /// Verify the other site using the current owner's in-memory credentials only.
     /// Verification reads protected settings; it never selects a site or writes the live archive.
-    public func readSession(site:Site) async throws -> SiteReadSession {
-        try await readSession(site:site,verifier:nil)
+    public func readSession(site: Site, origin: SessionScope? = nil) async throws -> SiteReadSession {
+        try await readSession(site: site, verifier: nil, origin: origin)
     }
-    func readSession(site:Site,verifier:(any SessionVerifier)?) async throws -> SiteReadSession {
-        let origin=try current().scope
+    func readSession(site: Site, verifier: (any SessionVerifier)?, origin expectedOrigin: SessionScope? = nil) async throws -> SiteReadSession {
+        let origin = try expectedOrigin ?? current().scope
+        try Task.checkCancellation()
         let identity=SiteReadSession.identity(archive.cookies)
         try checkReadAuthorization(origin:origin,identity:identity)
         guard site != origin.storage.site else{throw AppError.invalidInput}
@@ -285,7 +360,8 @@ public actor SessionManager: SessionProvider, RequestCredentials {
             throw AppError.authenticationRequired
         }
         return SiteReadSession(parent:self,origin:origin,identity:identity,
-            state:SessionState(scope:scope,authentication:.authenticated),cookies:verifiedCookies)
+            state: SessionState(scope:scope,authentication:.authenticated),
+            cookies: verifiedCookies.filter { $0.name != "sp" } + [configurationCookie(for: site)].compactMap { $0 })
     }
     /// Explicit trusted-store snapshot for the app-owned WebKit adapter; never log or export.
     public func webCookies(scope: SessionScope) throws -> [SessionCookie] { try check(scope); return archive.localOnly ? [] : archive.cookies }

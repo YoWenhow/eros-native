@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ErosCore
+import ErosServices
 
 struct GalleryInformation: Identifiable {
     enum Field: String, CaseIterable {
@@ -201,13 +202,18 @@ private struct GalleryInfoColumns: Layout {
 
 struct GalleryInfoView: View {
     let information: GalleryInformation
-    @Binding var websiteFavorite: GalleryInformation.WebsiteFavorite?
+    let websiteFavorites: RemoteFavoriteEditorModel?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copyFeedback: UUID?
     private static let minimumRowHeight: CGFloat = 33
     private static let copyMessage = "已复制到剪贴板"
+
+    private var websiteFavorite: GalleryInformation.WebsiteFavorite? {
+        guard let form = websiteFavorites?.form else { return nil }
+        return GalleryInformation.WebsiteFavorite(isFavorite: form.isFavorite, groupTitle: form.selectedGroupTitle)
+    }
 
     var body: some View {
         NavigationStack {

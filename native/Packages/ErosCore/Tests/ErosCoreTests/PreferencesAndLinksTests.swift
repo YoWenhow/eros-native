@@ -20,6 +20,19 @@ final class PreferencesAndLinksTests: XCTestCase {
         XCTAssertThrowsError(try preferences.validated())
     }
 
+    func testAdvancedPreferencesDecodeLegacyDefaultsAndPreserveChoices() throws {
+        let old = Data(#"{"theme":"system","rightToLeft":true,"vertical":false,"cacheMiB":128,"downloadConcurrency":2}"#.utf8)
+        var preferences = try JSONDecoder().decode(AppPreferences.self, from: old)
+        XCTAssertTrue(preferences.readsClipboard)
+        XCTAssertFalse(preferences.quickWebsiteFavorite)
+        preferences.readsClipboard = false
+        preferences.quickWebsiteFavorite = true
+        let reloaded = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(preferences))
+        XCTAssertEqual(reloaded, preferences)
+        XCTAssertFalse(reloaded.readsClipboard)
+        XCTAssertTrue(reloaded.quickWebsiteFavorite)
+    }
+
     func testPreferencesRoundTripAndBounds() throws {
         var prefs = AppPreferences()
         XCTAssertEqual(prefs.theme, .system); XCTAssertEqual(prefs.downloadConcurrency, 1)

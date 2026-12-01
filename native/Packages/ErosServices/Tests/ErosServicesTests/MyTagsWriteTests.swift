@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 import ErosCore
 import ErosNetworking
-import ErosServices
+@testable import ErosServices
 
 private struct TagWriteRow:Sendable {
     var id="42";var namespace="other";var name="private synthetic";var watch=false;var hide=false;var color="";var weight=10
@@ -68,38 +68,47 @@ private actor TagsWatchedRepo:GalleryRepository {
         let files=FileManager.default.enumerator(at:c.root,includingPropertiesForKeys:nil)!.allObjects.compactMap{$0 as? URL}.filter{$0.pathExtension=="json"}
         for file in files{XCTAssertFalse(try String(contentsOf:file,encoding:.utf8).contains("DO_NOT_PERSIST_PRIVATE_KEY"))}
     }
-    func testLegacyPendingTagMutationAndWatchedRevisionAreSharedByOwner() async throws {
+
+    func testLegacyPendingTagMutationSurvivesCrossSiteMigrationAndOnlyBlocksItsTarget() async throws {
         let c = try context([])
         defer { try? FileManager.default.removeItem(at: c.root) }
         let owner = c.scope.storage.accountID
-        let batch = try await c.store.stage([action(c)], scope: c.scope)
-        _ = try await c.store.begin(batchID: batch.id, stepID: batch.steps[0].id, scope: c.scope)
+        let original = try action(c)
+        let other = try action(c, row: TagWriteRow(id: "43", name: "second"))
+        var batch = try MyTagsMutationBatch(actions: [original, other], generation: c.scope.generation)
+        let attempt = UUID()
+        batch.steps[0].attemptID = attempt
+        batch.steps[0].state = .submitting
         let ownerFolder = c.root.appendingPathComponent("operations").appendingPathComponent(owner.value.uuidString)
         let legacy = ownerFolder.appendingPathComponent("ex/current.json")
         try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: ownerFolder.appendingPathComponent("current.json"), to: legacy)
+        try JSONEncoder().encode(batch).write(to: legacy)
 
         let eh = SessionScope(storage: StorageScope(accountID: owner, site: .eh), generation: 2)
         await c.sessions.update(SessionState(scope: eh, authentication: .authenticated))
-        let value = try await c.store.load(scope: eh)
-        XCTAssertEqual(value?.steps.first?.state, .unknown)
+        try await c.store.prepare(scope: eh)
+        let journal = try String(contentsOf: ownerFolder.appendingPathComponent("pending.json"), encoding: .utf8)
+        XCTAssertTrue(journal.contains(attempt.uuidString))
+        XCTAssertTrue(journal.contains(batch.id.uuidString))
+        XCTAssertFalse(journal.contains("second"))
         do {
-            _ = try await c.store.stage([action(c)], scope: eh)
-            XCTFail("Expected unknown cross-site barrier")
+            _ = try await c.store.stage([original], scope: eh)
+            XCTFail("Expected same-target barrier")
         } catch CommentMutationError.pending {}
-        await c.signal.confirmed(scope: c.scope.storage)
-        let sharedRevision = await c.signal.revision(scope: eh.storage)
-        XCTAssertEqual(sharedRevision, 1)
+        _ = try await c.store.stage([other], scope: eh)
+        let requests = await c.wire.requests
+        XCTAssertTrue(requests.isEmpty)
+        let independent = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 2)
+        await c.sessions.update(SessionState(scope: independent, authentication: .authenticated))
+        _ = try await c.store.stage([original], scope: independent)
     }
 
-    func testChangedBaseConflictsBeforeWriteAndExplicitRebasePreservesDraft() async throws {
+    func testChangedBaseConflictsBeforeWriteAndFreshEditorUsesChangedBase() async throws {
         let changed=TagWriteRow(weight:11),after=TagWriteRow(weight:20)
         let c=try context([.init(body:html([changed])),.init(body:html([changed])),.init(body:#"{"tagid":42}"#),.init(body:html([after]))]);defer{try? FileManager.default.removeItem(at:c.root)}
         let first=try await perform(c,action(c));XCTAssertEqual(first.batch.steps[0].state,.conflict);XCTAssertEqual(first.batch.steps[0].latest?.weight,11)
         let pre=await c.wire.requests;XCTAssertTrue(pre.allSatisfy{$0.method == .get})
-        let rebased=try await c.store.rebase(batchID:first.batch.id,stepID:first.batch.steps[0].id,scope:c.scope)
-        XCTAssertEqual(rebased.steps[0].action.properties?.weight,20)
-        let result=try await c.service.perform(batchID:rebased.id,stepID:rebased.steps[0].id,scope:c.scope);XCTAssertEqual(result.batch.steps[0].state,.confirmed)
+        let result=try await perform(c,action(c,row:changed));XCTAssertEqual(result.batch.steps[0].state,.confirmed)
         XCTAssertNotEqual(result.batch.steps[0].attemptID,first.batch.steps[0].attemptID)
     }
     func testMissingTargetIsConflictRatherThanPretendedRemovalSuccess() async throws {
@@ -149,7 +158,6 @@ private actor TagsWatchedRepo:GalleryRepository {
         let c=try context([.init(body:html()),.init(body:"",error:-1001)]);defer{try? FileManager.default.removeItem(at:c.root)}
         let result=try await perform(c,action(c));XCTAssertEqual(result.batch.steps[0].state,.unknown)
         let reopened=MyTagsMutationStore(root:c.root.appendingPathComponent("operations"),sessions:c.sessions)
-        let stored=try await reopened.load(scope:c.scope);XCTAssertEqual(stored?.steps[0].attemptID,result.batch.steps[0].attemptID)
         do{_=try await reopened.stage([action(c)],scope:c.scope);XCTFail()}catch{XCTAssertEqual(error as? CommentMutationError,.pending)}
         let requests=await c.wire.requests;XCTAssertEqual(requests.filter{$0.method == .post}.count,1)
     }
@@ -168,64 +176,88 @@ private actor TagsWatchedRepo:GalleryRepository {
         do{_=try await c.service.perform(batchID:batch.id,stepID:batch.steps[0].id,scope:c.scope);XCTFail()}catch{XCTAssertEqual(error as? CommentMutationError,.pending)}
         await c.wire.release();_=try await task.value;let requests=await c.wire.requests;XCTAssertEqual(requests.filter{$0.method == .post}.count,1)
     }
-    func testBatchStopRetainsUnsentAndResumeDoesNotRepeatConfirmedRows() async throws {
+    func testBatchStopDoesNotSendUnsentRowsEvenAfterReopening() async throws {
         let a=TagWriteRow(),b=TagWriteRow(id:"43",name:"second"),a20=TagWriteRow(weight:20),b20=TagWriteRow(id:"43",name:"second",weight:20)
         let c=try context([.init(body:html([a,b])),.init(body:#"{"tagid":42}"#),.init(body:html([a20,b])),.init(body:html([a20,b])),.init(body:#"{"tagid":43}"#),.init(body:html([a20,b20]))],hold:2);defer{try? FileManager.default.removeItem(at:c.root)}
         let actions=try [action(c,row:a),action(c,row:b)],model=MyTagsWriteModel(service:c.service,sessions:c.sessions,scope:c.scope)
         await model.load();let task=Task{await model.submit(actions)};try await wait(c.wire);model.stopAfterCurrent();await c.wire.release();await task.value
         XCTAssertEqual(model.batch?.steps.map(\.state),[.confirmed,.draft]);let firstCount=await c.wire.requests.filter{$0.method == .post}.count;XCTAssertEqual(firstCount,1)
-        await model.runPending();XCTAssertEqual(model.batch?.steps.map(\.state),[.confirmed,.confirmed]);let total=await c.wire.requests.filter{$0.method == .post}.count;XCTAssertEqual(total,2)
+        let reopened = MyTagsWriteModel(service: c.service, sessions: c.sessions, scope: c.scope)
+        await reopened.load()
+        XCTAssertNil(reopened.batch)
+        let total = await c.wire.requests.filter { $0.method == .post }.count
+        XCTAssertEqual(total, 1)
     }
-    func testUnknownInMiddleStopsWholeQueueUntilExplicitCheck() async throws {
-        let a=TagWriteRow(),b=TagWriteRow(id:"43",name:"second"),third=TagWriteRow(id:"44",name:"third"),a20=TagWriteRow(weight:20)
-        let c=try context([.init(body:html([a,b,third])),.init(body:#"{"tagid":42}"#),.init(body:html([a20,b,third])),.init(body:html([a20,b,third])),.init(body:"",error:-1001),.init(body:html([a20,b,third]))]);defer{try? FileManager.default.removeItem(at:c.root)}
-        let model=MyTagsWriteModel(service:c.service,sessions:c.sessions,scope:c.scope);await model.load();try await model.submit([action(c,row:a),action(c,row:b),action(c,row:third)])
-        XCTAssertEqual(model.batch?.steps.map(\.state),[.confirmed,.unknown,.draft]);await model.runPending()
+
+    func testUnknownStopsCurrentBatchAndUnrelatedTagCanBeSubmitted() async throws {
+        let a=TagWriteRow(),b=TagWriteRow(id:"43",name:"second"),third=TagWriteRow(id:"44",name:"third")
+        let a20=TagWriteRow(weight:20), third20=TagWriteRow(id:"44",name:"third",weight:20)
+        let c=try context([.init(body:html([a,b,third])),.init(body:#"{"tagid":42}"#),.init(body:html([a20,b,third])),.init(body:html([a20,b,third])),.init(body:"",error:-1001),.init(body:html([a20,b,third])),.init(body:#"{"tagid":44}"#),.init(body:html([a20,b,third20]))])
+        defer{try? FileManager.default.removeItem(at:c.root)}
+        let model=MyTagsWriteModel(service:c.service,sessions:c.sessions,scope:c.scope);await model.load()
+        let blocked = try action(c,row:b)
+        await model.submit(try [action(c,row:a),blocked,action(c,row:third)])
+        XCTAssertEqual(model.batch?.steps.map(\.state),[.confirmed,.unknown,.draft])
+        await model.submit([blocked])
         let count=await c.wire.requests.count;XCTAssertEqual(count,5)
-        await model.checkUnknown();XCTAssertNotNil(model.checkedAttempt);await model.resolve(success:false)
-        XCTAssertEqual(model.batch?.steps.map(\.state),[.confirmed,.draft,.draft]);let after=await c.wire.requests.count;XCTAssertEqual(after,6)
+        await model.submit(try [action(c,row:third)])
+        let total=await c.wire.requests.filter{$0.method == .post}.count
+        XCTAssertEqual(total,3)
+        XCTAssertEqual(model.batch?.steps.first?.state,.confirmed)
     }
-    func testOldAttemptConfirmationCannotClearASecondUnknownAttempt() async throws {
-        let c=try context([.init(body:html()),.init(body:"",error:-1001),.init(body:html()),.init(body:html()),.init(body:"",error:-1001)]);defer{try? FileManager.default.removeItem(at:c.root)}
-        let model=MyTagsWriteModel(service:c.service,sessions:c.sessions,scope:c.scope);await model.load();try await model.submit([action(c)])
-        let original=try XCTUnwrap(model.batch),oldAttempt=try XCTUnwrap(original.steps[0].attemptID)
-        await model.checkUnknown();await model.resolve(success:false);await model.runPending()
-        XCTAssertNotEqual(model.batch?.steps[0].attemptID,oldAttempt)
-        do{_=try await c.store.resolve(batchID:original.id,stepID:original.steps[0].id,attemptID:oldAttempt,success:true,scope:c.scope);XCTFail()}catch{XCTAssertEqual(error as? AppError,.staleSession)}
-        let current=try await c.store.load(scope:c.scope);XCTAssertEqual(current?.steps[0].state,.unknown)
+
+
+    func testFreshMatchingSnapshotReconcilesUnknownAcrossSiteWithoutPosting() async throws {
+        let c = try context([.init(body: html()), .init(body: "", error: -1001)])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let mutation = try action(c)
+        _ = try await perform(c, mutation)
+        let eh = SessionScope(storage: StorageScope(accountID: c.scope.storage.accountID, site: .eh), generation: 2)
+        await c.sessions.update(SessionState(scope: eh, authentication: .authenticated))
+        let matching = try MyTagsParser().parse(HTTPResponse(
+            requestID: UUID(), scope: eh, status: 200, headers: ["Content-Type": "text/html"],
+            body: Data(html([.init(weight: 20)]).utf8), finalURL: URL(string: "https://e-hentai.org/mytags")!
+        ), scope: eh, requestedSetID: "1")
+        try await c.service.reconcile(MyTagsSnapshot(page: matching, fetchedAt: Date()), scope: eh)
+        let signal = await c.signal.revision(scope: eh.storage)
+        XCTAssertEqual(signal, 1)
+        _ = try await c.store.stage([mutation], scope: eh)
+        let total = await c.wire.requests.filter { $0.method == .post }.count
+        XCTAssertEqual(total, 1)
     }
+
     func testScopeChangeAfterWriteDoesNotPublishOrNotifyNewUI() async throws {
         let c=try context([.init(body:html()),.init(body:#"{"tagid":42}"#)],hold:2);defer{try? FileManager.default.removeItem(at:c.root)}
         let model=MyTagsWriteModel(service:c.service,sessions:c.sessions,scope:c.scope);await model.load();let action=try action(c),task=Task{await model.submit([action])};try await wait(c.wire)
         await c.sessions.update(SessionState(scope:try c.scope.advanced(),authentication:.authenticated));await c.wire.release();await task.value
         XCTAssertNil(model.batch);XCTAssertNil(model.snapshot);let revision=await c.signal.revision(scope:c.scope.storage);XCTAssertEqual(revision,0)
-        await c.sessions.update(SessionState(scope:c.scope,authentication:.authenticated));let record=try await c.store.load(scope:c.scope);XCTAssertEqual(record?.steps[0].state,.unknown)
+        await c.sessions.update(SessionState(scope:c.scope,authentication:.authenticated))
+        do { _ = try await c.store.stage([action], scope: c.scope); XCTFail("Expected unresolved target") }
+        catch CommentMutationError.pending {}
     }
     func testCacheWriteFailureDoesNotResendConfirmedRemoteWrite() async throws {
         let c=try context([.init(body:html()),.init(body:#"{"tagid":42}"#),.init(body:html([.init(weight:20)]))],cacheIsFile:true);defer{try? FileManager.default.removeItem(at:c.root)}
         let result=try await perform(c,action(c));XCTAssertEqual(result.batch.steps[0].state,.confirmed);XCTAssertTrue(result.cacheSaveFailed)
         let requests=await c.wire.requests;XCTAssertEqual(requests.filter{$0.method == .post}.count,1)
     }
-    func testDraftsFollowOwnerAcrossSitesAndRedactedExportHasNoNames() async throws {
-        let c=try context([]);defer{try? FileManager.default.removeItem(at:c.root)}
-        let batch=try await c.store.stage([action(c)],scope:c.scope);XCTAssertFalse(batch.redactedReport.contains("private synthetic"))
-        let eh = SessionScope(storage: StorageScope(accountID: c.scope.storage.accountID, site: .eh), generation: 2)
-        await c.sessions.update(SessionState(scope: eh, authentication: .authenticated))
-        let shared = try await c.store.load(scope: eh)
-        XCTAssertEqual(shared, batch)
-        let other = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 2)
-        await c.sessions.update(SessionState(scope: other, authentication: .authenticated))
-        let hidden = try await c.store.load(scope: other)
-        XCTAssertNil(hidden)
+
+
+
+    func testRestartBlocksSubmittingTargetAndLeavesUnsentTargetAvailable() async throws {
+        let c = try context([])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let first = try action(c)
+        let second = try action(c, row: TagWriteRow(id: "43", name: "second"))
+        let batch = try await c.store.stage([first, second], scope: c.scope)
+        _ = try await c.store.begin(batchID: batch.id, stepID: batch.steps[0].id, scope: c.scope)
+        let reopened = MyTagsMutationStore(root: c.root.appendingPathComponent("operations"), sessions: c.sessions)
+        do { _ = try await reopened.stage([first], scope: c.scope); XCTFail("Expected in-flight target protection") }
+        catch CommentMutationError.pending {}
+        _ = try await reopened.stage([second], scope: c.scope)
+        let requests = await c.wire.requests
+        XCTAssertTrue(requests.isEmpty)
     }
-    func testRestartSubmittingMarkerIsUnknownAndUnsentCanBeDiscardedIndependently() async throws {
-        let c=try context([]);defer{try? FileManager.default.removeItem(at:c.root)}
-        let batch=try await c.store.stage([action(c),action(c,row:TagWriteRow(id:"43",name:"second"))],scope:c.scope)
-        _=try await c.store.begin(batchID:batch.id,stepID:batch.steps[0].id,scope:c.scope)
-        let reopened=MyTagsMutationStore(root:c.root.appendingPathComponent("operations"),sessions:c.sessions)
-        let recovered=try await reopened.load(scope:c.scope);XCTAssertEqual(recovered?.steps.map(\.state),[.unknown,.draft])
-        let discarded=try await reopened.discardUnsent(scope:c.scope);XCTAssertEqual(discarded?.steps.map(\.state),[.unknown,.cancelled])
-    }
+
     func testWatchedRefreshesOncePerNewConfirmedRevisionAndNoOtherScope() async throws {
         let repo=TagsWatchedRepo(),scope=SessionScope(storage:StorageScope(accountID:AccountID(UUID()),site:.ex),generation:1),model=LibrarySourcesViewModel(repository:repo)
         model.activate(scope:scope,authenticated:true);try await model.select(.watched,scope:scope)
@@ -234,14 +266,135 @@ private actor TagsWatchedRepo:GalleryRepository {
         let refreshed=await repo.calls;XCTAssertEqual(refreshed,2)
         do{try await model.refreshWatchedAfterMyTags(revision:2,scope:scope.advanced());XCTFail()}catch{XCTAssertEqual(error as? AppError,.scopeMismatch)}
     }
-    func testRecoveryReloadsLiveSubmittingRecordBeforeUnknownCheck() async throws {
-        let c=try context([.init(body:html())]);defer{try? FileManager.default.removeItem(at:c.root)}
-        let staged=try await c.store.stage([action(c)],scope:c.scope),step=try await c.store.begin(batchID:staged.id,stepID:staged.steps[0].id,scope:c.scope)
-        let model=MyTagsWriteModel(service:c.service,sessions:c.sessions,scope:c.scope);await model.load();await model.checkUnknown()
-        let during=await c.wire.requests;XCTAssertTrue(during.isEmpty);XCTAssertNil(model.checkedAttempt)
-        _=try await c.store.finish(batchID:staged.id,step:step,state:.unknown,reason:.unconfirmed,latest:nil,scope:c.scope)
-        await model.checkUnknown();XCTAssertEqual(model.checkedAttempt,step.attemptID)
-        let requests=await c.wire.requests;XCTAssertEqual(requests.count,1);XCTAssertEqual(requests.first?.method,.get)
+
+    func testRefreshCannotClearAnAttemptInFlight() async throws {
+        let c = try context([])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let original = try action(c)
+        let batch = try await c.store.stage([original], scope: c.scope)
+        let step = try await c.store.begin(batchID: batch.id, stepID: batch.steps[0].id, scope: c.scope)
+        let matching = try page(c, rows: [.init(weight: 20)])
+        let early = try await c.store.reconcile(MyTagsSnapshot(page: matching, fetchedAt: Date()), scope: c.scope)
+        XCTAssertFalse(early)
+        _ = try await c.store.finish(batchID: batch.id, step: step, state: .unknown, reason: .unconfirmed, latest: nil, scope: c.scope)
+        let later = try await c.store.reconcile(MyTagsSnapshot(page: matching, fetchedAt: Date()), scope: c.scope)
+        XCTAssertTrue(later)
+    }
+
+    private func setHTML(
+        _ rows: [TagWriteRow] = [.init()], set: String = "1", catalog: [(String, String, Int)]? = nil, enabled: Bool = true
+    ) -> String {
+        let collectionList = catalog ?? [(set, "Set " + set, rows.count)]
+        let options = collectionList.map { "<option value='\($0.0)' \($0.0 == set ? "selected" : "")>\($0.1) (\($0.2))</option>" }.joined()
+        let simple = html(rows, set: set, catalog: collectionList.map { ($0.0, $0.2) })
+        return simple.replacingOccurrences(of: "<select[^>]*>.*?</select>", with: """
+        <form id='tagset_form' method='post' action=''>
+          <select onchange='change_tagset(this.value)'>\(options)</select>
+          <input type='hidden' id='tagset_action' name='tagset_action' value=''>
+          <input type='hidden' id='tagset_name' name='tagset_name' value=''>
+          <input type='checkbox' id='tagset_enable' name='tagset_enable' \(enabled ? "checked" : "")>
+          <button type='button' onclick='do_tagset_update()'>Save</button>
+          <button type='button' onclick='do_tagset_rename()'>Rename</button>
+          <button type='button' onclick='do_tagset_create()'>Create</button>
+        </form>
+        """, options: .regularExpression)
+    }
+
+    private func snapshot(_ c: Context, html: String, set: String = "1") throws -> MyTagsSnapshot {
+        let url = try EndpointBuilder().myTags(scope: c.scope, setID: set).url
+        let response = try HTTPResponse(requestID: UUID(), scope: c.scope, status: 200, headers: ["Content-Type": "text/html"], body: Data(html.utf8), finalURL: url)
+        return MyTagsSnapshot(page: try MyTagsParser().parse(response, scope: c.scope, requestedSetID: set), fetchedAt: Date())
+    }
+
+    func testCreateSelectsUniqueNewIDAndRenameKeepsThatIDAndTagRows() async throws {
+        let before = setHTML()
+        let catalog = [("1", "Set 1", 1), ("7", "Set 1", 1)]
+        let added = setHTML(catalog: catalog)
+        let newTarget = setHTML([.init(id: "99")], set: "7", catalog: catalog)
+        let renamed = setHTML([.init(id: "99")], set: "7", catalog: [("1", "Set 1", 1), ("7", "Renamed", 1)])
+        let c = try context([.init(body: before), .init(body: "", status: 303, location: "/mytags?tagset=7"), .init(body: added), .init(body: newTarget),
+                             .init(body: newTarget), .init(body: "", status: 303), .init(body: renamed)])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let model = MyTagsWriteModel(service: c.service, sessions: c.sessions, scope: c.scope)
+        await model.load()
+        await model.changeTagSet(.create(name: " Set 1 "), in: try snapshot(c, html: before))
+        let created = try XCTUnwrap(model.snapshot)
+        XCTAssertEqual(created.page.selectedSetID, "7")
+        await model.changeTagSet(.rename(name: " Renamed "), in: created)
+        XCTAssertEqual(model.snapshot?.page.selectedSetID, "7")
+        XCTAssertEqual(model.snapshot?.page.sets.first { $0.id == "7" }?.name, "Renamed")
+        XCTAssertEqual(model.snapshot?.page.entries.map(\.tagID), ["99"])
+        let posts = await c.wire.requests.filter { $0.method == .post }
+        XCTAssertEqual(posts.count, 2)
+        XCTAssertEqual(posts.last?.url.query, "tagset=7")
+    }
+
+    func testAmbiguousCreateRemainsUnknownAndDifferentCollectionCanStillToggle() async throws {
+        let before = setHTML()
+        let ambiguous = setHTML(catalog: [("1", "Set 1", 1), ("7", "Duplicate", 0), ("8", "Duplicate", 0)])
+        let off = setHTML(enabled: false)
+        let c = try context([.init(body: before), .init(body: "", status: 303), .init(body: ambiguous),
+                             .init(body: before), .init(body: "", status: 303), .init(body: off)])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let model = MyTagsWriteModel(service: c.service, sessions: c.sessions, scope: c.scope)
+        let baseline = try snapshot(c, html: before)
+        await model.load()
+        await model.changeTagSet(.create(name: "Duplicate"), in: baseline)
+        XCTAssertNil(model.snapshot)
+        await model.reconcile(try snapshot(c, html: ambiguous))
+        await model.changeTagSet(.create(name: "Duplicate"), in: baseline)
+        XCTAssertNil(model.snapshot)
+        await model.changeTagSet(.setEnabled(false), in: baseline)
+        XCTAssertEqual(model.snapshot?.page.enabled, false)
+        XCTAssertEqual(model.snapshot?.page.entries.map(\.tagID), ["42"])
+        let posts = await c.wire.requests.filter { $0.method == .post }
+        XCTAssertEqual(posts.count, 2)
+    }
+
+    func testRefreshReadsOtherCollectionToRetireUnknownRemoval() async throws {
+        let before = [("1", 1), ("2", 0)]
+        let after = [("1", 0), ("2", 0)]
+        let c = try context([.init(body: html(catalog: before)), .init(body: "", error: -1001),
+                             .init(body: html([], set: "2", catalog: after))])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let removal = try MyTagsMutation.remove(base: XCTUnwrap(page(c, catalog: before).entries.first))
+        let result = try await perform(c, removal)
+        XCTAssertEqual(result.batch.steps[0].state, .unknown)
+        let fresh = try snapshot(c, html: html([], catalog: after))
+        try await c.service.reconcile(fresh, scope: c.scope)
+        _ = try await c.store.stage([removal], scope: c.scope)
+        let requests = await c.wire.requests
+        XCTAssertEqual(requests.filter { $0.method == .post }.count, 1)
+        XCTAssertEqual(requests.last?.url.query, "tagset=2")
+    }
+
+    func testOlderSnapshotCannotRetireNewerUnknownAttempt() async throws {
+        let c = try context([.init(body: html()), .init(body: "", error: -1001)])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let old = try snapshot(c, html: html([.init(weight: 20)]))
+        let mutation = try action(c)
+        _ = try await perform(c, mutation)
+        try await c.service.reconcile(old, scope: c.scope)
+        do { _ = try await c.store.stage([mutation], scope: c.scope); XCTFail("Expected same-target protection") }
+        catch CommentMutationError.pending {}
+    }
+
+    func testToggleUsesCurrentSiteFormAndReadsEnabledStateFromCurrentSet() async throws {
+        let off = setHTML(enabled: false), on = setHTML(enabled: true)
+        let c = try context([.init(body: off), .init(body: "", status: 303), .init(body: on)])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let cachedOnEX = try snapshot(c, html: off)
+        let eh = SessionScope(storage: StorageScope(accountID: c.scope.storage.accountID, site: .eh), generation: 2)
+        await c.sessions.update(SessionState(scope: eh, authentication: .authenticated))
+        let model = MyTagsWriteModel(service: c.service, sessions: c.sessions, scope: eh)
+        await model.load()
+        await model.changeTagSet(.setEnabled(true), in: cachedOnEX)
+        XCTAssertEqual(model.snapshot?.page.site, .eh)
+        XCTAssertEqual(model.snapshot?.page.enabled, true)
+        XCTAssertEqual(model.snapshot?.page.entries.map(\.tagID), ["42"])
+        let requests = await c.wire.requests
+        XCTAssertEqual(requests.map(\.method), [.get, .post, .get])
+        XCTAssertTrue(requests.allSatisfy { $0.url.host == "e-hentai.org" })
     }
 
 }

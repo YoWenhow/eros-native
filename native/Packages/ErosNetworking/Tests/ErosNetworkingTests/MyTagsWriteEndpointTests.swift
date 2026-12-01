@@ -26,7 +26,7 @@ final class MyTagsWriteEndpointTests:XCTestCase {
         for action in [MyTagsMutation.add(setID:"1",namespace:"artist",original:"raw+name",properties:props),.remove(base:entry)] {
             let request=try builder.myTagsForm(action,scope:scope,form:form);var parts=URLComponents();parts.percentEncodedQuery=String(decoding:try XCTUnwrap(request.body),as:UTF8.self)
             let fields=try XCTUnwrap(parts.queryItems);XCTAssertEqual(fields.first{$0.name=="csrf"}?.value,"X+&=")
-            if action.kind=="add"{XCTAssertEqual(fields.first{$0.name=="tagname_new"}?.value,"artist:raw+name");XCTAssertEqual(fields.first{$0.name=="tagwatch_new"}?.value,"on");XCTAssertNil(fields.first{$0.name=="taghide_new"});XCTAssertFalse(fields.contains{$0.name=="modify_usertags[]"})}
+            if case .add = action{XCTAssertEqual(fields.first{$0.name=="tagname_new"}?.value,"artist:raw+name");XCTAssertEqual(fields.first{$0.name=="tagwatch_new"}?.value,"on");XCTAssertNil(fields.first{$0.name=="taghide_new"});XCTAssertFalse(fields.contains{$0.name=="modify_usertags[]"})}
             else{XCTAssertEqual(fields.filter{$0.name=="modify_usertags[]"}.map(\.value),["42"]);XCTAssertEqual(fields.first{$0.name=="usertag_target"}?.value,"0")}
         }
     }
@@ -45,5 +45,79 @@ final class MyTagsWriteEndpointTests:XCTestCase {
         let reply=try HTTPResponse(requestID:request.id,scope:scope,status:200,headers:["Content-Type":"text/html"],body:Data(#"{"tagid":42}"#.utf8),finalURL:request.url)
         XCTAssertNoThrow(try ResponseClassifier(policy:policy).validate(reply,request:request,kind:.myTagsMutationJSON,now:Date()))
         XCTAssertThrowsError(try ResponseClassifier(policy:policy).validate(reply,request:request,kind:.json,now:Date()))
+    }
+
+    func testCollectionRequestsEncodeTheNameAndBothCheckboxStates() throws {
+        for site: Site in [.eh, .ex] {
+            let (scope, response, _) = try source(site: site)
+            let document = """
+                <div id='tagset_outer'>
+                <select onchange='change_tagset(this.value)'><option value='2' selected>Other (0)</option></select>
+                <form id='tagset_form' method='post'>
+                <input type='hidden' id='tagset_action' name='tagset_action' value=''>
+                <input type='hidden' id='tagset_name' name='tagset_name' value=''>
+                <input type='checkbox' id='tagset_enable' name='tagset_enable' value='1' checked>
+                <input type='text' id='tagcolor' name='tagcolor' value='#112233'>
+                <button onclick='do_tagset_create()'>Create</button>
+                <button onclick='do_tagset_rename()'>Rename</button>
+                <button onclick='do_tagset_update()'>Update</button>
+                </form>
+                </div>
+                """
+            let url = try XCTUnwrap(URL(string: response.finalURL.absoluteString + "?tagset=2"))
+            let page = try HTTPResponse(
+                requestID: UUID(), scope: scope, status: 200, headers: ["Content-Type": "text/html"],
+                body: Data(document.utf8), finalURL: url
+            )
+            let builder = EndpointBuilder(policy: NetworkPolicy(allowMyTagsWrite: true))
+            for (action, expected): (MyTagsTagSetAction, String) in [
+                (.create(name: " A+&= \u{79FB} "), "create"),
+                (.rename(name: " A+&= \u{79FB} "), "rename"),
+                (.setEnabled(true), "update"),
+                (.setEnabled(false), "update")
+            ] {
+                let form = try MyTagsWriteParser().tagSetForm(page, scope: scope, setID: "2", action: action)
+                let request = try builder.myTagsTagSet(action, scope: scope, setID: "2", form: form)
+                XCTAssertEqual(request.url, url)
+                XCTAssertEqual(request.method, .post)
+                XCTAssertEqual(request.headers["Content-Type"], "application/x-www-form-urlencoded")
+                var parts = URLComponents()
+                parts.percentEncodedQuery = String(decoding: try XCTUnwrap(request.body), as: UTF8.self)
+                let fields = try XCTUnwrap(parts.queryItems)
+                XCTAssertEqual(fields.first { $0.name == "tagset_action" }?.value, expected)
+                XCTAssertEqual(fields.first { $0.name == "tagset_name" }?.value, expected == "update" ? "" : "A+&= \u{79FB}")
+                XCTAssertEqual(fields.first { $0.name == "tagset_enable" }?.value, action == .setEnabled(false) ? nil : "1")
+                XCTAssertEqual(fields.first { $0.name == "tagcolor" }?.value, "#112233")
+                XCTAssertThrowsError(try EndpointBuilder().myTagsTagSet(action, scope: scope, setID: "2", form: form))
+                XCTAssertThrowsError(try builder.myTagsTagSet(action, scope: scope, setID: "1", form: form))
+                let laterScope = SessionScope(storage: scope.storage, generation: scope.generation + 1)
+                XCTAssertThrowsError(try builder.myTagsTagSet(action, scope: laterScope, setID: "2", form: form))
+            }
+        }
+    }
+
+    func testCollectionPolicyRejectsMixedOperationsUntrustedFieldsAndRouting() throws {
+        let (scope, response, _) = try source()
+        let policy = NetworkPolicy(allowMyTagsWrite: true)
+        func post(_ url: URL, _ body: String) -> HTTPRequest {
+            HTTPRequest(
+                id: UUID(), scope: scope, url: url, method: .post,
+                headers: ["Content-Type": "application/x-www-form-urlencoded"], body: Data(body.utf8)
+            )
+        }
+        for body in [
+            "tagset_action=delete", "tagset_action=update&tagset_action=rename", "tagset_action=rename",
+            "tagset_action=rename&tagset_name=%20", "tagset_action=create&tagset_name=%ZZ",
+            "tagset_action=update&tagset_enable=0", "tagset_action=update&tagset=2",
+            "tagset_action=create&tagset_name=n&usertag_action=mass", "tagset_action=update&unknown=bad",
+            "tagset_action=update&tagcolor=a&tagset_color=b"
+        ] {
+            XCTAssertThrowsError(try policy.validate(post(response.finalURL, body)), body)
+        }
+        for suffix in ["?tagset=1", "?tagset=2&tagset=3", "?tagset=%32", "?tagset=02", "?action=delete"] {
+            let url = try XCTUnwrap(URL(string: response.finalURL.absoluteString + suffix))
+            XCTAssertThrowsError(try policy.validate(post(url, "tagset_action=update")), suffix)
+        }
+        XCTAssertNoThrow(try policy.validate(post(response.finalURL, "tagset_action=update")))
     }
 }

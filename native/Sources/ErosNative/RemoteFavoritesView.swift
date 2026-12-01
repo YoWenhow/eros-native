@@ -204,56 +204,121 @@ struct RemoteFavoritesView: View {
     }
 }
 
+struct WebsiteFavoriteButton: View {
+    let isFavorite: Bool
+    let busy: Bool
+    let enabled: Bool
+    let activate: @MainActor () -> Void
+    let chooseGroup: @MainActor () -> Void
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Image(systemName: isFavorite ? "heart.circle.fill" : "heart.circle")
+                .opacity(busy ? 0 : 1)
+                .overlay { if busy { ProgressView().controlSize(.mini) } }
+            Text("网站").font(.caption2)
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .foregroundStyle(.pink)
+        .contentShape(Rectangle())
+        .gesture(LongPressGesture(minimumDuration: 0.45).exclusively(before: TapGesture()).onEnded { value in
+            switch value {
+            case .first: chooseGroup()
+            case .second: activate()
+            }
+        }, including: enabled ? .all : .none)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(isFavorite ? "已加入网站收藏" : "网站收藏")
+        .accessibilityAction { if enabled { activate() } }
+        .accessibilityAction(named: "选择网站收藏夹") { if enabled { chooseGroup() } }
+        .disabled(!enabled)
+    }
+}
+
 struct RemoteFavoriteEditorView: View {
-    @State private var model: RemoteFavoriteEditorModel
-    @State private var group = "0"
+    let model: RemoteFavoriteEditorModel
+    let reuseForm: Bool
+    @State private var group: String?
     @State private var note = ""
     @State private var confirmRemove = false
+    @State private var actionTask: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
-    init(repository: any RemoteFavoritesRepository, request: GalleryRequest) {
-        _model = State(initialValue: RemoteFavoriteEditorModel(repository: repository, request: request))
+
+    private enum Action {
+        case refresh, save(FavoriteAction)
     }
+
+    private var working: Bool { model.busy || actionTask != nil }
+
     var body: some View {
         NavigationStack {
             Form {
-                if let form = model.form {
+                if let form = model.form, group != nil {
                     Section {
                         Text(form.isFavorite ? "已加入网站收藏" : "尚未加入网站收藏")
                         Picker("收藏分类", selection: $group) {
-                            ForEach(form.groups, id: \.id) { Label($0.title, systemImage: "folder").tag($0.id) }
+                            ForEach(form.groups, id: \.id) { Label($0.title, systemImage: "folder").tag(Optional($0.id)) }
                         }
                         TextField("收藏备注", text: $note, axis: .vertical).lineLimit(3...6)
-                    }.disabled(model.busy || model.unconfirmed)
+                    }.disabled(working || model.unconfirmed)
                     Section {
                         if form.isFavorite { Button("移除网站收藏", role: .destructive) { confirmRemove = true } }
-                    }.disabled(model.busy || model.unconfirmed)
+                    }.disabled(working || model.unconfirmed)
                 }
-                if model.busy { ProgressView("正在核验网站收藏…") }
+                if working { ProgressView("正在核验网站收藏…") }
                 if let message = model.message { Text(message).foregroundStyle(.secondary) }
-                Button("刷新核验") { Task { await model.load() } }.disabled(model.busy)
+                Button("刷新核验") { perform(.refresh) }.disabled(working)
                 Text("仅在点击保存或确认移除时修改网站收藏。本地收藏不受影响。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             .navigationTitle("网站收藏")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("关闭") { dismiss() }.disabled(model.busy) }
+                ToolbarItem(placement: .topBarLeading) { Button("关闭") { dismiss() }.disabled(working) }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("保存") { Task { if await model.save(.add(groupID: group, note: note)) { dismiss() } } }
-                        .disabled(model.form == nil || model.busy || model.unconfirmed)
+                    Button("保存") { if let group { perform(.save(.add(groupID: group, note: note))) } }
+                        .disabled(group == nil || working || model.unconfirmed)
                 }
             }
-            .interactiveDismissDisabled(model.busy)
+            .interactiveDismissDisabled(working)
             .alert("从网站收藏中移除此画廊？", isPresented: $confirmRemove) {
-                Button("移除网站收藏", role: .destructive) { Task { await model.save(.remove) } }
+                Button("移除网站收藏", role: .destructive) { perform(.save(.remove)) }
                 Button("取消", role: .cancel) {}
             }
         }
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
-        .task { await model.load() }
-        .onChange(of: model.busy) { _, busy in
-            if !busy, !model.unconfirmed, let form = model.form { group = form.selectedGroup ?? "0"; note = form.note }
+        .task {
+            if !reuseForm {
+                guard await model.loadEditor() else { return }
+            }
+            if !Task.isCancelled { syncDraft() }
+        }
+        .onDisappear {
+            actionTask?.cancel()
+            actionTask = nil
+        }
+    }
+
+    private func syncDraft() {
+        group = model.form?.initialGroupID
+        note = model.form?.note ?? ""
+    }
+
+    private func perform(_ action: Action) {
+        guard !working else { return }
+        actionTask = Task {
+            defer { if !Task.isCancelled { actionTask = nil } }
+            switch action {
+            case .refresh:
+                let loaded = await model.load()
+                guard !Task.isCancelled else { return }
+                if loaded { syncDraft() } else { group = nil }
+            case .save(let edit):
+                guard await model.save(edit), !Task.isCancelled else { return }
+                if case .add = edit { dismiss() } else { syncDraft() }
+            }
         }
     }
 }

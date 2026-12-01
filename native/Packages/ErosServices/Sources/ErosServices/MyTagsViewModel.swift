@@ -35,26 +35,44 @@ import ErosCore
             defer { if revision==ticket { loading=false;work=nil } }
             guard await current() else { if revision==ticket { clearForSessionChange() };return }
             if snapshot==nil,let cached=try? await repository.cached(scope:scope,setID:setID) {
-                guard !Task.isCancelled,revision==ticket,await current() else { return }
+                guard await current(),!Task.isCancelled,revision==ticket else { return }
                 snapshot=cached;collections=cached.page.sets;fromCache=true
             }
             do {
                 let result=try await repository.fetch(scope:scope,setID:setID)
                 try Task.checkCancellation();guard revision==ticket else { return }
                 guard await current() else { clearForSessionChange();return }
+                guard !Task.isCancelled,revision==ticket else { return }
                 snapshot=result.snapshot;collections=result.snapshot.page.sets;fromCache=false;cacheSaveFailed=result.cacheSaveFailed
             } catch is CancellationError {} catch AppError.cancelled {} catch {
                 guard !Task.isCancelled,revision==ticket else { return }
                 guard await current() else { clearForSessionChange();return }
+                guard !Task.isCancelled,revision==ticket else { return }
                 self.error=error as? AppError ?? .parseMismatch
                 if snapshot != nil { fromCache=true }
             }
         }
         work=task;await withTaskCancellationHandler { await task.value } onCancel:{task.cancel()}
     }
-    public func acceptWriteReadback(_ value:MyTagsSnapshot,cacheSaveFailed:Bool) async {
-        guard await current(),value.page.site==scope.storage.site,value.page.selectedSetID==selectedSetID else{return}
-        snapshot=value;collections=value.page.sets;fromCache=false;self.cacheSaveFailed=cacheSaveFailed
+    public func acceptWriteReadback(
+        _ value: MyTagsSnapshot, cacheSaveFailed: Bool, from source: MyTagsSnapshot
+    ) async {
+        guard value.page.selectedSetID == source.page.selectedSetID else { return }
+        await acceptTagSetReadback(value, cacheSaveFailed: cacheSaveFailed, from: source)
+    }
+
+    public func acceptTagSetReadback(
+        _ value: MyTagsSnapshot, cacheSaveFailed: Bool, from source: MyTagsSnapshot
+    ) async {
+        let ticket = revision
+        guard await current(), !Task.isCancelled, revision == ticket, !loading, snapshot == source,
+              source.page.selectedSetID == selectedSetID, value.page.site == scope.storage.site else { return }
+        if value.page.selectedSetID != source.page.selectedSetID { requestedSetID = value.page.selectedSetID }
+        snapshot = value
+        collections = value.page.sets
+        fromCache = false
+        self.cacheSaveFailed = cacheSaveFailed
+        error = nil
     }
     public func cancel() { revision=UUID();work?.cancel();work=nil;loading=false }
 }

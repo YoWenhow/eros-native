@@ -43,6 +43,14 @@ final class MyTagsTests:XCTestCase {
         XCTAssertEqual(page.entries.map(\.id),["2:42","2:43"]);XCTAssertEqual(page.entries.map(\.original),["raw name","raw name"])
         XCTAssertEqual(page.entries.map(\.namespace),["other","artist"])
     }
+    func testCollectionLabelsKeepInternalWhitespaceForWriteReadback() throws {
+        let options = "<option value='1'>  Same Name (0)  </option><option value='2' selected>  Same  Name (0)  </option>"
+        let page = try parse(html(rows: "", options: options), requested: "2", query: "?tagset=2")
+        let expectedName = try MyTagsTagSetAction.rename(name: "  Same  Name \t").normalized().name
+        XCTAssertEqual(page.sets.map(\.name), ["Same Name", "Same  Name"])
+        XCTAssertEqual(page.sets.first { $0.id == page.selectedSetID }?.name, expectedName)
+        XCTAssertEqual(page.sets.map(\.tagCount), [0, 0])
+    }
     func testMismatchedSelectionDuplicateIDsAndBadQueryAreRejected() throws {
         XCTAssertThrowsError(try parse(html(rows:row()),requested:"2",query:"?tagset=2"))
         XCTAssertThrowsError(try parse(html(rows:row()+row())))
@@ -66,5 +74,111 @@ final class MyTagsTests:XCTestCase {
         XCTAssertThrowsError(try parse(html(rows:row()),status:403)){XCTAssertEqual($0 as? AppError,.accessDenied)}
         XCTAssertThrowsError(try parse(html(rows:row(fields:"<input id='tagwatch_42' type='checkbox'><input id='tagwatch_42' type='checkbox'>"))))
         let value=try parse(html(rows:row(fields:"<input id='tagweight_42' value='-99'>")));XCTAssertEqual(value.entries.first?.weight,-99)
+    }
+
+    private func collectionResponse(
+        scope: SessionScope,
+        query: String = "?tagset=2",
+        checked: Bool = true,
+        controls: String = "",
+        formAttributes: String = "method='post' action=''",
+        createControl: String = "<button type='button' onclick='do_tagset_create()'>Create</button>"
+    ) throws -> HTTPResponse {
+        let document = """
+            <div id='tagset_outer'>
+            <select onchange='change_tagset(this.value)'>
+            <option value='1'>Same (0)</option><option value='2' selected>Same (0)</option>
+            </select>
+            <form id='tagset_form' \(formAttributes)>
+            <input type='hidden' id='tagset_action' name='tagset_action' value=''>
+            <input type='hidden' id='tagset_name' name='tagset_name' value=''>
+            <input type='checkbox' id='tagset_enable' name='tagset_enable' \(checked ? "checked" : "")>
+            <input type='text' id='tagcolor' name='tagset_color' value='#AB12CD'>
+            <input type='hidden' name='csrf' value='SYNTHETIC+&amp;='>
+            <button type='button' onclick='do_tagset_update(); return false;'>Save</button>
+            <button type='button' onclick='do_tagset_rename()'>Rename</button>
+            \(createControl)\(controls)
+            </form>
+            </div>
+            <div id='usertags_outer'></div>
+            """
+        let host = scope.storage.site == .ex ? "exhentai.org" : "e-hentai.org"
+        return try HTTPResponse(
+            requestID: UUID(), scope: scope, status: 200, headers: ["Content-Type": "text/html"],
+            body: Data(document.utf8), finalURL: XCTUnwrap(URL(string: "https://\(host)/mytags\(query)"))
+        )
+    }
+
+    func testCollectionEditsUseTheFreshFormAndStableSelectedID() throws {
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        let parser = MyTagsWriteParser()
+        let response = try collectionResponse(scope: scope)
+        for action: MyTagsTagSetAction in [.create(name: " New + set "), .rename(name: " New + set ")] {
+            let form = try parser.tagSetForm(response, scope: scope, setID: "2", action: action)
+            XCTAssertEqual(form.setID, "2")
+            XCTAssertEqual(form.action.name, "New + set")
+            XCTAssertEqual(form.fields["tagset_name"], "New + set")
+            XCTAssertEqual(form.fields["tagset_enable"], "on")
+            XCTAssertEqual(form.fields["tagset_color"], "#AB12CD")
+            XCTAssertEqual(form.fields["csrf"], "SYNTHETIC+&=")
+            XCTAssertEqual(form.url, response.finalURL)
+        }
+        XCTAssertThrowsError(try parser.tagSetForm(response, scope: scope, setID: "1", action: .rename(name: "New")))
+        XCTAssertThrowsError(try parser.tagSetForm(response, scope: scope, setID: "2", action: .create(name: " \t ")))
+    }
+
+    func testCollectionCheckboxSubmitsOnOrOmissionAndDisabledReadbackIsExplicit() throws {
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 3)
+        let parser = MyTagsWriteParser()
+        let checked = try collectionResponse(scope: scope)
+        let unchecked = try collectionResponse(scope: scope, checked: false)
+        let disable = try parser.tagSetForm(checked, scope: scope, setID: "2", action: .setEnabled(false))
+        let enable = try parser.tagSetForm(unchecked, scope: scope, setID: "2", action: .setEnabled(true))
+        XCTAssertEqual(disable.fields["tagset_action"], "update")
+        XCTAssertEqual(enable.fields["tagset_action"], "update")
+        XCTAssertNil(disable.fields["tagset_enable"])
+        XCTAssertEqual(enable.fields["tagset_enable"], "on")
+        XCTAssertEqual(disable.fields["tagset_color"], enable.fields["tagset_color"])
+        XCTAssertEqual(try MyTagsParser().parse(unchecked, scope: scope, requestedSetID: "2").enabled, false)
+    }
+
+    func testCollectionActionsRequireAvailableControlsAndTrustedForm() throws {
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 1)
+        let parser = MyTagsWriteParser()
+        let noCreate = try collectionResponse(
+            scope: scope, createControl: "<button type='button' onclick='do_tagset_create()' disabled>Create</button>"
+        )
+        XCTAssertThrowsError(try parser.tagSetForm(noCreate, scope: scope, setID: "2", action: .create(name: "New"))) {
+            XCTAssertEqual($0 as? MyTagsTagSetRejection, .createUnavailable)
+        }
+        XCTAssertNoThrow(try parser.tagSetForm(noCreate, scope: scope, setID: "2", action: .rename(name: "New")))
+        for attributes in [
+            "method='get'", "method='post' action='?tagset=3'",
+            "method='post' action='https://e-hentai.org/mytags?tagset=2'",
+            "method='post' enctype='multipart/form-data'"
+        ] {
+            let response = try collectionResponse(scope: scope, formAttributes: attributes)
+            XCTAssertThrowsError(try parser.tagSetForm(response, scope: scope, setID: "2", action: .setEnabled(false)))
+        }
+        let duplicate = try collectionResponse(scope: scope, controls: "<input type='hidden' name='tagset_action' value='delete'>")
+        XCTAssertThrowsError(try parser.tagSetForm(duplicate, scope: scope, setID: "2", action: .setEnabled(true)))
+    }
+
+    func testCollectionRejectionRecognizesNoticeWithoutExposingResponseText() throws {
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 1)
+        let url = try XCTUnwrap(URL(string: "https://exhentai.org/mytags"))
+        let parser = MyTagsWriteParser()
+        for (html, expected): (String, MyTagsTagSetRejection?) in [
+            ("<div class='d'><p>The maximum number of tag sets has been reached.</p></div>", .collectionLimit),
+            ("<div id='tagset_error'>Invalid tag set name.</div>", .invalidName),
+            ("<div><p>My tag set limit is a collection name.</p></div>", nil),
+            ("<div class='d'><p>You may create a maximum of 10 tag sets.</p></div>", nil)
+        ] {
+            let response = try HTTPResponse(
+                requestID: UUID(), scope: scope, status: 200, headers: ["Content-Type": "text/html"],
+                body: Data(html.utf8), finalURL: url
+            )
+            XCTAssertEqual(try parser.tagSetRejection(response, scope: scope), expected)
+        }
     }
 }

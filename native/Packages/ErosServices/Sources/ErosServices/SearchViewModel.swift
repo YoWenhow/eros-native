@@ -56,7 +56,7 @@ public final class SearchViewModel {
     /// A stale sheet cannot change another session's preferences or results.
     public func saveFilters(_ value: SearchFilterDraft, scope: SessionScope) throws {
         guard activeScope == scope else { throw AppError.scopeMismatch }
-        let selection = try SearchFilterSelection(query: value.normalizedQuery(replacing: GalleryQuery()))
+        let selection = try SearchFilterSelection(draft: value)
         try preferences?.save(selection, scope: scope.storage)
         appliedFilters = selection
         validationMessage = nil

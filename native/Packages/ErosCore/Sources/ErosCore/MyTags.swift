@@ -73,7 +73,8 @@ public struct MyTagsParser:Sendable {
         let options=try selector.select("option").array();guard !options.isEmpty,options.count<=200 else { throw AppError.parseMismatch }
         var sets:[MyTagsSet]=[];var selected:[String]=[]
         for option in options {
-            let id=try option.attr("value"),label=try option.text().trimmingCharacters(in:.whitespacesAndNewlines)
+            let id = try option.attr("value")
+            let label = try option.text(trimAndNormaliseWhitespace: false).trimmingCharacters(in: .whitespacesAndNewlines)
             try MyTagsIdentity.validate(id,allowZero:true)
             let countText=try HTMLParsing.capture(label,#"\(([0-9]+)\)\s*$"#)
             let count=countText.flatMap(Int.init)

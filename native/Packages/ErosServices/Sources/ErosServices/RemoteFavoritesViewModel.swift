@@ -120,30 +120,146 @@ import ErosCore
     }
 }
 
+/// Each account shares one last confirmed selection across its browsing sites.
+@MainActor public struct WebsiteFavoritePreferences {
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    public func lastGroup(account: AccountID) -> String? {
+        defaults.object(forKey: key(account)) as? String
+    }
+
+    func record(_ groupID: String, account: AccountID) {
+        defaults.set(groupID, forKey: key(account))
+    }
+
+    private func key(_ account: AccountID) -> String {
+        "native.websiteFavorite.lastGroup.v1." + account.value.uuidString
+    }
+}
+
 @MainActor @Observable public final class RemoteFavoriteEditorModel {
+    private enum Feedback: Equatable {
+        case updated, alreadyInGroup, verified, pending, failed
+    }
+
     public private(set) var form: FavoritePopup?
     public private(set) var busy = false
     public private(set) var unconfirmed = false
-    public private(set) var message: String?
+    private var feedback: Feedback?
+    private var revision = UUID()
     private let repository: any RemoteFavoritesRepository
+    private let sessions: any SessionProvider
     private let request: GalleryRequest
-    public init(repository: any RemoteFavoritesRepository, request: GalleryRequest) { self.repository = repository; self.request = request }
-    public func load() async {
-        guard !busy else { return }; busy = true; defer { busy = false }
-        do { form = try await repository.popup(request: request); unconfirmed = false; message = nil }
-        catch { message = "无法读取网站收藏状态，请重试或验证当前会话。" }
+    private let preferences: WebsiteFavoritePreferences
+
+    public init(repository: any RemoteFavoritesRepository, sessions: any SessionProvider,
+                request: GalleryRequest, preferences: WebsiteFavoritePreferences = WebsiteFavoritePreferences()) {
+        self.repository = repository
+        self.sessions = sessions
+        self.request = request
+        self.preferences = preferences
     }
-    @discardableResult public func save(_ action: FavoriteAction) async -> Bool {
-        guard !busy, !unconfirmed, form != nil else { return false }
-        busy = true; message = nil; defer { busy = false }
+
+    public var message: String? {
+        if unconfirmed { return "操作结果未确认。请先刷新核验，避免重复提交。" }
+        switch feedback {
+        case .updated: return "网站收藏已更新。"
+        case .alreadyInGroup: return "已收藏到此分类。"
+        case .verified: return "已刷新网站收藏状态。"
+        case .pending: return "此画廊的收藏操作正在进行，请稍后再试。"
+        case .failed: return "无法核对网站收藏，请刷新核验后重试。"
+        case nil: return nil
+        }
+    }
+
+    public var canVerify: Bool { unconfirmed || feedback == .failed }
+
+    /// Appearance can read current status. Only an explicit verification consumes an unknown result.
+    public func loadStatus() async {
+        guard !busy, !Task.isCancelled else { return }
+        let ticket = UUID()
+        revision = ticket
+        guard let latest = try? await repository.popup(request: request),
+              await isCurrent(), revision == ticket else { return }
+        form = latest
+    }
+
+    public func loadEditor() async -> Bool {
+        guard begin() else { return false }
+        defer { busy = false }
         do {
-            try await repository.mutate(request: FavoriteMutation(reference: request.reference, scope: request.scope, action: action))
-            // Refresh displayed state only after the repository confirmed the write.
-            do { form = try await repository.popup(request: request); message = "网站收藏已更新并核验。"; return true }
-            catch { unconfirmed = true; message = "更新已核验，但状态刷新失败，请刷新核验后继续。" }
-        } catch FavoriteWriteFailure.unconfirmed {
-            unconfirmed = true; message = "操作结果未确认。请先刷新核验，避免重复提交。"
-        } catch { message = "操作未完成，原显示状态保留。请刷新核验后重试。" }
+            let latest = try await repository.popup(request: request)
+            guard await isCurrent() else { return false }
+            form = latest
+            feedback = nil
+            return true
+        } catch {
+            if await isCurrent() { feedback = .failed }
+            return false
+        }
+    }
+
+    @discardableResult public func load() async -> Bool {
+        await perform(.verify) != nil
+    }
+
+    @discardableResult public func save(_ action: FavoriteAction) async -> Bool {
+        guard !unconfirmed, form != nil else { return false }
+        if case .updated = await perform(.edit(action)) { return true }
         return false
+    }
+
+    /// Returns true when this tap needs to present the category editor.
+    public func quickAdd() async -> Bool {
+        let groupID = preferences.lastGroup(account: request.scope.storage.accountID)
+        let action: FavoriteUpdate = unconfirmed ? .verify : .quickAdd(groupID: groupID)
+        if case .chooseGroup = await perform(action) { return true }
+        return false
+    }
+
+    private func begin() -> Bool {
+        guard !busy, !Task.isCancelled else { return false }
+        revision = UUID()
+        busy = true
+        return true
+    }
+
+    private func isCurrent() async -> Bool {
+        guard !Task.isCancelled, let state = try? await sessions.current(),
+              state.scope == request.scope, state.permitsNetwork, state.authentication == .authenticated else { return false }
+        return !Task.isCancelled
+    }
+
+    private func perform(_ action: FavoriteUpdate) async -> FavoriteUpdateResult? {
+        guard begin() else { return nil }
+        defer { busy = false }
+        feedback = nil
+        do {
+            let result = try await repository.update(request: request, action: action)
+            guard await isCurrent() else { return nil }
+            form = result.form
+            unconfirmed = false
+            switch result {
+            case .updated(let confirmed):
+                if let groupID = confirmed.selectedGroup {
+                    preferences.record(groupID, account: request.scope.storage.accountID)
+                }
+                feedback = .updated
+            case .alreadyInGroup: feedback = .alreadyInGroup
+            case .chooseGroup: break
+            case .verified: feedback = .verified
+            }
+            return result
+        } catch {
+            guard await isCurrent() else { return nil }
+            switch error {
+            case FavoriteWriteFailure.unconfirmed: unconfirmed = true
+            case FavoriteWriteFailure.pending: feedback = .pending
+            default: feedback = .failed
+            }
+            return nil
+        }
     }
 }

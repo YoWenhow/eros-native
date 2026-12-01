@@ -9,6 +9,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
 
     public var theme: AppTheme = .system
     public var galleryTitleStyle: GalleryTitleStyle = .japanese
+    public var prefer120Hz = false
     public var showsGallerySubtitle = true
     public var rightToLeft = false
     public var vertical = false
@@ -19,6 +20,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var archiveDownloadThreads = 1
     public var tagTranslationDisplay: TagTranslationDisplayMode = .original
     public var updatesTagTranslationOnLaunch = false
+    public var readsClipboard = true
+    public var quickWebsiteFavorite = false
     public var readerLayout = ReaderLayoutPreferences()
     public private(set) var readerPrefetchPages = 2
     public init() {}
@@ -26,11 +29,13 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         case theme, rightToLeft, vertical, cacheMiB, downloadConcurrency, readerLayout, tagTranslationDisplay
         case readerPrefetchPages, galleryTitleStyle, showsGallerySubtitle, updatesTagTranslationOnLaunch
         case downloadPagesPerGallery, archiveDownloadConcurrency, archiveDownloadThreads
+        case readsClipboard, quickWebsiteFavorite, prefer120Hz
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         theme = try c.decode(AppTheme.self, forKey: .theme)
         galleryTitleStyle = try c.decodeIfPresent(GalleryTitleStyle.self, forKey: .galleryTitleStyle) ?? .japanese
+        prefer120Hz = try c.decodeIfPresent(Bool.self, forKey: .prefer120Hz) ?? false
         showsGallerySubtitle = try c.decodeIfPresent(Bool.self, forKey: .showsGallerySubtitle) ?? true
         rightToLeft = try c.decode(Bool.self, forKey: .rightToLeft)
         vertical = try c.decode(Bool.self, forKey: .vertical)
@@ -41,6 +46,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         archiveDownloadThreads = try c.decodeIfPresent(Int.self, forKey: .archiveDownloadThreads) ?? 1
         tagTranslationDisplay = try c.decodeIfPresent(TagTranslationDisplayMode.self, forKey: .tagTranslationDisplay) ?? .original
         updatesTagTranslationOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .updatesTagTranslationOnLaunch) ?? false
+        readsClipboard = try c.decodeIfPresent(Bool.self, forKey: .readsClipboard) ?? true
+        quickWebsiteFavorite = try c.decodeIfPresent(Bool.self, forKey: .quickWebsiteFavorite) ?? false
         readerLayout = try c.decodeIfPresent(ReaderLayoutPreferences.self, forKey: .readerLayout) ?? ReaderLayoutPreferences()
         if c.contains(.readerPrefetchPages) {
             try setReaderPrefetchPages(c.decode(Int.self, forKey: .readerPrefetchPages))

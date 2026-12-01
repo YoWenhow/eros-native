@@ -6,11 +6,15 @@ public struct SearchFilterSelection: Codable, Equatable, Sendable {
     public let filters: SearchFilters?
     public init() { excludedCategories = []; filters = nil }
     public init(query: GalleryQuery) throws {
-        let normalized = try SearchFilterDraft(query: query).normalizedQuery(replacing: query)
-        excludedCategories = normalized.excludedCategories; filters = normalized.filters
+        try self.init(draft: SearchFilterDraft(query: query))
     }
-    public func query(terms: String) -> GalleryQuery {
-        GalleryQuery(terms: terms, excludedCategories: excludedCategories, filters: filters)
+    public init(draft: SearchFilterDraft) throws {
+        let normalized = try draft.normalizedQuery(replacing: GalleryQuery())
+        excludedCategories = normalized.excludedCategories
+        filters = normalized.filters
+    }
+    public func query(terms: String, source: GallerySource = .browse) -> GalleryQuery {
+        GalleryQuery(terms: terms, excludedCategories: excludedCategories, source: source, filters: filters)
     }
     public var activeCount: Int {
         guard let f = filters else { return excludedCategories.count }

@@ -27,7 +27,6 @@ public enum MyTagsMutation:Codable,Equatable,Sendable {
     public var base:MyTagsEntry? { switch self {case .add:nil;case .update(let base,_),.remove(let base):base} }
     public var properties:MyTagsProperties? { switch self {case .add(_,_,_,let props),.update(_,let props):props;case .remove:nil} }
     public var canonical:String { switch self { case .add(_,let ns,let raw,_):ns+":"+raw;case .update(let base,_),.remove(let base):base.canonicalName } }
-    public var kind:String { switch self {case .add:"add";case .update:"update";case .remove:"remove"} }
     public func validate() throws {
         try MyTagsIdentity.validate(setID,allowZero:true)
         switch self {
@@ -48,8 +47,7 @@ public struct MyTagsMutationStep:Codable,Equatable,Sendable,Identifiable {
     public var state:MyTagsMutationState
     public var reason:MyTagsMutationReason?
     public var latest:MyTagsEntry?
-    public var confirmedByUser:Bool
-    public init(action:MyTagsMutation) { id=UUID();self.action=action;attemptID=nil;state = .draft;reason=nil;latest=nil;confirmedByUser=false }
+    public init(action:MyTagsMutation) { id=UUID();self.action=action;attemptID=nil;state = .draft;reason=nil;latest=nil }
 }
 public struct MyTagsMutationBatch:Codable,Equatable,Sendable {
     public let id:UUID
@@ -65,10 +63,6 @@ public struct MyTagsMutationBatch:Codable,Equatable,Sendable {
     public init(id:UUID,generation:UInt64,steps:[MyTagsMutationStep]) { self.id=id;self.generation=generation;self.steps=steps }
     public var unresolved:Bool { steps.contains{$0.state == .unknown || $0.state == .submitting} }
     public var hasDrafts:Bool { steps.contains{$0.state == .draft} }
-    public var redactedReport:String {
-        let rows=steps.map{["operation":$0.id.uuidString,"kind":$0.action.kind,"state":$0.state.rawValue,"confirmedByUser":String($0.confirmedByUser)]}
-        return (try? String(decoding:JSONSerialization.data(withJSONObject:["schema":1,"steps":rows],options:[.prettyPrinted,.sortedKeys]),as:UTF8.self)) ?? "{}"
-    }
 }
 public struct MyTagsWriteForm:Sendable {
     public let action:URL

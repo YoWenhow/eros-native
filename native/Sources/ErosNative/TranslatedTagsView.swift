@@ -2,16 +2,6 @@ import SwiftUI
 import ErosCore
 import ErosServices
 
-private struct OpenTagSearchKey: EnvironmentKey {
-    static let defaultValue: @MainActor @Sendable (TagTranslationKey, SessionScope) -> Void = { _, _ in }
-}
-extension EnvironmentValues {
-    var openTagSearch: @MainActor @Sendable (TagTranslationKey, SessionScope) -> Void {
-        get { self[OpenTagSearchKey.self] }
-        set { self[OpenTagSearchKey.self] = newValue }
-    }
-}
-
 private struct TranslationLookupID:Hashable { let keys:[TagTranslationKey];let version:String? }
 private struct TagInfoSelection:Identifiable {
     let id=UUID()
@@ -23,7 +13,7 @@ struct TranslatedTagGroupView:View {
     let scope:SessionScope
     @ScaledMetric(relativeTo: .caption) private var tagFontSize = DetailTagMetrics.fontSize
     @ScaledMetric(relativeTo: .caption) private var namespaceWidth: CGFloat = 90
-    @Environment(\.openTagSearch) private var openTagSearch
+    @Environment(\.openDetailSearch) private var openDetailSearch
     @ObservedObject private var preferences=PreferencesStore.shared
     @ObservedObject private var catalog=TranslationSettingsModel.shared
     @State private var snapshot:TranslationReadSnapshot?
@@ -57,6 +47,9 @@ struct TranslatedTagGroupView:View {
         let key=try? TagTranslationKey(namespace:group.namespace ?? "misc",original:original)
         let entry=key.flatMap{snapshot?.entries[$0]}
         let label=TagTranslationPresentation.text(original:original,translated:entry?.localizedText,mode:preferences.value.tagTranslationDisplay)
+        let searchTag = {
+            if let key { openDetailSearch(TagTranslationPresentation.searchTerms(for: key), scope) }
+        }
         let showInfo = {
             if let entry { info = TagInfoSelection(entry: entry) }
             else if let fallback = try? TagTranslationEntry(namespace: group.namespace ?? "misc", original: original, localizedText: original) {
@@ -70,11 +63,11 @@ struct TranslatedTagGroupView:View {
             .gesture(LongPressGesture(minimumDuration:0.45).exclusively(before:TapGesture()).onEnded { value in
                 switch value {
                 case .first: showInfo()
-                case .second: if let key { openTagSearch(key,scope) }
+                case .second: searchTag()
                 }
             })
             .accessibilityAddTraits(.isButton).accessibilityLabel("搜索标签："+label)
-            .accessibilityAction { if let key { openTagSearch(key,scope) } }
+            .accessibilityAction { searchTag() }
             .accessibilityAction(named:"标签说明") { showInfo() }
 
     }
@@ -99,19 +92,31 @@ private struct TagTranslationInfoView:View {
     }
 }
 
-struct TranslatedCategoryText:View {
-    let category:String
-    @ObservedObject private var preferences=PreferencesStore.shared
-    @ObservedObject private var catalog=TranslationSettingsModel.shared
-    @State private var translated:String?
-    private var lookupID:TranslationLookupID {TranslationLookupID(keys:TagTranslationPresentation.categoryKey(category).map{[$0]} ?? [],version:catalog.installed?.hash)}
-    var body:some View {
-        Text(verbatim:TagTranslationPresentation.text(original:category,translated:translated,mode:preferences.value.tagTranslationDisplay))
-            .task(id:lookupID) {
-                translated=nil
-                let snapshot=await catalog.lookup(lookupID.keys)
-                if !Task.isCancelled { translated=lookupID.keys.first.flatMap{snapshot?.entries[$0]?.localizedText} }
+struct TranslatedCategoryText<Content: View>: View {
+    let category: String
+    @ViewBuilder let content: (Text) -> Content
+    @ObservedObject private var preferences = PreferencesStore.shared
+    @ObservedObject private var catalog = TranslationSettingsModel.shared
+    @State private var translated: String?
+
+    var body: some View {
+        let key = TagTranslationPresentation.categoryKey(category)
+        let lookupID = TranslationLookupID(keys: key.map { [$0] } ?? [], version: catalog.installed?.hash)
+        let label = TagTranslationPresentation.text(original: category, translated: translated,
+            mode: preferences.value.tagTranslationDisplay)
+        content(Text(verbatim: label))
+            .task(id: lookupID) {
+                translated = nil
+                guard let key else { return }
+                let snapshot = await catalog.lookup(lookupID.keys)
+                if !Task.isCancelled { translated = snapshot?.entries[key]?.localizedText }
             }
+    }
+}
+
+extension TranslatedCategoryText where Content == Text {
+    init(category: String) {
+        self.init(category: category) { $0 }
     }
 }
 

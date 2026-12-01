@@ -4,6 +4,7 @@ import ErosCore
 
 @MainActor @Observable public final class GalleryDetailViewModel {
     public private(set) var detail: GalleryDetail?
+    public private(set) var unavailableSummary: GallerySummary?
     public private(set) var downloadMetadata: DownloadLibraryMetadata?
     public private(set) var metadataSaveFailed = false
     public private(set) var thumbnails: [GalleryThumbnail] = []
@@ -29,7 +30,7 @@ import ErosCore
     }
     public func reset() {
         revision = UUID(); work?.cancel(); work = nil; detail = nil; thumbnails = []; next = nil
-        downloadMetadata = nil; metadataSaveFailed = false
+        unavailableSummary = nil; downloadMetadata = nil; metadataSaveFailed = false
         context = nil; detailSite = nil; previewSource = nil
         error = nil; thumbnailError = nil; loading = false; loadingMore = false; consumed = []
     }
@@ -113,7 +114,15 @@ import ErosCore
                     await fetch(source: read.source, queryID: requested.queryID, cursor: nil, ticket: ticket)
                 }
             } catch is CancellationError {} catch AppError.cancelled {} catch {
-                if revision == ticket, !Task.isCancelled { self.error = error as? AppError ?? .parseMismatch }
+                guard revision == ticket, !Task.isCancelled else { return }
+                let failure = error as? AppError ?? .parseMismatch
+                self.error = failure
+                if !keepingSnapshot, case .gallerySite(let issue) = failure, issue.indicatesRemoval,
+                   let request = try? GalleryRequest(reference: reference, scope: scope) {
+                    let summary = try? await repository.unavailableSummary(request: request)
+                    guard revision == ticket, !Task.isCancelled, summary?.reference == reference else { return }
+                    unavailableSummary = summary
+                }
             }
         }
         work = task

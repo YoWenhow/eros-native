@@ -2,15 +2,16 @@
 
 Eros Native 是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UIKit。支持画廊浏览与搜索、阅读与续读、收藏、下载和离线阅读。
 
-## 0.20 (Build278)
+## 0.30 (Build296)
 
-- 详情页增加画廊信息栏。轻点展开完整信息，点击字段即可复制。
-- 评分、上传日期和类别位于信息栏下方。评分和标签从独立入口打开。
-- 标签适配明暗模式。资料库、搜索、收藏、历史、下载和评论列表使用文字区域分隔线。
+- 资料库和搜索的筛选、分类展示更新，新增快速搜索预设与相似画廊入口。
+- EH 和 EX 可分别使用各自的站点配置。我的标签支持切换和管理标签集。
+- 应用设置新增剪贴板读取、单点网站收藏和「优先使用 120 Hz」开关。
+- 「优先使用 120 Hz」默认关闭，120 Hz 实际呈现待验收。
 
 ## 签名与侧载
 
-从 [GitHub Releases](https://github.com/YoWenhow/eros-native/releases) 下载未签名 IPA。此包适用于运行 iOS 27.0 或更新版本的 ARM64 iPhone。用自己的签名证书及描述文件签名后侧载，后续覆盖升级沿用相同的签名身份和 Bundle ID。可用同一 Release 中提供的 SHA256SUMS 核对下载。
+从 [GitHub Releases](https://github.com/YoWenhow/eros-native/releases) 下载未签名 IPA。此包适用于运行 iOS 27.0 或更新版本的 ARM64 iPhone。用自己的签名证书及描述文件签名后侧载，后续覆盖升级沿用相同的签名身份和 Bundle ID。公开版的 Bundle ID 为 `org.erosnative.app`。可用同一 Release 中提供的 SHA256SUMS 核对下载。
 
 ## 从源码构建
 

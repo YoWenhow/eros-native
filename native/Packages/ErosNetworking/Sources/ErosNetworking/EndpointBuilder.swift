@@ -213,9 +213,32 @@ public struct EndpointBuilder: Sendable {
         case .remove(let base): guard form.removableIDs.contains(base.tagID) else { throw AppError.accessDenied };values["usertag_action"]="mass";values["modify_usertags[]"]=base.tagID
         case .update: throw AppError.invalidInput
         }
-        var parts=URLComponents();parts.queryItems=values.keys.sorted().map{URLQueryItem(name:$0,value:values[$0]!)}
-        guard let encoded=parts.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B") else { throw AppError.invalidInput }
-        let request=HTTPRequest(id:UUID(),scope:scope,url:form.action,method:.post,headers:["Accept":"text/html","Content-Type":"application/x-www-form-urlencoded"],body:Data(encoded.utf8));try policy.validate(request);return request
+        return try myTagsPost(url: form.action, scope: scope, values: values)
+    }
+
+    public func myTagsTagSet(
+        _ action: MyTagsTagSetAction,
+        scope: SessionScope,
+        setID: String,
+        form: MyTagsTagSetForm
+    ) throws -> HTTPRequest {
+        guard policy.allowMyTagsWrite, form.scope == scope, form.setID == setID,
+              form.action == (try action.normalized()),
+              form.url == (try myTags(scope: scope, setID: setID)).url else { throw AppError.accessDenied }
+        return try myTagsPost(url: form.url, scope: scope, values: form.fields)
+    }
+
+    private func myTagsPost(url: URL, scope: SessionScope, values: [String: String]) throws -> HTTPRequest {
+        var parts = URLComponents()
+        parts.queryItems = values.map { URLQueryItem(name: $0.key, value: $0.value) }.sorted { $0.name < $1.name }
+        guard let encoded = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B") else { throw AppError.invalidInput }
+        let request = HTTPRequest(
+            id: UUID(), scope: scope, url: url, method: .post,
+            headers: ["Accept": "text/html", "Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(encoded.utf8)
+        )
+        try policy.validate(request)
+        return request
     }
 
 }

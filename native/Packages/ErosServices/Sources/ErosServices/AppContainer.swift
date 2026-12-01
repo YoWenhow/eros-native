@@ -97,7 +97,8 @@ public struct AppContainer: Sendable {
             credentials: sessions as? any RequestCredentials, requestTimeout: 3, resourceTimeout: 5), policy: titlePolicy)
         let galleryTitles = GalleryTitleLookup(client: titleClient, sessions: sessions, database: database,
             storageLease: storage.lease)
-        return AppContainer(galleries: LiveGalleryRepository(client: client,sessions: sessions,policy: policy),
+        return AppContainer(galleries: LiveGalleryRepository(client: client, sessions: sessions, policy: policy,
+            unavailableMetadataClient: titleClient),
             images: LiveImagePageResolver(client: client,sessions: sessions,policy: policy), sessions: sessions,
             client: client, database: database, archiveOperations: archive,
             downloadFileHealth: DownloadFileHealthVerifier(database: database, root: layout.downloads,

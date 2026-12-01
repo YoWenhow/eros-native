@@ -67,8 +67,7 @@ private struct NativeDownloadSite {
                                              token: request.reference.token)
             let alternate = try GalleryRequest(reference: reference, scope: scope)
             let policy = NetworkPolicy()
-            let transport = SiteReadTransport(base: URLSessionTransport(policy: policy, credentials: isolated), sessions: isolated)
-            let repository = LiveGalleryRepository(client: HTTPClient(transport: transport, policy: policy), sessions: isolated)
+            let repository = LiveGalleryRepository(client: isolated.readClient(policy: policy), sessions: isolated)
             return GalleryDetailReadSource(request: alternate, repository: repository)
         }
         downloadRecovery = storageLayout == .production ? NativeDownloadRecovery.production : NativeDownloadRecovery.make(layout: storageLayout)
@@ -363,7 +362,10 @@ private struct NativeDownloadSite {
                 LocalRulesCatalog.shared.use(storage)
                 TranslationSettingsModel.shared.use(storage)
             }
-            if sources == nil { sources = LibrarySourcesViewModel(repository: services.galleries, preferences: LibrarySourcePreferences()) }
+            if sources == nil {
+                sources = LibrarySourcesViewModel(repository: services.galleries, preferences: LibrarySourcePreferences(),
+                    filterPreferences: SearchFilterPreferences(domain: .library))
+            }
             if search == nil { search = SearchViewModel(repository: services.galleries, preferences: SearchFilterPreferences()) }
             await applyDownloadConcurrency()
             // Publish only the settled scope. An intermediate restored scope lets a
@@ -477,7 +479,7 @@ private struct NativeDownloadSite {
             preparationError = nil
         }
     }
-    private func loadSources() async {
+    func loadSources() async {
         guard canRequestNetwork, let scope = state?.scope else { return }
         try? await sources?.load(scope: scope)
     }
@@ -528,6 +530,7 @@ private struct NativeDownloadSite {
 struct OnlineLibraryView: View {
     @ObservedObject var model: OnlineLibraryModel
     @ObservedObject var tabActions: LibraryTabActions
+    let navigation: NativeNavigationModel
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var privacy = PrivacyController.shared
     @State private var refreshTask: Task<Void, Never>?
@@ -537,6 +540,15 @@ struct OnlineLibraryView: View {
     @StateObject private var mainScroll = LibraryRootListActions()
     @State private var refreshScope: SessionScope?
     @State private var refreshSource: LibrarySourceSelection?
+    @State private var filterSheet: SearchFilterSheetContext?
+    @State private var pendingFilters: PendingLibraryFilters?
+
+    private struct PendingLibraryFilters {
+        let id: UUID
+        let scope: SessionScope
+        let sources: LibrarySourcesViewModel
+    }
+
     private struct RefreshAnnouncement {
         let ticket: UUID
         let scope: SessionScope?
@@ -566,18 +578,28 @@ struct OnlineLibraryView: View {
         .navigationBarTitleDisplayMode(.large)
         .background(Color(uiColor: .systemGroupedBackground))
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if let scope = model.state?.scope, model.services != nil {
+            if let scope = model.state?.scope, model.services != nil {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     NavigationLink(value: OnlineRoute.history(scope)) { Label("阅读历史", systemImage: "clock") }
-                    NavigationLink(value: OnlineRoute.favorites(scope)) { Label("收藏夹", systemImage: "star") }
+                    libraryFiltersButton
                 }
             }
+        }
+        .sheet(item: $filterSheet, onDismiss: libraryFiltersDismissed) { sheet in
+            SearchFilterSheet(context: sheet, preferencesMessage: model.sources?.filterPreferencesMessage,
+                purpose: .library, onApply: stageLibraryFilters)
         }
         .accessibilityAction(named: Text("刷新当前资料库")) {
             guard phase == .active, !privacy.locked, model.canRequestNetwork, model.sources?.requiresLogin != true else { return }
             Task { await refreshFromTop() }
         }
         .onAppear { visible = true; tabActions.rootAppeared(id: rootID, scroll: mainScroll) }
+        .task {
+            // Leaving a root mid-load preserves its source. Resume only an unfinished first page.
+            guard let scope = model.state?.scope, isCurrentLibraryRoot(scope: scope),
+                  model.feed?.initialError == nil else { return }
+            await model.loadSources()
+        }
         .onDisappear {
             visible = false
             let ownedRoot = tabActions.rootDisappeared(id: rootID)
@@ -590,8 +612,15 @@ struct OnlineLibraryView: View {
         .onChange(of: privacy.locked) { _, locked in
             if locked { stopRefresh(); if visible { model.suspendLibraryRequests() } }
         }
-        .onChange(of: model.state?.scope) { _, _ in stopObsoleteRefresh() }
-        .onChange(of: model.sources?.selected) { _, _ in stopObsoleteRefresh() }
+        .onChange(of: model.state?.scope) { _, _ in
+            filterSheet = nil
+            pendingFilters = nil
+            stopObsoleteRefresh()
+        }
+        .onChange(of: model.sources?.selected) { _, source in
+            if source?.supportsLibraryFilters != true { filterSheet = nil }
+            stopObsoleteRefresh()
+        }
         .onChange(of: tabActions.request) { _, request in
             guard let request else { return }
             defer { tabActions.acknowledge(request) }
@@ -618,6 +647,64 @@ struct OnlineLibraryView: View {
             }
         }
     }
+    private func isCurrentLibraryRoot(scope: SessionScope) -> Bool {
+        phase == .active && !privacy.locked && model.canRequestNetwork &&
+            model.state?.scope == scope && model.sources?.activeScope == scope &&
+            navigation.selectedTab == 0 && navigation.paths[0].isEmpty && navigation.reader == nil
+    }
+
+    private var libraryFiltersButton: some View {
+        let enabled = canEditLibraryFilters
+        let count = enabled ? model.sources?.appliedFilters.activeCount ?? 0 : 0
+        let symbol = count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"
+        return Button("资料库筛选", systemImage: symbol, action: presentLibraryFilters)
+            .tint(count > 0 ? Color.accentColor : nil)
+            .accessibilityValue(enabled ? Text("\(count) 项") : Text(""))
+            .disabled(!enabled)
+    }
+
+    private var canEditLibraryFilters: Bool {
+        model.canRequestNetwork && model.sources?.selected.supportsLibraryFilters == true
+    }
+
+    private func presentLibraryFilters() {
+        guard filterSheet == nil, pendingFilters == nil, canEditLibraryFilters,
+              let sources = model.sources, let scope = model.state?.scope,
+              sources.activeScope == scope,
+              let draft = try? SearchFilterDraft(query: sources.appliedFilters.query(terms: "")) else { return }
+        filterSheet = SearchFilterSheetContext(scope: scope, draft: draft)
+    }
+
+    private func stageLibraryFilters(_ draft: SearchFilterDraft, scope: SessionScope) throws {
+        guard isCurrentLibraryRoot(scope: scope), let sources = model.sources else {
+            throw AppError.scopeMismatch
+        }
+        if let id = try sources.stageFilters(draft, scope: scope) {
+            pendingFilters = PendingLibraryFilters(id: id, scope: scope, sources: sources)
+        }
+    }
+
+    private func libraryFiltersDismissed() {
+        defer {
+            if let scope = model.state?.scope, isCurrentLibraryRoot(scope: scope) {
+                mainScroll.restoreNavigationScroll()
+            }
+        }
+        guard let request = pendingFilters else { return }
+        pendingFilters = nil
+        let (scope, sources) = (request.scope, request.sources)
+        guard model.state?.scope == scope, model.sources === sources,
+              (try? sources.applyStagedFilters(request.id, scope: scope)) == true else { return }
+
+        stopRefresh()
+        tabActions.invalidate()
+        Task {
+            guard isCurrentLibraryRoot(scope: scope), model.sources === sources,
+                  sources.selected.supportsLibraryFilters else { return }
+            try? await sources.load(scope: scope)
+        }
+    }
+
     private func accepts(_ request: LibraryTabRequest) -> Bool {
         visible && phase == .active && !privacy.locked && !LibraryTabActions.hasPresentedModal &&
             tabActions.isCurrent(request) &&
@@ -702,7 +789,9 @@ struct OnlineFeedView: View {
     @State private var showHidden = false
     @State private var hiddenBudget = HiddenPageBudget()
     @State private var budgetContext: RequestContext?
-    private var ruleAccount: AccountID? { feed.context?.scope.storage.accountID }
+    private var ruleAccount: AccountID? {
+        appliesLocalRules ? feed.context?.scope.storage.accountID : nil
+    }
     private var hiddenKeys: Set<GalleryKey> {
         guard let account = ruleAccount else { return [] }
         return Set(feed.items.filter { rules.decision($0, account: account).hidden }.map(\.reference.key))
@@ -729,6 +818,7 @@ struct OnlineFeedView: View {
     var libraryActions: LibraryRootListActions?
     var ownsSource: @MainActor () -> Bool = { false }
     var refreshFeedbackEnabled = true
+    var appliesLocalRules = true
     var loadMore: (() async -> Void)? = nil
     var emptyTitle = "暂无内容"
     var emptyMessage = "网站返回了空列表，可稍后刷新。"

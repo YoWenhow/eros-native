@@ -46,6 +46,7 @@ struct LibrarySourceContent: View {
                             model.state?.scope == scope && model.sources === sources
                     },
                     refreshFeedbackEnabled: refreshFeedbackEnabled,
+                    appliesLocalRules: selected.supportsLibraryFilters,
                     loadMore: { guard sources.selected == selected else { return }; try? await sources.loadMore(scope: scope) },
                     emptyTitle: selected == .watched ? "暂无关注内容" : "暂无内容",
                     emptyMessage: "网站返回了明确的空列表，可稍后刷新。")

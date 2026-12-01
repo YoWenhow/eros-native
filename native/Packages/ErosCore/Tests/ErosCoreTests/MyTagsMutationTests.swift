@@ -38,7 +38,8 @@ final class MyTagsMutationTests:XCTestCase {
         XCTAssertThrowsError(try parser.api(response(html.replacingOccurrences(of:"s.exhentai.org",with:"api.e-hentai.org")),scope:scope))
         XCTAssertThrowsError(try parser.api(response("<div id='usertags_outer'>"+html+"</div>"),scope:scope))
         let batch=try MyTagsMutationBatch(actions:[.remove(base:entry())],generation:1)
-        XCTAssertFalse(batch.redactedReport.contains("private name"));XCTAssertFalse(batch.redactedReport.contains("SYNTHETIC_KEY"));XCTAssertFalse(batch.redactedReport.contains("tagID"))
+        let stored = String(decoding: try JSONEncoder().encode(batch), as: UTF8.self)
+        XCTAssertFalse(stored.contains("SYNTHETIC_KEY"))
     }
     func testUpdateReceiptRequiresMatchingStableIDAndRejectsBooleans() throws {
         let parser=MyTagsWriteParser()

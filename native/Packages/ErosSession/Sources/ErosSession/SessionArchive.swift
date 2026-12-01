@@ -1,5 +1,6 @@
 import Foundation
 import ErosCore
+import ErosNetworking
 
 public enum ProfileStorageStatus: String, Sendable { case current, legacyFallback }
 public enum ProfileError: Error, Sendable { case identityMismatch, duplicateIdentity, invalidProfile, busy, activeProfileRequiresGuest, existingProfile(ProfileID) }
@@ -17,7 +18,8 @@ struct SessionArchive: Codable {
     var activeProfileID: ProfileID?
     var localOnly=false
     var accessEvidence:[String:ProfileAccessEvidence]=[:]
-    private enum CodingKeys: CodingKey {case version,generation,site,account,accounts,cookies,profiles,credentials,activeProfileID,localOnly,accessEvidence}
+    var siteConfigurations: [StorageScope: String] = [:]
+    private enum CodingKeys: CodingKey {case version,generation,site,account,accounts,cookies,profiles,credentials,activeProfileID,localOnly,accessEvidence,siteConfigurations}
     init() {}
     init(from decoder: any Decoder) throws {
         let c=try decoder.container(keyedBy:CodingKeys.self)
@@ -31,6 +33,7 @@ struct SessionArchive: Codable {
             activeProfileID=try c.decodeIfPresent(ProfileID.self,forKey:.activeProfileID)
             localOnly=try c.decodeIfPresent(Bool.self,forKey:.localOnly) ?? false
             accessEvidence=try c.decodeIfPresent([String:ProfileAccessEvidence].self,forKey:.accessEvidence) ?? [:]
+            siteConfigurations = try c.decodeIfPresent([StorageScope: String].self, forKey: .siteConfigurations) ?? [:]
         }
     }
     var activeProfile: ProfileRecord? { profiles.first{$0.id==activeProfileID} }
@@ -45,7 +48,10 @@ struct SessionArchive: Codable {
               Set(credentials.keys)==Set(profiles.map{$0.credentialReference.value.uuidString}),
               Set(accessEvidence.keys).isSubset(of:Set(profiles.map{$0.id.value.uuidString})),
               accessEvidence.values.allSatisfy({$0.checkedAt.timeIntervalSince1970.isFinite}),
-              credentials.values.allSatisfy({$0.count<=200}) else { throw CredentialStoreError.invalidArchive }
+              credentials.values.allSatisfy({$0.count<=200}),
+              siteConfigurations.count <= accounts.count * 2,
+              Set(siteConfigurations.keys.map(\.accountID)).isSubset(of: Set(accounts.values)),
+              siteConfigurations.values.allSatisfy(SiteConfigurationEndpoint.isProfileID) else { throw CredentialStoreError.invalidArchive }
         for jar in [cookies]+Array(credentials.values) {
             guard Set(jar.map(\.key)).count==jar.count else { throw CredentialStoreError.invalidArchive }
             for c in jar { _=try SessionCookie(name:c.name,value:c.value,domain:c.domain,path:c.path,secure:c.secure,httpOnly:c.httpOnly,hostOnly:c.hostOnly,expires:c.expires) }

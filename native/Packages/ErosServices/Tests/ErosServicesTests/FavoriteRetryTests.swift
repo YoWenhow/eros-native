@@ -34,6 +34,7 @@ private actor RetryFavorites: RemoteFavoritesRepository {
         return []
     }
     func mutate(request: FavoriteMutation) throws { throw AppError.unsupportedContent }
+    func update(request: GalleryRequest, action: FavoriteUpdate) throws -> FavoriteUpdateResult { throw AppError.unsupportedContent }
     func popup(request: GalleryRequest) throws -> FavoritePopup { throw AppError.unsupportedContent }
     func list(request: FavoritesListRequest) throws -> PagedResult<GallerySummary> {
         XCTAssertTrue(allowedGroups.contains(request.groupID ?? ""))

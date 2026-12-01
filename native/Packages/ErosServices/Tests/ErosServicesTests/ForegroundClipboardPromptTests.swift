@@ -69,6 +69,69 @@ private struct FailingForegroundClock:ErosCore.Clock {
         await until{!model.checking}
         XCTAssertEqual(provider.reads,2);model.suppress()
     }
+    func testDisabledOnColdLaunchAndReenableWaitForTheNextRealForeground() async {
+        let provider = ForegroundProvider(link), model = ForegroundClipboardPrompt()
+        var enabled = false
+        func phase(_ value: ClipboardAppPhase) {
+            model.phase(value, provider: provider, isReadEnabled: { enabled }, allowsPresentation: { true })
+        }
+        phase(.active)
+        XCTAssertFalse(model.checking)
+        phase(.inactive)
+        phase(.active)
+        phase(.background)
+        phase(.active)
+        enabled = true
+        phase(.inactive)
+        phase(.active)
+        XCTAssertEqual(provider.reads, 0)
+        XCTAssertTrue(model.candidates.isEmpty)
+
+        phase(.background)
+        phase(.active)
+        phase(.inactive)
+        phase(.active)
+        await until { !model.checking }
+        XCTAssertEqual(provider.reads, 1)
+        XCTAssertEqual(model.candidates.count, 1)
+        model.suppress()
+    }
+
+    func testQueuedReadRechecksPreferenceEvenBeforeTheSettingsObserverRuns() async {
+        let provider = ForegroundProvider(link), model = ForegroundClipboardPrompt()
+        var enabled = true
+        model.phase(.active, provider: provider, isReadEnabled: { enabled }, allowsPresentation: { true })
+        XCTAssertTrue(model.checking)
+        enabled = false
+        await until { !model.checking }
+        XCTAssertEqual(provider.reads, 0)
+        XCTAssertTrue(model.candidates.isEmpty)
+    }
+
+    func testDisablingInvalidatesAnAlreadyStartedReadEvenIfReenabledBeforeItReturns() async {
+        let provider = DelayedForegroundProvider(), clock = ForegroundClock()
+        let model = ForegroundClipboardPrompt(clock: clock)
+        var enabled = true
+        func phase(_ value: ClipboardAppPhase) {
+            model.phase(value, provider: provider, isReadEnabled: { enabled }, allowsPresentation: { true })
+        }
+        phase(.active)
+        await until { provider.continuation != nil }
+        enabled = false
+        model.suppress()
+        enabled = true
+        provider.finish(link)
+        phase(.inactive)
+        phase(.active)
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertEqual(provider.reads, 1)
+        XCTAssertFalse(model.checking)
+        XCTAssertTrue(model.candidates.isEmpty)
+        let expiryCount = await clock.pending
+        XCTAssertEqual(expiryCount, 0)
+    }
+
     func testTenSecondExpiryDoesNotRestartOrReread() async {
         let provider=ForegroundProvider(link),clock=ForegroundClock(),model=ForegroundClipboardPrompt(clock:clock)
         model.phase(.active,provider:provider,allowsPresentation:{true})

@@ -28,7 +28,7 @@ actor TestCredentials: RequestCredentials {
     func unregister(id: UUID) { active.remove(id) }
     func cookieHeader(url: URL, scope: SessionScope) -> String? {
         headerCount += 1
-        if url.path.hasPrefix("/g/") { return "synthetic=initial; datatags=0" }
+        if url.path.hasPrefix("/g/") { return "synthetic=initial; datatags=0; nw=0; nw=2" }
         return url.path == "/next" ? "synthetic=rotated" : "synthetic=initial"
     }
     func receive(headers: [String: String], url: URL, scope: SessionScope) { responseCount += 1 }
@@ -163,6 +163,81 @@ final class NetworkingTests: XCTestCase {
         let context = RequestContext(scope: scope, queryID: UUID())
         let request = try EndpointBuilder(policy: policy).list(GalleryListRequest(query: query, context: context))
         XCTAssertEqual(URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "inline_set", value: "dm_l"), URLQueryItem(name: "f_search", value: expression)])
+    }
+
+    func testQuickSearchExpressionIsEncodedOnceForCurrentSite() throws {
+        let expression = "artist:\"blue moon\"  title:a+b 中文"
+        let query = SearchFilterSelection().query(terms: " " + expression + " ")
+        for site in [Site.eh, .ex] {
+            let requestScope = SessionScope(storage: StorageScope(accountID: scope.storage.accountID, site: site), generation: 2)
+            let context = RequestContext(scope: requestScope, queryID: UUID())
+            let request = try EndpointBuilder(policy: policy).list(GalleryListRequest(query: query, context: context))
+            let url = try XCTUnwrap(URLComponents(url: request.url, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(url.path, "/")
+            XCTAssertEqual(url.host, site == .eh ? "eh.example.invalid" : "ex.example.invalid")
+            XCTAssertEqual(url.queryItems, [URLQueryItem(name: "inline_set", value: "dm_l"),
+                URLQueryItem(name: "f_search", value: expression)])
+            XCTAssertTrue(url.percentEncodedQuery?.contains("a%2Bb") == true)
+            XCTAssertFalse(url.percentEncodedQuery?.contains("%252B") == true)
+            XCTAssertEqual(request.scope, requestScope)
+        }
+    }
+
+    func testSimilarGalleryTitleUsesOneEncodedSearchParameterOnEachSite() throws {
+        let original = #"[Circle] A+B & "引用" 🧪#1{HD}|別名"#
+        let expression = "title:\"A+B & \"引用\" 🧪#1\""
+        let terms = try XCTUnwrap(SimilarGallerySearch.terms(englishTitle: original))
+        XCTAssertEqual(terms, expression)
+        for site in [Site.eh, .ex] {
+            let requestScope = SessionScope(storage: StorageScope(accountID: scope.storage.accountID, site: site), generation: 2)
+            let context = RequestContext(scope: requestScope, queryID: UUID())
+            let query = GalleryQuery(terms: terms)
+            let request = try EndpointBuilder(policy: policy).list(GalleryListRequest(query: query, context: context))
+            let url = try XCTUnwrap(URLComponents(url: request.url, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(url.host, site == .eh ? "eh.example.invalid" : "ex.example.invalid")
+            XCTAssertEqual(url.path, "/")
+            XCTAssertNil(url.fragment)
+            XCTAssertEqual(url.queryItems, [
+                URLQueryItem(name: "inline_set", value: "dm_l"),
+                URLQueryItem(name: "f_search", value: expression)
+            ])
+            let encoded = try XCTUnwrap(url.percentEncodedQuery)
+            for escaped in ["%2B", "%26", "%22", "%23"] {
+                XCTAssertTrue(encoded.contains(escaped), escaped)
+            }
+            XCTAssertFalse(encoded.contains("%252B"))
+            XCTAssertEqual(request.scope, requestScope)
+        }
+    }
+
+    func testLibraryBrowseAndWatchedKeepTheirEndpointsWithEveryFilter() throws {
+        var draft = SearchFilterDraft()
+        draft.excludedCategories = [.manga, .western]
+        draft.requireTorrent = true
+        draft.includeExpunged = true
+        draft.ratingEnabled = true
+        draft.minimumRating = .four
+        draft.pageRangeEnabled = true
+        draft.minimumPageCount = "0"
+        draft.maximumPageCount = "30"
+        draft.disableLanguageFilter = true
+        draft.disableUploaderFilter = true
+        draft.disableTagFilter = true
+        let selection = try SearchFilterSelection(draft: draft)
+        let builder = EndpointBuilder(policy: policy)
+        for site in [Site.eh, .ex] {
+            let requestScope = SessionScope(storage: StorageScope(accountID: scope.storage.accountID, site: site), generation: 1)
+            let context = RequestContext(scope: requestScope, queryID: UUID())
+            for source in [LibrarySourceSelection.browse, .watched] {
+                let filtered = try builder.list(GalleryListRequest(query: source.query(applying: selection), context: context))
+                XCTAssertEqual(filtered.url.path, source == .browse ? "/" : "/watched")
+                let items = try XCTUnwrap(URLComponents(url: filtered.url, resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertEqual(Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") }),
+                    ["inline_set": "dm_l", "f_cats": "516", "advsearch": "1", "f_sto": "on", "f_sh": "on",
+                     "f_sfl": "on", "f_sfu": "on", "f_sft": "on", "f_sr": "on", "f_srdd": "4",
+                     "f_sp": "on", "f_spf": "0", "f_spt": "30"])
+            }
+        }
     }
 
     func testF03aTypedSourceRequestsUseOnlyTheirEndpointParameters() throws {
@@ -455,6 +530,36 @@ final class NetworkingTests: XCTestCase {
         XCTAssertThrowsError(try classifier.validate(response(req,mime: "application/json",body: "<html>error</html>"),request: req,kind: .json,now: .distantPast)) { XCTAssertEqual($0 as? AppError,.parseMismatch) }
         XCTAssertNoThrow(try classifier.validate(response(req,mime: "application/json",body: "{}"),request: req,kind: .json,now: .distantPast))
     }
+    func testKnownGallerySiteResponsesAreClassifiedBeforeGenericStatusAndMIME() throws {
+        let req = request(url: "https://eh.example.invalid/g/42/synthetic/")
+        let classifier = ResponseClassifier(policy: policy)
+        let cases: [(Int, String, String, [String: String], AppError)] = [
+            (200, "text/html", "", [:], .gallerySite(.emptyResponse)),
+            (200, "text/plain", "Your IP address has been temporarily banned.", [:], .gallerySite(.ipRestricted)),
+            (200, "text/plain", "This IP address is restricted.", [:], .gallerySite(.ipRestricted)),
+            (200, "text/plain", "You have exceeded your image limits.", [:], .quotaExceeded),
+            (404, "text/html", "<div>Navigation</div><div class='d'><p>This gallery has been removed.</p></div>",
+             [:], .gallerySite(.removed)),
+            (410, "text/html", "<div><p>This gallery is unavailable due to a copyright claim by Synthetic Publisher.</p></div>",
+             [:], .gallerySite(.copyrightRestricted)),
+            (403, "text/html", "<html>Browser verification</html>", ["CF-Mitigated": "challenge"], .gallerySite(.browserChallenge)),
+            (403, "text/html", "<html>Denied</html>", [:], .accessDenied),
+            (404, "text/html", "<html>Unknown error page</html>", [:], .httpStatus(404)),
+            (200, "image/gif", "Invalid content", [:], .unsupportedContent)
+        ]
+        for (status, mime, body, headers, expected) in cases {
+            let reply = try response(req, status: status, mime: mime, body: body, extra: headers)
+            XCTAssertThrowsError(try classifier.validate(reply, request: req, kind: .html, now: .distantPast)) {
+                XCTAssertEqual($0 as? AppError, expected)
+            }
+        }
+        let redirected = try response(req, status: 404, body: "<div><p>This gallery has been removed.</p></div>",
+            url: URL(string: "https://eh.example.invalid/g/43/synthetic/"))
+        XCTAssertThrowsError(try classifier.validate(redirected, request: req, kind: .html, now: .distantPast)) {
+            XCTAssertEqual($0 as? AppError, .httpStatus(404))
+        }
+    }
+
     func testRetryAfterDateAndLimits() throws {
         XCTAssertEqual(ResponseClassifier.retryAfter("Thu, 01 Jan 1970 00:00:12 GMT",now: Date(timeIntervalSince1970: 0)),12)
         XCTAssertNil(ResponseClassifier.retryAfter("NaN",now: .distantPast));XCTAssertNil(ResponseClassifier.retryAfter("-1",now: .distantPast))
@@ -497,18 +602,29 @@ final class NetworkingTests: XCTestCase {
         StubProtocol.state.reset([(307,["Location":"/next"],Data())])
         let post = try await transport.send(request: request(method: .post));XCTAssertEqual(post.status,307);XCTAssertEqual(StubProtocol.state.captured().count,1)
     }
-    func testThumbnailHashCookieIsScopedToGalleryReads() async throws {
+    func testGalleryCookiesAreScopedToSameGalleryHTMLReads() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubProtocol.self]
         let transport = URLSessionTransport(policy: policy, configuration: config, credentials: TestCredentials())
         let html: WireState.Reply = (200, ["Content-Type": "text/html"], Data("<html>ok</html>".utf8))
-        StubProtocol.state.reset([(302, ["Location": "/s/synthetic/42-1"], Data()), html, html, html])
-        let gallery = "https://eh.example.invalid/g/42/synthetic/?p=1"
-        _ = try await transport.send(request: request(url: gallery))
+        StubProtocol.state.reset([(302, ["Location": "/s/synthetic/42-1"], Data()), html, html, html, html, html, html])
+        let gallery = "https://eh.example.invalid/g/42/synthetic/"
+        _ = try await transport.send(request: request(url: gallery + "?p=1"))
         _ = try await transport.send(request: request(url: "https://eh.example.invalid/mpv/42/synthetic/"))
         _ = try await transport.send(request: request(method: .post, url: gallery))
-        XCTAssertEqual(StubProtocol.state.captured().map { $0.value(forHTTPHeaderField: "Cookie") },
-                       ["synthetic=initial; datatags=1", "synthetic=initial", "synthetic=initial", "synthetic=initial; datatags=0"])
+        _ = try await transport.send(request: request(url: gallery + "?inline_set=sample"))
+        let reference = try GalleryReference(key: GalleryKey(site: .eh, galleryID: GalleryID(42)), token: SensitiveText("synthetic"))
+        let detail = try EndpointBuilder(policy: policy).detail(GalleryRequest(reference: reference, scope: scope))
+        _ = try await transport.send(request: detail)
+        let guestConfig = URLSessionConfiguration.ephemeral
+        guestConfig.protocolClasses = [StubProtocol.self]
+        let guest = URLSessionTransport(policy: policy, configuration: guestConfig)
+        _ = try await guest.send(request: detail)
+        XCTAssertEqual(StubProtocol.state.captured().map { $0.value(forHTTPHeaderField: "Cookie") }, [
+            "synthetic=initial; nw=1; datatags=1", "synthetic=initial", "synthetic=initial",
+            "synthetic=initial; datatags=0; nw=0; nw=2", "synthetic=initial; datatags=0; nw=0; nw=2",
+            "synthetic=initial; datatags=0; nw=1", "nw=1"
+        ])
     }
 
     func testCancellationAndGateRelease() async throws {

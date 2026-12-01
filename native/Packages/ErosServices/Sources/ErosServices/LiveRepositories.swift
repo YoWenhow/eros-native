@@ -29,9 +29,12 @@ public actor LiveGalleryRepository: GalleryRepository {
     private let client: HTTPClient
     private let builder: EndpointBuilder
     private let publicToplistClient: HTTPClient
+    private let unavailableMetadataClient: HTTPClient?
     private let sessions: SessionGuard
-    public init(client: HTTPClient, sessions: any SessionProvider, policy: NetworkPolicy = NetworkPolicy(), publicToplistClient: HTTPClient? = nil) {
+    public init(client: HTTPClient, sessions: any SessionProvider, policy: NetworkPolicy = NetworkPolicy(),
+                publicToplistClient: HTTPClient? = nil, unavailableMetadataClient: HTTPClient? = nil) {
         self.client = client;builder = EndpointBuilder(policy: policy);self.sessions = SessionGuard(provider: sessions)
+        self.unavailableMetadataClient = unavailableMetadataClient
         // Separate ephemeral transport: no RequestCredentials, cookies, shared storage or account writes.
         self.publicToplistClient = publicToplistClient ?? HTTPClient(transport: URLSessionTransport(policy: policy), policy: policy)
     }
@@ -90,11 +93,21 @@ public actor LiveGalleryRepository: GalleryRepository {
     }
     public func detail(request: GalleryRequest) async throws -> GalleryDetail {
         try await sessions.checkNetwork(request.scope)
-        let response = try await client.send(builder.detail(request),expecting: .html)
+        let response = try await catalogueHTML(builder.detail(request), phase: "galleryDetailResponse")
         try await sessions.checkNetwork(request.scope)
-        let result = try GalleryDetailParser(policy: builder.policy.parsing).parse(response,reference: request.reference)
+        let result = try await parseDetail(response, reference: request.reference, phase: "galleryDetail")
         try await sessions.checkNetwork(request.scope);return result
     }
+
+    public func unavailableSummary(request: GalleryRequest) async throws -> GallerySummary? {
+        guard let unavailableMetadataClient else { return nil }
+        try await sessions.checkNetwork(request.scope)
+        let summary = try await GalleryTitleAPI.unavailableSummary(request.reference, scope: request.scope,
+            client: unavailableMetadataClient)
+        try await sessions.checkNetwork(request.scope)
+        return summary
+    }
+
     public func readerPages(request: ReaderPagesRequest) async throws -> PagedResult<ReaderPage> {
         let (batch, count) = try await thumbnailBatch(request: request)
         var pages = batch.items.map { item in
@@ -154,13 +167,7 @@ public actor LiveGalleryRepository: GalleryRepository {
         } else { http = try builder.detail(GalleryRequest(reference: request.reference,scope: request.context.scope)) }
         let response = try await catalogueHTML(http, phase: "thumbnailResponse")
         try await sessions.checkNetwork(request.context.scope)
-        let detail: GalleryDetail
-        do {
-            detail = try GalleryDetailParser(policy: builder.policy.parsing).parse(response, reference: request.reference)
-        } catch AppError.parseMismatch {
-            await logReaderParseFailure(request: http.id, phase: "thumbnailDetail", issue: ReaderParseIssue("galleryDetail"))
-            throw AppError.parseMismatch
-        }
+        let detail = try await parseDetail(response, reference: request.reference, phase: "thumbnailDetail")
         let parsed: PagedResult<GalleryThumbnail>
         var issue = ReaderParseIssue("thumbnailMarkup")
         do {
@@ -174,11 +181,33 @@ public actor LiveGalleryRepository: GalleryRepository {
         return (parsed, detail.summary.pageCount)
     }
 
+    private func parseDetail(_ response: HTTPResponse, reference: GalleryReference, phase: StaticString) async throws -> GalleryDetail {
+        do {
+            return try GalleryDetailParser(policy: builder.policy.parsing).parse(response, reference: reference)
+        } catch let error as AppError {
+            switch error {
+            case .parseMismatch, .gallerySite:
+                let check = error == .parseMismatch ? "galleryDetail" : ReaderLog.failureKind(error)
+                await ReaderLog.record(.readerParseFailure, request: response.requestID, url: response.finalURL,
+                    status: response.status, phase: phase, failureKind: check)
+            default: break
+            }
+            throw error
+        }
+    }
+
     private func catalogueHTML(_ request: HTTPRequest, phase: StaticString) async throws -> HTTPResponse {
-        do { return try await client.send(request, expecting: .html) }
-        catch AppError.parseMismatch {
-            await logReaderParseFailure(request: request.id, phase: phase, issue: ReaderParseIssue("responseClassifier"))
-            throw AppError.parseMismatch
+        do {
+            return try await client.send(request, expecting: .html)
+        } catch let error as AppError {
+            switch error {
+            case .parseMismatch, .unsupportedContent, .gallerySite:
+                let check = error == .parseMismatch ? "responseClassifier" : ReaderLog.failureKind(error)
+                await ReaderLog.record(.readerParseFailure, request: request.id, url: request.url,
+                    phase: phase, failureKind: check)
+            default: break
+            }
+            throw error
         }
     }
 }

@@ -19,9 +19,21 @@ struct SearchResultsRoute: Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
+private struct OpenDetailSearchKey: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable (String, SessionScope) -> Void = { _, _ in }
+}
+
+extension EnvironmentValues {
+    var openDetailSearch: @MainActor @Sendable (String, SessionScope) -> Void {
+        get { self[OpenDetailSearchKey.self] }
+        set { self[OpenDetailSearchKey.self] = newValue }
+    }
+}
+
 struct OnlineSearchView: View {
     @ObservedObject var model: OnlineLibraryModel
     let presentFilters: @MainActor (SearchFilterSheetContext) -> Void
+    let presentQuickSearch: @MainActor (SessionScope) -> Void
     let openResults: @MainActor (SearchResultsRoute) -> Void
 
     var body: some View {
@@ -33,7 +45,7 @@ struct OnlineSearchView: View {
                     action: { Task { await model.refresh() } })
             } else if let search = model.search, let scope = model.state?.scope, let services = model.services {
                 SearchContentView(search: search, scope: scope, previews: model.previews, services: services,
-                    presentFilters: presentFilters, openResults: openResults)
+                    presentFilters: presentFilters, presentQuickSearch: presentQuickSearch, openResults: openResults)
                     .onAppear { search.reloadSavedFilters(scope: scope) }
             } else {
                 StartupActivity()
@@ -73,6 +85,7 @@ private struct SearchContentView: View {
     let previews: PreviewImageLoader
     let services: AppContainer
     var presentFilters: (@MainActor (SearchFilterSheetContext) -> Void)? = nil
+    var presentQuickSearch: (@MainActor (SessionScope) -> Void)? = nil
     var openResults: (@MainActor (SearchResultsRoute) -> Void)? = nil
     @FocusState private var inputFocused: Bool
     @State private var searchPresented = false
@@ -146,7 +159,13 @@ private struct SearchContentView: View {
             Button("好", role: .cancel) { filterError = nil }
         } message: { Text(filterError ?? "") }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let presentQuickSearch {
+                    Button("快速搜索", systemImage: "magnifyingglass") {
+                        finishEditing()
+                        presentQuickSearch(scope)
+                    }
+                }
                 Button {
                     finishEditing()
                     do {
