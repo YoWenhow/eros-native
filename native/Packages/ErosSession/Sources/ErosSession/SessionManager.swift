@@ -41,10 +41,16 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     private var profileStorage: ProfileStorageStatus = .current
     private var status: SessionStatus = .guest
     private var revision: UInt64 = 0
-    private var ehAuthenticated = false
+    private var expiredLoginSites: Set<Site> = []
+    // An EH account proof binds the owner. Each site's verified access can then expire independently.
+    private var accountVerified = false { didSet { expiredLoginSites.removeAll() } }
+    private var ehAuthenticated: Bool { accountVerified && !expiredLoginSites.contains(.eh) }
+    private var browsingStatus: SessionStatus {
+        status == .authenticated && expiredLoginSites.contains(archive.site) ? .expired : status
+    }
     private var pendingLogin: (attempt: LoginAttempt, candidate: SessionManager?)?
     private var requests: [UUID: @Sendable () -> Void] = [:]
-    private var downloadRequests: [UUID: @Sendable () -> Void] = [:]
+    private var downloadRequests: [UUID: (site: Site, cancel: @Sendable () -> Void)] = [:]
     // Browsing invalidates old routes even on EH → EX → EH. Download scopes
     // advance for account changes and revocation, and stay stable across site selection.
     private var browsingSiteChanges: UInt64 = 0
@@ -69,13 +75,13 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 next.generation=try SessionScope(storage:StorageScope(accountID:next.account,site:next.site),generation:max(archive.generation,next.generation)).advanced().generation
                 try persist(&next);archive=next;uncertainProfileCommit=false;cancelRequests();invalidateLogin()
                 status=next.cookies.isEmpty ? (next.account==Self.guest ? .guest : .expired) : .needsVerification
-                ehAuthenticated=false;changed();return
+                accountVerified = false;changed();return
             }
             if profileStorage == .legacyFallback {
                 var next=archive;try persist(&next);archive=next
                 if status == .storageUnavailable {
                     status=archive.cookies.isEmpty ? (archive.account==Self.guest ? .guest : .expired) : .needsVerification
-                    ehAuthenticated=false
+                    accountVerified = false
                 }
                 changed()
             }
@@ -120,13 +126,24 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     private func scope() -> SessionScope { SessionScope(storage: StorageScope(accountID: archive.account, site: archive.site), generation: archive.generation) }
     public func current() throws -> SessionState {
         guard opened, status != .storageUnavailable else { throw CredentialStoreError.invalidArchive }
-        if status == .authenticated && archive.cookies.contains(where: {
-            ["ipb_member_id", "ipb_pass_hash"].contains($0.name) && ($0.expires.map { $0 <= Date() } ?? false)
-        }) { status = .expired; ehAuthenticated = false; cancelRequests(); changed() }
-        return SessionState(scope: scope(), authentication: status == .authenticated && !archive.localOnly && preparedProfile?.committed != false ? .authenticated : (status == .guest ? .guest : .needsVerification),permitsNetwork:!archive.localOnly && preparedProfile?.committed != false)
+        if accountVerified {
+            let now = Date()
+            let newlyExpired = [Site.eh, .ex].filter { site in
+                !expiredLoginSites.contains(site) && SessionCookie.hasExpiredLogin(in: archive.cookies, site: site, now: now)
+            }
+            if !newlyExpired.isEmpty {
+                expiredLoginSites.formUnion(newlyExpired)
+                if newlyExpired.contains(archive.site) { cancelBrowsingRequests() }
+                for site in newlyExpired { cancelDownloadRequests(site: site) }
+                changed()
+            }
+        }
+        return SessionState(scope: scope(), authentication: browsingStatus == .authenticated && !archive.localOnly && preparedProfile?.committed != false ? .authenticated : (status == .guest ? .guest : .needsVerification),permitsNetwork:!archive.localOnly && preparedProfile?.committed != false)
     }
     private var accessEvidence: ProfileAccessEvidence? {
-        archive.activeProfileID.flatMap { archive.accessEvidence[$0.value.uuidString] }
+        guard let evidence = archive.activeProfileID.flatMap({ archive.accessEvidence[$0.value.uuidString] }) else { return nil }
+        return ProfileAccessEvidence(eh: expiredLoginSites.contains(.eh) ? .unknown : evidence.eh,
+                                     ex: expiredLoginSites.contains(.ex) ? .unknown : evidence.ex, checkedAt: evidence.checkedAt)
     }
 
     private func downloadScope(site: Site) -> SessionScope {
@@ -135,7 +152,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     }
 
     public func snapshot() throws -> SessionSnapshot {
-        SessionSnapshot(state: try current(), status: status,
+        SessionSnapshot(state: try current(), status: browsingStatus,
             cookieCount: archive.cookies.filter { $0.expires.map { $0 > Date() } ?? true }.count,
             revision: revision, ehAuthenticated: ehAuthenticated, siteAccess: accessEvidence,
             downloadScope: downloadScope(site: .eh), activeProfile: archive.activeProfile,
@@ -150,7 +167,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         try next.prepareForSaving()
         do{try store.save(JSONEncoder().encode(next));profileStorage = .current}
         catch CredentialStoreError.commitUncertain {
-            uncertainProfileCommit=true;status = .storageUnavailable;ehAuthenticated=false;cancelRequests();changed()
+            uncertainProfileCommit=true;status = .storageUnavailable;accountVerified = false;cancelRequests();changed()
             throw CredentialStoreError.commitUncertain
         }
     }
@@ -164,7 +181,8 @@ public actor SessionManager: SessionProvider, RequestCredentials {
             guard let forum = try verifiedForumRequest(scope: scope), url == forum.url else { return nil }
             return forum.cookies.map(\.headerField).joined(separator: "; ")
         }
-        guard !archive.localOnly, ![.guest, .expired, .rejected, .exDenied, .storageUnavailable].contains(status) else { return nil }
+        guard !archive.localOnly, !expiredLoginSites.contains(scope.storage.site),
+              ![.guest, .expired, .rejected, .exDenied, .storageUnavailable].contains(status) else { return nil }
         return credentialHeader(url: url, site: scope.storage.site)
     }
     private func credentialHeader(url: URL, site: Site) -> String? {
@@ -193,7 +211,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
 
     func siteConfigurationSelection(scope expected: SessionScope) throws -> String? {
         try check(expected)
-        guard try current().authentication == .authenticated, ehAuthenticated,
+        guard try current().authentication == .authenticated, accountVerified,
               expected.storage.site == .eh || accessEvidence?.ex == .verified else { throw AppError.authenticationRequired }
         return archive.siteConfigurations[expected.storage]
     }
@@ -254,8 +272,8 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         let browsing = try current()
         let allowed = browsing.permitsNetwork && (site == .eh
             ? ehAuthenticated || archive.activeProfileID == nil
-            : ehAuthenticated && accessEvidence?.ex == .verified)
-        let authentication: AuthenticationState = ehAuthenticated && allowed
+            : accountVerified && accessEvidence?.ex == .verified)
+        let authentication: AuthenticationState = accountVerified && allowed
             ? .authenticated : (archive.activeProfileID == nil ? .guest : .needsVerification)
         return SessionState(scope: downloadScope(site: site), authentication: authentication, permitsNetwork: allowed)
     }
@@ -269,7 +287,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
 
     func registerDownload(id: UUID, scope: SessionScope, cancel: @escaping @Sendable () -> Void) throws {
         _ = try checkDownload(scope)
-        downloadRequests[id] = cancel
+        downloadRequests[id] = (scope.storage.site, cancel)
     }
 
     func unregisterDownload(id: UUID) { downloadRequests.removeValue(forKey: id) }
@@ -307,17 +325,19 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 ["ipb_member_id", "ipb_pass_hash", "igneous"].contains($0.name)
             }.map { ($0.key, "\($0.value)|\($0.secure)|\($0.httpOnly)|\($0.hostOnly)") })
         }
-        let preservesAuthentication = status == .authenticated && identity(archive.cookies) == identity(next.cookies)
+        let now = Date()
+        let previousLive = archive.cookies.filter { $0.expires.map { $0 > now } ?? true }
+        let preservesAuthentication = accountVerified && identity(previousLive) == identity(next.cookies)
         try persist(&next); archive = next
         if !preservesAuthentication {
-            status = next.cookies.isEmpty ? .expired : .needsVerification; ehAuthenticated = false
+            status = next.cookies.isEmpty ? .expired : .needsVerification; accountVerified = false
             if archive.activeProfileID != nil { cancelDownloadRequests() }
         }
         changed()
     }
     func checkReadAuthorization(origin:SessionScope,identity:[ReadCredentialIdentity]) throws {
         try check(origin)
-        guard !archive.localOnly,status == .authenticated,SiteReadSession.identity(archive.cookies)==identity else {
+        guard !archive.localOnly,browsingStatus == .authenticated,SiteReadSession.identity(archive.cookies)==identity else {
             throw AppError.authenticationRequired
         }
     }
@@ -391,8 +411,8 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 var retained=archive;retained.generation=next.generation
                 cancelRequests();invalidateLogin()
                 do {try persist(&retained);archive=retained;status = .rejected}
-                catch {archive.generation=next.generation;status = .storageUnavailable;ehAuthenticated=false;changed();throw error}
-                ehAuthenticated=false;changed();throw ProfileError.identityMismatch
+                catch {archive.generation=next.generation;status = .storageUnavailable;accountVerified = false;changed();throw error}
+                accountVerified = false;changed();throw ProfileError.identityMismatch
             }
             let id = next.accounts[subject] ?? AccountID(UUID())
             next.accounts[subject] = id; next.account = id
@@ -417,10 +437,10 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         case .unknown: newStatus = .needsVerification; verifiedEH = false
         }
         do { try persist(&next) } catch {
-            cancelRequests(); archive.generation = next.generation; status = .storageUnavailable; ehAuthenticated = false; changed()
+            cancelRequests(); archive.generation = next.generation; status = .storageUnavailable; accountVerified = false; changed()
             throw error
         }
-        cancelRequests(); archive = next; status = newStatus; ehAuthenticated = verifiedEH
+        cancelRequests(); archive = next; status = newStatus; accountVerified = verifiedEH
         changed()
     }
     public func verifyCurrentSession() async throws {
@@ -605,7 +625,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         _ = try current()
         guard site != archive.site else { return }
         if site == .ex {
-            guard ehAuthenticated, accessEvidence?.ex == .verified, !archive.localOnly else {
+            guard accountVerified, accessEvidence?.ex == .verified, !archive.localOnly else {
                 throw AppError.authenticationRequired
             }
         }
@@ -625,9 +645,11 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         requests.removeAll()
     }
 
-    private func cancelDownloadRequests() {
-        for cancel in downloadRequests.values { cancel() }
-        downloadRequests.removeAll()
+    private func cancelDownloadRequests(site: Site? = nil) {
+        for (id, request) in downloadRequests where site == nil || request.site == site {
+            downloadRequests.removeValue(forKey: id)
+            request.cancel()
+        }
     }
 
     private func cancelRequests() {
@@ -641,7 +663,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         var next = archive; next.site = site; next.generation = try scope().advanced().generation
         try persist(&next); invalidateLogin(); cancelRequests(); archive = next
         status = archive.cookies.isEmpty ? (archive.account == Self.guest ? .guest : .expired) : .needsVerification
-        ehAuthenticated = false; changed()
+        accountVerified = false; changed()
     }
     /// No database/file deletion. Download scheduler must observe the new generation before resuming.
     public func logout() throws {
@@ -653,7 +675,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         next.generation = try scope().advanced().generation
         next.revokeActiveCredentials()
         // Revoke runtime access even if Keychain is temporarily unavailable; UI must report failure.
-        archive = next; status = .storageUnavailable; ehAuthenticated = false; changed()
+        archive = next; status = .storageUnavailable; accountVerified = false; changed()
         try persist(&next); status = .guest
     }
 
@@ -723,7 +745,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
             next.generation = try scope().advanced().generation; next.cookies = material.cookies
             // Save before replacing live state. Failure leaves the existing account untouched.
             try persist(&next)
-            cancelRequests(); archive = next; status = material.status; ehAuthenticated = true; changed()
+            cancelRequests(); archive = next; status = material.status; accountVerified = true; changed()
             return try snapshot()
         } onCancel: { Task { await candidate.cancelRequests() } }
     }
@@ -834,7 +856,7 @@ extension SessionManager {
     }
     func commitProfileSwitch(_ ticket:ProfileSwitchTicket) throws -> SessionSnapshot {
         guard var prepared=preparedProfile,prepared.ticket.id==ticket.id,!prepared.committed,scope()==ticket.lockedScope else{throw AppError.staleSession}
-        try persist(&prepared.next);archive=prepared.next;status=prepared.targetStatus;ehAuthenticated=prepared.targetEH
+        try persist(&prepared.next);archive=prepared.next;status=prepared.targetStatus;accountVerified = prepared.targetEH
         prepared.committed=true;preparedProfile=prepared;changed();return try snapshot()
     }
     func abortProfileSwitch(_ ticket:ProfileSwitchTicket) {
@@ -847,7 +869,7 @@ extension SessionManager {
         if status == .storageUnavailable,!uncertainProfileCommit {
             // Verification persistence failed after target identity was already
             // committed. Keep that bound owner usable locally, never online.
-            archive.localOnly=true;status=archive.cookies.isEmpty ? .expired : .needsVerification;ehAuthenticated=false
+            archive.localOnly=true;status=archive.cookies.isEmpty ? .expired : .needsVerification;accountVerified = false
         }
         changed();return try snapshot()
     }

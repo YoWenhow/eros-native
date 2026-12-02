@@ -491,13 +491,21 @@ public actor ArchiveOperationService {
         }
     }
 
-    public func discardStaging(id: UUID, scope: SessionScope) async throws {
+    nonisolated var stagingDeletion: DownloadFileDeletion? { installer?.stagingDeletion }
+
+    func removableStaging(id: UUID, scope: SessionScope) async throws -> ArchiveFileInstaller {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         try await checkLocal(scope)
         guard try await archivedJob(id:id,scope:scope) != nil, let installer else { throw AppError.notFound }
         guard transferTasks[id] == nil else { throw AppError.invalidInput }
-        try installer.removeStaging(jobID:id)
+        return installer
+    }
+
+    public func discardStaging(id: UUID, scope: SessionScope) async throws {
+        try storageLease?.admit()
+        defer { storageLease?.finish() }
+        try await removableStaging(id: id, scope: scope).removeStaging(jobID: id)
     }
 
     public func resumeDownload(id: UUID, scope: SessionScope) async throws {
@@ -532,27 +540,23 @@ public actor ArchiveOperationService {
         defer { storageLease?.finish() }
         try await checkLocal(scope)
         guard let database else { return }
-        for site in [Site.eh, .ex] {
-            let storage=StorageScope(accountID:scope.storage.accountID,site:site)
-            for job in try await database.allDownloads(scope:storage)
-                where job.job.sourceKind == .archive && [.queued,.downloading].contains(job.job.state) {
-                try await checkLocal(scope)
+        for job in try await database.recoverableArchiveDownloads(account: scope.storage.accountID) {
+            try await checkLocal(scope)
+            guard transferTasks[job.job.id] == nil, !pending.contains(job.job.contentKey) else { continue }
+            if let operation=try await store.operation(key:job.job.contentKey),
+               operation.downloadJobID == job.job.id {
                 guard transferTasks[job.job.id] == nil, !pending.contains(job.job.contentKey) else { continue }
-                if let operation=try await store.operation(key:job.job.contentKey),
-                   operation.downloadJobID == job.job.id {
-                    guard transferTasks[job.job.id] == nil, !pending.contains(job.job.contentKey) else { continue }
-                    var paused=operation
-                    if operation.state == .ready { try paused.pause(scope:scope) }
-                    else if [.transferring,.verifying,.extracting].contains(operation.state) {
-                        try paused.interruptTransfer(scope:scope,
-                            issue:ArchiveTransferIssue(phase:.file,reason:.interrupted))
-                    }
-                    if paused != operation { try await store.replace(paused,expected:operation) }
+                var paused=operation
+                if operation.state == .ready { try paused.pause(scope:scope) }
+                else if [.transferring,.verifying,.extracting].contains(operation.state) {
+                    try paused.interruptTransfer(scope:scope,
+                        issue:ArchiveTransferIssue(phase:.file,reason:.interrupted))
                 }
-                let paused=try DownloadStateMachine.replacing(job,state:.paused,
-                    generation:job.job.generation+1)
-                try await database.updateDownload(paused,expectedGeneration:job.job.generation)
+                if paused != operation { try await store.replace(paused,expected:operation) }
             }
+            let paused=try DownloadStateMachine.replacing(job,state:.paused,
+                generation:job.job.generation+1)
+            try await database.updateDownload(paused,expectedGeneration:job.job.generation)
         }
     }
 
@@ -599,11 +603,8 @@ public actor ArchiveOperationService {
         preparation[operation.id]=address
 
         // Both EH and EX can refer to the same account/gallery content key.
-        let eh=try await database.allDownloads(scope:StorageScope(accountID:content.account,site:.eh))
-        let ex=try await database.allDownloads(scope:StorageScope(accountID:content.account,site:.ex))
-        let all=eh + ex
+        let existing = try await database.archiveDownload(key: content)
         try await checkScope(request.scope, executionScoped: executionScoped)
-        let existing=all.first { $0.job.contentKey == content }
         if let admittedJob {
             guard existing?.job.id == admittedJob.id, existing?.job.generation == admittedJob.generation,
                   existing?.job.scope == admittedJob.scope else { throw AppError.staleSession }
@@ -628,9 +629,7 @@ public actor ArchiveOperationService {
             switch result {
             case .inserted: snapshot=try DownloadSnapshot(job:job,pages:pages)
             case .existing(let id):
-                let eh=try await database.allDownloads(scope:StorageScope(accountID:content.account,site:.eh))
-                let ex=try await database.allDownloads(scope:StorageScope(accountID:content.account,site:.ex))
-                guard id == plannedID, let found=(eh + ex).first(where:{$0.job.id == id}) else {
+                guard id == plannedID, let found = try await database.download(jobID: id, account: content.account) else {
                     throw AppError.staleSession
                 }
                 snapshot=found

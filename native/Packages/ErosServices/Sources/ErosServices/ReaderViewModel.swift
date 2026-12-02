@@ -216,6 +216,15 @@ public final class ReaderViewModel {
         try await sessions.check(document.scope)
         return entry
     }
+    public func activeImageBlockDigests() async throws -> Set<String> {
+        try await sessions.check(document.scope)
+        guard let imageBlocks else { return [] }
+        let entries = try await imageBlocks.entries(owner: document.scope.storage.accountID)
+        try await sessions.check(document.scope)
+        try Task.checkCancellation()
+        return Set(entries.map(\.digest))
+    }
+
     public func removeCurrentImageBlock() async throws {
         try await sessions.check(document.scope)
         guard let imageBlocks, let entry = blockedImage else { throw AppError.invalidInput }

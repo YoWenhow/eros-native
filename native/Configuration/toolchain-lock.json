@@ -27,7 +27,7 @@
   "app": {
     "baseBundleID": "org.erosnative.app",
     "version": "0.30",
-    "build": "296"
+    "build": "300"
   },
   "deviceFamily": [
     1

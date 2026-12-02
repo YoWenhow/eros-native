@@ -23,10 +23,10 @@ import ErosServices
     private init(tick: @escaping @MainActor (CADisplayLink) -> Void) { self.tick = tick }
 
     static func observe<Owner: AnyObject>(_ owner: Owner,
-        _ frame: @escaping @MainActor (Owner) -> Void) -> CADisplayLink {
+        _ frame: @escaping @MainActor (Owner, CADisplayLink) -> Void) -> CADisplayLink {
         let observer = NativeScrollFrames { [weak owner] link in
             guard let owner else { link.invalidate(); return }
-            frame(owner)
+            frame(owner, link)
         }
         let link = CADisplayLink(target: observer, selector: #selector(displayFrame(_:)))
         link.add(to: .main, forMode: .common)
@@ -120,7 +120,7 @@ import ErosServices
     }
     private func startDisplayLink() {
         guard displayLink == nil else { return }
-        displayLink = NativeScrollFrames.observe(self) { $0.frame() }
+        displayLink = NativeScrollFrames.observe(self) { owner, _ in owner.frame() }
     }
 
     private func cancel(stopMotion: Bool = true) {

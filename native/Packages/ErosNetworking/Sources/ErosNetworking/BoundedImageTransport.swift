@@ -31,7 +31,7 @@ public struct BoundedImageTransport: HTTPTransport {
     private func perform(_ request: HTTPRequest) async throws -> HTTPResponse {
         var current = request
         for hop in 0...3 {
-            let receiver = ImageReceiver(request: current, maximumBytes: maximumBytes, configuration: configuration)
+            let receiver = BoundedResponseReceiver(request: current, maximumBytes: maximumBytes, configuration: configuration)
             let started = Date()
             let response: HTTPResponse
             do { response = try await withTaskCancellationHandler {
@@ -66,11 +66,15 @@ public struct BoundedImageTransport: HTTPTransport {
     }
 }
 
-final class ImageReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class BoundedResponseReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let request: HTTPRequest
     private let maximumBytes: Int
-    private let configuration: URLSessionConfiguration
+    enum Connection {
+        case dedicated(URLSessionConfiguration)
+        case shared(URLSession, URLRequest, ForegroundResponseDelegate)
+    }
+    private let connection: Connection
     private let submit: (@Sendable (URLSessionDataTask) async throws -> Void)?
     private var body = Data()
     private var response: HTTPURLResponse?
@@ -81,22 +85,34 @@ final class ImageReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var cancelled = false
     init(request: HTTPRequest, maximumBytes: Int, configuration: URLSessionConfiguration, submit: (@Sendable (URLSessionDataTask) async throws -> Void)? = nil) {
         self.submit = submit
-        self.request = request; self.maximumBytes = maximumBytes; self.configuration = configuration
+        self.request = request; self.maximumBytes = maximumBytes; self.connection = .dedicated(configuration)
+    }
+    init(request: HTTPRequest, maximumBytes: Int, session: URLSession, wire: URLRequest, delegate: ForegroundResponseDelegate) {
+        self.request = request; self.maximumBytes = maximumBytes
+        self.connection = .shared(session, wire, delegate); self.submit = nil
     }
     func run() async throws -> HTTPResponse {
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if cancelled { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
             self.continuation = continuation
-            let config = configuration.copy() as! URLSessionConfiguration
-            config.httpCookieStorage = nil; config.httpShouldSetCookies = false
-            config.urlCredentialStorage = nil; config.urlCache = nil
-            config.timeoutIntervalForRequest = 20; config.timeoutIntervalForResource = 45
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-            var wire = URLRequest(url: request.url, timeoutInterval: 20)
-            wire.allHTTPHeaderFields = request.headers; wire.httpShouldHandleCookies = false
-            let task = session.dataTask(with: wire)
-            self.session = session; self.task = task
+            let task: URLSessionDataTask
+            switch connection {
+            case .dedicated(let configuration):
+                let config = configuration.copy() as! URLSessionConfiguration
+                config.httpCookieStorage = nil; config.httpShouldSetCookies = false
+                config.urlCredentialStorage = nil; config.urlCache = nil
+                config.timeoutIntervalForRequest = 20; config.timeoutIntervalForResource = 45
+                let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+                var wire = URLRequest(url: request.url, timeoutInterval: 20)
+                wire.allHTTPHeaderFields = request.headers; wire.httpShouldHandleCookies = false
+                task = session.dataTask(with: wire)
+                self.session = session
+            case .shared(let session, let wire, let delegate):
+                task = session.dataTask(with: wire)
+                delegate.register(self, for: task)
+            }
+            self.task = task
             lock.unlock()
             if let submit {
                 Task { do { try await submit(task) } catch { self.finish(.failure(error)) } }
@@ -111,14 +127,20 @@ final class ImageReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable
         lock.lock()
         guard !finished, let continuation else { lock.unlock(); return }
         finished = true; self.continuation = nil
-        let session = self.session; self.session = nil; task = nil; body = Data()
+        let session = self.session, task = self.task
+        self.session = nil; self.task = nil; body = Data()
         lock.unlock()
-        session?.invalidateAndCancel(); continuation.resume(with: result)
+        if case .shared(_, _, let delegate) = connection, let task {
+            delegate.unregister(task)
+            if case .failure = result { task.cancel() }
+        }
+        session?.invalidateAndCancel()
+        continuation.resume(with: result)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse, response.expectedContentLength <= Int64(maximumBytes) else {
-            completionHandler(.cancel); finish(.failure(AppError.unsupportedContent)); return
+            finish(.failure(AppError.unsupportedContent)); completionHandler(.cancel); return
         }
         lock.lock(); self.response = http; lock.unlock(); completionHandler(.allow)
     }
@@ -129,7 +151,7 @@ final class ImageReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable
         if !tooLarge { body.append(data) }
         let received=Int64(body.count),expected=response?.expectedContentLength ?? -1
         lock.unlock()
-        if !tooLarge { TransferProgress.shared.update(id:request.id.uuidString,received:received,expected:expected,delta:Int64(data.count)) }
+        if !tooLarge, case .dedicated = connection { TransferProgress.shared.update(id:request.id.uuidString,received:received,expected:expected,delta:Int64(data.count)) }
         if tooLarge { finish(.failure(AppError.unsupportedContent)) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,

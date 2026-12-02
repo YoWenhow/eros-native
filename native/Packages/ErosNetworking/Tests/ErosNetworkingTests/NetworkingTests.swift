@@ -22,10 +22,12 @@ actor FakeTransport: HTTPTransport {
 }
 actor TestCredentials: RequestCredentials {
     var active: Set<UUID> = []
+    private var cancellations: [UUID: @Sendable () -> Void] = [:]
     var responseCount = 0
     var headerCount = 0
-    func register(id: UUID, scope: SessionScope, cancel: @escaping @Sendable () -> Void) { active.insert(id) }
-    func unregister(id: UUID) { active.remove(id) }
+    func register(id: UUID, scope: SessionScope, cancel: @escaping @Sendable () -> Void) { active.insert(id); cancellations[id] = cancel }
+    func unregister(id: UUID) { active.remove(id); cancellations[id] = nil }
+    func revoke() { for cancel in cancellations.values { cancel() } }
     func cookieHeader(url: URL, scope: SessionScope) -> String? {
         headerCount += 1
         if url.path.hasPrefix("/g/") { return "synthetic=initial; datatags=0; nw=0; nw=2" }
@@ -81,8 +83,121 @@ final class ArchiveProgressCapture: @unchecked Sendable {
     func count()->Int { lock.lock();defer{lock.unlock()};return values.count }
 }
 
+// Deliberately leave the fixture open. Returning an oversize error requires the delegate
+// to stop at the header or at the overflowing chunk, before upstream completion.
+private final class OpenSettingsResponse: URLProtocol {
+    static let started = WireState()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        _ = Self.started.next(request)
+        if request.url?.query == "cancel" || request.url?.query == "success" {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data([1]))
+            if request.url?.query == "success" { client?.urlProtocolDidFinishLoading(self) }
+            return
+        }
+        var headers = ["Content-Type": "text/html"]
+        let declared = request.url?.query == "declared"
+        if declared { headers["Content-Length"] = "2000001" }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !declared {
+            client?.urlProtocol(self, didLoad: Data(repeating: 0, count: 1_000_000))
+            client?.urlProtocol(self, didLoad: Data(repeating: 0, count: 1_000_001))
+        }
+    }
+    override func stopLoading() {}
+}
+
 @MainActor
 final class NetworkingTests: XCTestCase {
+    func testForegroundStopsOversizeSettingsBeforeUpstreamFinishes() async throws {
+        struct Timeout: Error {}
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OpenSettingsResponse.self]
+        let transport = URLSessionTransport(policy: policy, configuration: config)
+        for mode in ["declared", "chunked"] {
+            let input = request(url: "https://eh.example.invalid/uconfig.php?" + mode)
+            do {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { _ = try await transport.send(request: input) }
+                    group.addTask { try await Task.sleep(for: .seconds(2)); throw Timeout() }
+                    defer { group.cancelAll() }
+                    _ = try await group.next()
+                }
+                XCTFail("Expected the response-size limit")
+            } catch {
+                XCTAssertEqual(error as? AppError, .unsupportedContent, "The receiver must reject the open " + mode + " response")
+            }
+        }
+    }
+
+    func testForegroundCanCancelAnOpenResponseAndReuseTheTransport() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OpenSettingsResponse.self]
+        let credentials = TestCredentials()
+        let transport = URLSessionTransport(policy: policy, configuration: config, credentials: credentials)
+        for revokeCredentials in [false, true] {
+            OpenSettingsResponse.started.reset([])
+            let open = request(url: "https://eh.example.invalid/uconfig.php?cancel")
+            let work = Task { try await transport.send(request: open) }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while OpenSettingsResponse.started.captured().isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertFalse(OpenSettingsResponse.started.captured().isEmpty)
+            if revokeCredentials { await credentials.revoke() } else { work.cancel() }
+            do { _ = try await work.value; XCTFail("Expected active transfer cancellation") }
+            catch is CancellationError {}
+            let active = await credentials.active
+            XCTAssertTrue(active.isEmpty)
+            let reply = try await transport.send(request: request(url: "https://eh.example.invalid/uconfig.php?success"))
+            XCTAssertEqual(reply.body, Data([1]))
+        }
+    }
+
+    func testForegroundSettingsAcceptsAnExactLimitBodyAndRechecksLimitAfterRedirect() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let transport = URLSessionTransport(policy: policy, configuration: config)
+        let settings = request(url: "https://eh.example.invalid/uconfig.php")
+        let exact = Data(repeating: 0, count: 2_000_000)
+        for headers in [["Content-Length": "2000000"], [:]] {
+            StubProtocol.state.reset([(200, headers, exact)])
+            let result = try await transport.send(request: settings)
+            XCTAssertEqual(result.body, exact)
+        }
+        StubProtocol.state.reset([(302, ["Location": "/uconfig.php"], Data()), (200, ["Content-Length": "2000001"], Data())])
+        do { _ = try await transport.send(request: request()); XCTFail("Expected the settings limit after redirect") }
+        catch { XCTAssertEqual(error as? AppError, .unsupportedContent) }
+        XCTAssertEqual(StubProtocol.state.captured().map { $0.url?.path }, ["/", "/uconfig.php"])
+    }
+
+    func testForegroundLimitMatchesPreviewAndSiteEndpointContracts() throws {
+        let sitePolicy = NetworkPolicy(mediaHosts: ["s.exhentai.org", "ehgt.org"], allowGalleryTitleReads: true,
+                                       allowForumProfileRead: true)
+        func limit(_ address: String, accept: String = "text/html", payload: String? = nil) -> Int {
+            let url = URL(string: address)!
+            let input = HTTPRequest(id: UUID(), scope: scope, url: url, method: payload == nil ? .get : .post,
+                                    headers: ["Accept": accept], body: payload.map { Data($0.utf8) })
+            return sitePolicy.maximumForegroundBytes(for: input, at: url)
+        }
+        for host in ["s.exhentai.org", "ehgt.org"] {
+            XCTAssertEqual(limit("https://" + host + "/w/ab/cde/test.webp", accept: "image/*"), 12 * 1024 * 1024)
+        }
+        for address in [SiteConfigurationEndpoint.url(for: .eh), AccountOverviewEndpoint.quota, AccountOverviewEndpoint.gp, AccountOverviewEndpoint.hath] {
+            XCTAssertEqual(limit(address.absoluteString), 2_000_000)
+        }
+        XCTAssertEqual(limit("https://forums.e-hentai.org/index.php?showuser=7"), 2_000_000)
+        XCTAssertEqual(limit("https://e-hentai.org/archiver.php"), 2 * 1024 * 1024)
+        XCTAssertEqual(limit("https://api.e-hentai.org/api.php", accept: "application/json", payload: #"{"method":"gdata"}"#), 2 * 1024 * 1024)
+        XCTAssertEqual(limit("https://api.e-hentai.org/api.php", accept: "application/json", payload: #"{"method":"imagedispatch"}"#), 1024 * 1024)
+        XCTAssertEqual(limit("https://e-hentai.org/mytags"), 8 * 1024 * 1024)
+        XCTAssertEqual(limit("https://e-hentai.org/mpv/42/0123456789/"), 8 * 1024 * 1024)
+    }
+
     let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()),site: .eh),generation: 1)
     let policy = NetworkPolicy(parsing: ParsingPolicy(ehHost: "eh.example.invalid",exHost: "ex.example.invalid",forumHost: "forums.example.invalid"),mediaHosts: ["cdn.example.invalid"])
     func request(method: HTTPMethod = .get, url: String = "https://eh.example.invalid/", headers: [String:String] = ["Accept":"text/html"]) -> HTTPRequest {

@@ -213,13 +213,14 @@ struct SpreadReaderAdapter: UIViewRepresentable {
         tile.stop(); tile.failed = false
         let index = tile.index
         guard let page = try? PageIndex(index) else { return }
+        let loadStartedAt = ProcessInfo.processInfo.systemUptime
         let loader = model.pageModel(index: page)
         loader.mode = mode; tile.loader = loader
         // Validate even a bitmap cache hit before exposing it after foregrounding.
         tile.picture.image = retry ? nil : retainedImage
         tile.message.isHidden = true
         tile.retry.isHidden = true
-        if tile.picture.image == nil, !model.isOffline || retry { tile.showTransfer(loader) }
+        if tile.picture.image == nil, !model.isOffline || retry { tile.showTransfer(loader, loadStartedAt: loadStartedAt) }
         let ticket = UUID(); tile.ticket = ticket
         let presentation = self.presentation
         tile.task = Task { [weak self, weak tile, weak memory = memory] in
@@ -374,10 +375,13 @@ struct SpreadReaderAdapter: UIViewRepresentable {
         statusScroll.addSubview(message)
         addSubview(picture); addSubview(statusScroll); addSubview(retry)
     }
-    func showTransfer(_ loader:ReaderViewModel) {
+    func showTransfer(_ loader: ReaderViewModel, loadStartedAt: TimeInterval) {
         hideTransfer()
         guard let page=try? PageIndex(index) else { return }
-        let overlay=ReaderTransferOverlay(owner:.reader(loader.document.scope,loader.document.reference.key.galleryID,page))
+        let overlay = ReaderTransferOverlay(
+            owner: .reader(loader.document.scope, loader.document.reference.key.galleryID, page),
+            loadStartedAt: loadStartedAt
+        )
         transfer=overlay;addSubview(overlay);message.isHidden=true;setNeedsLayout()
     }
     func hideTransfer() { transfer?.removeFromSuperview();transfer=nil }

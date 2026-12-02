@@ -16,3 +16,38 @@ public struct BackgroundTransferTicket: Codable, Hashable, Sendable {
         index.value < snapshot.job.totalPages.value && ![.cancelled, .paused].contains(snapshot.job.state)
     }
 }
+
+/// Tracks only page loads which can still submit an OS transfer. BackgroundDownloads
+/// serializes these mutations with record and continuation registration under its inbox lock.
+public struct BackgroundTransferAdmissions: Sendable {
+    public struct Attempt: Sendable {
+        public let ticket: BackgroundTransferTicket
+        fileprivate let id: UUID
+    }
+
+    private var attempts: [BackgroundTransferTicket: UUID] = [:]
+    var count: Int { attempts.count }
+
+    public init() {}
+
+    public mutating func begin(_ ticket: BackgroundTransferTicket) throws -> Attempt {
+        guard attempts[ticket] == nil else { throw AppError.invalidInput }
+        let attempt = Attempt(ticket: ticket, id: UUID())
+        attempts[ticket] = attempt.id
+        return attempt
+    }
+
+    public func contains(_ attempt: Attempt) -> Bool {
+        attempts[attempt.ticket] == attempt.id
+    }
+
+    @discardableResult public mutating func end(_ attempt: Attempt) -> Bool {
+        guard contains(attempt) else { return false }
+        attempts.removeValue(forKey: attempt.ticket)
+        return true
+    }
+
+    public mutating func retire(_ ticket: BackgroundTransferTicket) {
+        attempts.removeValue(forKey: ticket)
+    }
+}

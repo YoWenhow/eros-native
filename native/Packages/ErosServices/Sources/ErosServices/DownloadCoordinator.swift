@@ -376,6 +376,10 @@ public actor DownloadCoordinator {
         }
         await applyDispatchPermission()
         guard activation == transition else { return }
+        if foreground, let scope {
+            try? await recoverFileDeletions(owner: scope.storage.accountID)
+            guard activation == transition else { return }
+        }
         if foreground, let scope, let archiveOperations, let browsing = try? await sessions.current().scope,
            browsing.storage.accountID == scope.storage.accountID, activation == transition {
             try? await archiveOperations.reconcileDownloads(scope: browsing)
@@ -387,8 +391,8 @@ public actor DownloadCoordinator {
         if backgroundLoad == nil, let previous {
             for id in Array(active) {
                 guard activation == transition else { return }
-                let old = try? await accountDownloads(previous.storage.accountID).first(where: { $0.job.id == id })
-                _ = try? await control(id: id, scope: previous, state: old?.job.variant == .original ? .paused : .queued,
+                let old = try? await database.storedDownloadJob(jobID: id, account: previous.storage.accountID)
+                _ = try? await control(id: id, scope: previous, state: old?.variant == .original ? .paused : .queued,
                                    requireCurrent: false, expectedActivation: transition)
             }
         }
@@ -625,7 +629,7 @@ public actor DownloadCoordinator {
     }
     public func pause(id: UUID, scope: SessionScope) async throws {
         if let archiveOperations,
-           try await accountDownloads(scope.storage.accountID).first(where:{$0.job.id == id})?.job.sourceKind == .archive {
+           try await database.storedDownloadJob(jobID: id, account: scope.storage.accountID)?.sourceKind == .archive {
             try await archiveOperations.pauseDownload(id:id,scope:scope)
             return
         }
@@ -633,7 +637,7 @@ public actor DownloadCoordinator {
     }
     public func resume(id: UUID, scope: SessionScope) async throws {
         if let archiveOperations,
-           try await accountDownloads(scope.storage.accountID).first(where:{$0.job.id == id})?.job.sourceKind == .archive {
+           try await database.storedDownloadJob(jobID: id, account: scope.storage.accountID)?.sourceKind == .archive {
             try await archiveOperations.resumeDownload(id:id,scope:scope)
             return
         }
@@ -734,6 +738,17 @@ public actor DownloadCoordinator {
         if displayLeases[jobID]?.isEmpty == true { displayLeases.removeValue(forKey: jobID) }
     }
 
+    private var fileDeletion: DownloadFileDeletion { DownloadFileDeletion(root: root, publicRoot: publicRoot) }
+
+    private func recoverFileDeletions(owner: AccountID, jobID: UUID? = nil) async throws {
+        var firstError: (any Error)?
+        for journal in [fileDeletion, archiveOperations?.stagingDeletion].compactMap({ $0 }) {
+            do { try await journal.recover(owner: owner, jobID: jobID, database: database, lease: storageLease) }
+            catch { if firstError == nil { firstError = error } }
+        }
+        if let firstError { throw firstError }
+    }
+
     public func delete(id: UUID, scope: SessionScope, retainedOnly: Bool = false) async throws {
         try storageLease?.admit()
         defer { storageLease?.finish() }
@@ -741,25 +756,43 @@ public actor DownloadCoordinator {
         guard controlling.insert(id).inserted else { throw DownloadLibraryError.conflict }
         queueRevision = UUID()
         defer { controlling.remove(id); queueRevision = UUID() }
+        try await recoverFileDeletions(owner: scope.storage.accountID, jobID: id)
         guard let stored = try await database.download(jobID: id, account: scope.storage.accountID) else { return }
         if retainedOnly && stored.job.sourceKind != .pages { throw AppError.staleSession }
-        if stored.job.sourceKind == .archive {
-            // Archive work is controlled by its server-operation journal.
-            if let archiveOperations {
-                try await archiveOperations.pauseDownload(id:id,scope:scope)
-                try await archiveOperations.discardStaging(id:id,scope:scope)
-            } else if stored.job.state == .downloading { throw AppError.invalidInput }
+        let journal = fileDeletion
+        let target = try journal.target(id)
+        let staging: (DownloadFileDeletion, DownloadFileDeletion.Target)?
+        let expectedGeneration: UInt64
+        if stored.job.sourceKind == .archive, let archiveOperations {
+            try await archiveOperations.pauseDownload(id: id, scope: scope)
+            let installer = try await archiveOperations.removableStaging(id: id, scope: scope)
+            let archive = installer.stagingDeletion
+            staging = (archive, try archive.target(id))
+            guard let paused = try await database.download(jobID: id, account: scope.storage.accountID),
+                  paused.job.contentKey == stored.job.contentKey else { throw AppError.staleSession }
+            expectedGeneration = paused.job.generation
+        } else {
+            if stored.job.sourceKind == .archive && stored.job.state == .downloading { throw AppError.invalidInput }
+            staging = nil
+            expectedGeneration = stored.job.generation
         }
-        let directory = try owned(id.uuidString)
         try await check(scope)
-        // Run the primary/legacy and CAS guards before touching any file.
-        try await database.removeDownload(jobID: id, scope: stored.job.scope,
-            expectedGeneration: stored.job.sourceKind == .pages ? stored.job.generation : nil, retainedOnly: retainedOnly)
+        // Detach the original directory only after SQLite accepts the slot and generation.
+        do {
+            try await database.removeDownload(jobID: id, scope: stored.job.scope,
+                expectedGeneration: expectedGeneration, retainedOnly: retainedOnly) { job in
+                    try journal.stage(job, expected: target)
+                    if let (archive, expected) = staging { try archive.stage(job, expected: expected) }
+                }
+        } catch {
+            // A failed SQLite commit leaves the row live; return its detached directory if possible.
+            try? await recoverFileDeletions(owner: scope.storage.accountID, jobID: id)
+            throw error
+        }
         unsettledFailures.removeValue(forKey: id)
         stopWorker(id)
         retireContinuationMember(id)
-        try publicRoot?.check()
-        if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
+        try await recoverFileDeletions(owner: scope.storage.accountID, jobID: id)
         await pump()
     }
     public func archiveTransferIssue(id: UUID, scope: SessionScope) async throws -> ArchiveTransferIssue? {
@@ -986,6 +1019,11 @@ public actor DownloadCoordinator {
                                  state: .downloading, job: job, scope: scope)
 
             stage = .downloadWrite
+            // The daemon may have already committed these very bytes while this worker was resolving.
+            if readValid(target) == bytes {
+                try await commitPage(bytes, ticket: ticket, job: job, scope: scope, relative: relative)
+                return
+            }
             let temporary = try publicRoot?.temporaryPage()
                 ?? directory.appendingPathComponent("\(index.value)-\(job.generation).partial")
             defer { try? FileManager.default.removeItem(at: temporary) }
@@ -997,7 +1035,9 @@ public actor DownloadCoordinator {
             try await commitPage(bytes, ticket: ticket, job: job, scope: scope, relative: relative) { [publicRoot, storageLease] in
                 try storageLease?.check()
                 if let publicRoot {
-                    try publicRoot.publishFile(temporary, to: target)
+                    if (try? StorageDocuments.read(target, maximumBytes: ImagePipeline.maximumBytes)) != bytes {
+                        try publicRoot.publishFile(temporary, to: target)
+                    }
                 } else {
                     if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
                     try FileManager.default.moveItem(at: temporary, to: target)

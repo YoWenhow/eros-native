@@ -25,14 +25,41 @@ actor RequestGate {
     }
 }
 
-/// All redirects are returned to the transport for explicit validation, never followed by URLSession.
-final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+/// The foreground transport keeps one connection pool. Its serial URLSession delegate routes
+/// each task to the same size-limited receiver used by reader images and archive preparation.
+final class ForegroundResponseDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var receivers: [Int: BoundedResponseReceiver] = [:]
+
+    func register(_ receiver: BoundedResponseReceiver, for task: URLSessionTask) {
+        lock.withLock { receivers[task.taskIdentifier] = receiver }
+    }
+    func unregister(_ task: URLSessionTask) {
+        lock.withLock { receivers[task.taskIdentifier] = nil }
+    }
+    private func receiver(for task: URLSessionTask) -> BoundedResponseReceiver? {
+        lock.withLock { receivers[task.taskIdentifier] }
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        guard let receiver = receiver(for: dataTask) else { completionHandler(.cancel); return }
+        receiver.urlSession(session, dataTask: dataTask, didReceive: response, completionHandler: completionHandler)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        receiver(for: dataTask)?.urlSession(session, dataTask: dataTask, didReceive: data)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        receiver(for: task)?.urlSession(session, task: task, didCompleteWithError: error)
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
 }
 
 public final class URLSessionTransport: HTTPTransport, Sendable {
     private let session: URLSession
+    private let delegate = ForegroundResponseDelegate()
     private let policy: NetworkPolicy
     private let credentials: (any RequestCredentials)?
     private let htmlGate = RequestGate(limit: 2)
@@ -51,7 +78,7 @@ public final class URLSessionTransport: HTTPTransport, Sendable {
         config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = resourceTimeout
         config.httpMaximumConnectionsPerHost = 3
-        session = URLSession(configuration: config,delegate: NoRedirectDelegate(),delegateQueue: nil)
+        session = URLSession(configuration: config,delegate: delegate,delegateQueue: nil)
     }
     deinit { session.invalidateAndCancel() }
     public func send(request: HTTPRequest) async throws -> HTTPResponse {
@@ -95,6 +122,7 @@ public final class URLSessionTransport: HTTPTransport, Sendable {
     }
     private func perform(_ request: HTTPRequest) async throws -> HTTPResponse {
         var url = request.url
+        var maximumBytes = policy.maximumForegroundBytes(for: request, at: url)
         for hop in 0...3 {
             try Task.checkCancellation()
             var wire = URLRequest(url: url);wire.httpMethod = request.method.rawValue;wire.httpBody = request.body;wire.allHTTPHeaderFields = request.headers
@@ -102,19 +130,19 @@ public final class URLSessionTransport: HTTPTransport, Sendable {
             let sessionCookie = try await credentials?.cookieHeader(url: url, scope: request.scope)
             wire.setValue(galleryCookieHeader(sessionCookie, request: request, url: url), forHTTPHeaderField: "Cookie")
             try Task.checkCancellation()
-            let (body,raw) = try await session.data(for: wire)
+            let receiver = BoundedResponseReceiver(request: request, maximumBytes: maximumBytes,
+                session: session, wire: wire, delegate: delegate)
+            let response = try await withTaskCancellationHandler { try await receiver.run() } onCancel: { receiver.cancel() }
             try Task.checkCancellation()
-            guard let http = raw as? HTTPURLResponse, let finalURL = http.url else { throw AppError.unsupportedContent }
-            var headers: [String:String] = [:]
-            for (name,value) in http.allHeaderFields { headers[String(describing: name)] = String(describing: value) }
-            try await credentials?.receive(headers: headers, url: finalURL, scope: request.scope)
-            let response = try HTTPResponse(requestID: request.id,scope: request.scope,status: http.statusCode,headers: headers,body: body,finalURL: finalURL)
-            guard [301,302,303,307,308].contains(http.statusCode), request.method == .get,
+            let finalURL = response.finalURL
+            try await credentials?.receive(headers: response.headers, url: finalURL, scope: request.scope)
+            guard [301,302,303,307,308].contains(response.status), request.method == .get,
                   let location = ResponseClassifier.header("location",in: response), let next = URL(string: location,relativeTo: finalURL)?.absoluteURL else { return response }
             if policy.isLogin(next) { return response }
             // Even another trusted CDN/site cannot inherit this request's headers.
             guard next.host?.lowercased() == request.url.host?.lowercased(), hop < 3 else { throw AppError.accessDenied }
             try policy.validate(next,scope: request.scope,allowMedia: request.headers["Accept"]?.hasPrefix("image/") == true)
+            maximumBytes = min(maximumBytes, policy.maximumForegroundBytes(for: request, at: next))
             url = next
         }
         throw AppError.accessDenied

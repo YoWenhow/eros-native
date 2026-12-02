@@ -22,7 +22,7 @@ public final class TransferProgress:@unchecked Sendable {
         var expected:Int64=0
         var isEstimated=false
         var samples:[(TimeInterval,Int64)]=[]
-        var finished=false
+        var finishedAt: TimeInterval?
     }
     private let lock=NSLock()
     private var entries:[String:Entry]=[:]
@@ -35,7 +35,7 @@ public final class TransferProgress:@unchecked Sendable {
     public func update(id:String,received:Int64,expected:Int64,delta:Int64,
                        estimated:Bool=false,now:TimeInterval=ProcessInfo.processInfo.systemUptime) {
         lock.lock();defer{lock.unlock()}
-        guard var e=entries[id],!e.finished else { return }
+        guard var e=entries[id],e.finishedAt == nil else { return }
         e.received=max(0,received);e.expected=max(0,expected);e.isEstimated=estimated;e.updated=now
         e.samples.removeAll{$0.0<now-2}
         if delta>0 {
@@ -45,12 +45,20 @@ public final class TransferProgress:@unchecked Sendable {
         entries[id]=e
     }
     public func finish(id:String,now:TimeInterval=ProcessInfo.processInfo.systemUptime) {
-        lock.lock();defer{lock.unlock()};entries[id]?.finished=true;prune(now)
+        lock.lock();defer{lock.unlock()}
+        if entries[id]?.finishedAt == nil { entries[id]?.finishedAt = now }
+        prune(now)
     }
-    public func snapshot(owner:TransferOwner,now:TimeInterval=ProcessInfo.processInfo.systemUptime) -> TransferSnapshot {
+
+    /// A load can ignore earlier completions while continuing to display in-flight prefetch progress.
+    public func snapshot(owner:TransferOwner, finishedSince:TimeInterval? = nil,
+                         now:TimeInterval=ProcessInfo.processInfo.systemUptime) -> TransferSnapshot {
         lock.lock();defer{lock.unlock()};prune(now)
         let values=entries.values.filter{$0.owner==owner}
-        let active=values.max{$0.started<$1.started}
+        let active = values.lazy.filter { entry in
+            guard let finishedSince, let finishedAt = entry.finishedAt else { return true }
+            return finishedAt >= finishedSince
+        }.max { $0.started < $1.started }
         let start=values.map(\.started).min() ?? now
         let bytes=values.flatMap(\.samples).filter{$0.0>=now-2}.reduce(Int64(0)){$0+$1.1}
         let expected=active.flatMap{ $0.expected>0 ? $0.expected : nil }
@@ -62,7 +70,7 @@ public final class TransferProgress:@unchecked Sendable {
             bytesPerSecond:Double(bytes)/max(0.25,min(2,now-start)))
     }
     private func prune(_ now:TimeInterval) {
-        entries=entries.filter{now-$0.value.updated<60 && (!$0.value.finished || now-$0.value.updated<2)}
+        entries=entries.filter{now-$0.value.updated<60 && ($0.value.finishedAt == nil || now-$0.value.updated<2)}
         if entries.count>=512 { for key in entries.sorted(by:{$0.value.updated<$1.value.updated}).prefix(entries.count-511).map(\.key) { entries.removeValue(forKey:key) } }
     }
 }

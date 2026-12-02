@@ -41,14 +41,25 @@ public struct HistoryEntry: Identifiable, Sendable {
             try await sessions.check(scope)
             let records = try await database.accountProgressList(account: scope.storage.accountID)
             var result: [HistoryEntry] = []
+            var unreadableSummary = false
             for progress in records {
                 try Task.checkCancellation()
-                guard let summary = try await database.gallery(galleryID: progress.galleryID, scope: progress.scope),
-                      let count = summary.pageCount, progress.index.value < count.value else { throw AppError.parseMismatch }
-                result.append(HistoryEntry(summary: try summary.onSite(scope.storage.site), progress: progress))
+                do {
+                    guard let summary = try await database.gallery(galleryID: progress.galleryID, scope: progress.scope),
+                          let count = summary.pageCount, progress.index.value < count.value else {
+                        unreadableSummary = true
+                        continue
+                    }
+                    result.append(HistoryEntry(summary: try summary.onSite(scope.storage.site), progress: progress))
+                } catch PersistenceError.corruptRecord {
+                    unreadableSummary = true
+                }
             }
             try await sessions.check(scope)
-            if ticket == revision { items = result }
+            if ticket == revision {
+                items = result
+                error = unreadableSummary ? .parseMismatch : nil
+            }
         } catch is CancellationError {} catch {
             if ticket == revision {
                 self.error = error as? AppError ?? .unsupportedContent

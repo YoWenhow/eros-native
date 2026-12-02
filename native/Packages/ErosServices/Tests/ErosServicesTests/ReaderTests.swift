@@ -186,7 +186,11 @@ private actor ProgressSessionGate: SessionProvider {
         await child.displayed(index: page)
         let progress = try await database.progress(galleryID: reference().key.galleryID, scope: scope.storage)
         XCTAssertEqual(progress?.index, page)
+        let blockedDigests = try await model.activeImageBlockDigests()
+        XCTAssertTrue(blockedDigests.contains(digest))
         try await child.removeCurrentImageBlock()
+        let remainingDigests = try await model.activeImageBlockDigests()
+        XCTAssertFalse(remainingDigests.contains(digest))
         let restoredAgain = await child.restoreDecoded(index: page, digest: digest)
         XCTAssertTrue(restoredAgain); XCTAssertNil(child.blockedImage)
         let after = await transport.requests.count

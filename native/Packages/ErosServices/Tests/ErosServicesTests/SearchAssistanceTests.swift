@@ -1,8 +1,10 @@
 import Foundation
 import XCTest
+import Testing
 import ErosCore
 import ErosServices
 import ErosNetworking
+import ErosPersistence
 
 private actor SuggestSession:SessionProvider {
     var state:SessionState
@@ -71,5 +73,54 @@ private actor SuggestTransport:HTTPTransport {
         let staleTransport=SuggestTransport(session:session,stale:true)
         do { _=try await TagSuggestionService(client:HTTPClient(transport:staleTransport),sessions:session).suggestions(text:"sample",scope:scope);XCTFail() }
         catch { XCTAssertEqual(error as? AppError,.staleSession) }
+    }
+}
+
+struct TagSuggestionRoutingTests {
+    @Test func installedLocalSuggestionsRemainAvailableForEveryHanForm() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = try TranslationStore(url: directory.appendingPathComponent("local.sqlite"))
+        let entries = try [
+            TagTranslationEntry(namespace: "artist", original: "basic", localizedText: "吉"),
+            TagTranslationEntry(namespace: "artist", original: "extension", localizedText: "\u{20BB7}"),
+            TagTranslationEntry(namespace: "artist", original: "compatibility", localizedText: "神")
+        ]
+        let installation = TranslationInstallation(version: "test", hash: "synthetic", entryCount: entries.count,
+            sourceCommit: "synthetic", license: "test", attribution: [:], namespaceNames: [:])
+        try await index.replace(with: TranslationDataset(installation: installation, entries: entries))
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        let session = SuggestSession(scope)
+        let transport = SuggestTransport(session: session, stale: false)
+        let remote = TagSuggestionService(client: HTTPClient(transport: transport), sessions: session)
+        for (fragment, expected) in [("artist:吉", "basic"), ("artist:\u{20BB7}", "extension"), ("artist:\u{FA19}", "compatibility")] {
+            #expect(try await index.suggestions(text: fragment).map(\.key.original) == [expected])
+            #expect(try await remote.suggestions(text: fragment, scope: scope).isEmpty)
+        }
+        #expect(await transport.count == 0)
+    }
+
+    @Test(arguments: [
+        "吉", "\u{20BB7}", "\u{FA19}", "\u{2F800}", "\u{30000}", "\u{31350}",
+        "artist:\u{20BB7}abc", "abc\u{FA19}", "い\u{20BB7}ろ"
+    ])
+    func hanFragmentsNeverReachTheTransport(_ fragment: String) async throws {
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        let session = SuggestSession(scope)
+        let transport = SuggestTransport(session: session, stale: false)
+        let service = TagSuggestionService(client: HTTPClient(transport: transport), sessions: session)
+        #expect(try await service.suggestions(text: fragment, scope: scope).isEmpty)
+        #expect(await transport.count == 0)
+    }
+
+    @Test(arguments: ["artist:latin", "sample name", "かな", "한글"])
+    func nonHanFragmentsKeepTheExistingSiteRoute(_ fragment: String) async throws {
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 1)
+        let session = SuggestSession(scope)
+        let transport = SuggestTransport(session: session, stale: false)
+        let service = TagSuggestionService(client: HTTPClient(transport: transport), sessions: session)
+        #expect(try await service.suggestions(text: fragment, scope: scope).first?.original == "sample")
+        #expect(await transport.count == 1)
     }
 }

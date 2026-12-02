@@ -141,6 +141,9 @@ struct QuickSearchSheet: View {
         do {
             try update()
             reload()
+        } catch QuickSearchPreferences.EditError.conflictingID {
+            reload()
+            actionError = "有多条预设使用同一标识。请先修复预设列表，再删除该项。"
         } catch {
             reload()
             actionError = "暂时无法更新预设，请重试。"

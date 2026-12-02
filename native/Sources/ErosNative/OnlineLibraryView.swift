@@ -335,11 +335,11 @@ private struct NativeDownloadSite {
                     backgroundLoad: { ticket, document, index in
                         guard let site = sites[document.scope.storage.site] else { throw AppError.scopeMismatch }
                         return try await background.load(ticket: ticket, document: document, index: index,
-                            resolver: site.images, sessions: site.sessions, gate: dispatchGate, lease: lease, reason: .initial)
+                            resolver: site.images, sessions: site.sessions, gate: dispatchGate, lease: lease, receipts: generation.receipts, reason: .initial)
                     }, backgroundReload: { ticket, document, index, reason in
                         guard let site = sites[document.scope.storage.site] else { throw AppError.scopeMismatch }
                         return try await background.load(ticket: ticket, document: document, index: index,
-                            resolver: site.images, sessions: site.sessions, gate: dispatchGate, lease: lease, reason: reason)
+                            resolver: site.images, sessions: site.sessions, gate: dispatchGate, lease: lease, receipts: generation.receipts, reason: reason)
                     }, backgroundAck: { ticket in background.acknowledge(ticket, lease: lease) }, imageBlocks: storage.imageBlocks,dispatchGate:dispatchGate, originalLoad: { ticket, document, index in
                         let transferID = UUID()
                         TransferProgress.shared.begin(id: transferID.uuidString, owner: .download(ticket.storage, ticket.jobID))

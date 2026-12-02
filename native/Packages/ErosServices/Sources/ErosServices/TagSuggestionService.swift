@@ -8,6 +8,7 @@ public struct TagSuggestionService:Sendable {
     public init(client:HTTPClient,sessions:any SessionProvider) { self.client=client;self.sessions=sessions }
     public func suggestions(text:String,scope:SessionScope) async throws -> [TagTranslationKey] {
         guard try await sessions.current().scope == scope else { throw AppError.staleSession }
+        if SearchAssistance.containsLocalTagCharacters(text) { return [] }
         let request=try EndpointBuilder(policy:client.classifier.policy).tagSuggestions(text:text,scope:scope)
         let response=try await client.send(request,expecting:.json,retryTransportFailures:false,retryRateLimits:false)
         try Task.checkCancellation()

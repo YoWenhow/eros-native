@@ -32,11 +32,13 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
     private var lastRetry = 0
     private var active = false
     private var updating = false
+    private var hasPendingAspectRatioReflow = false
     private var initialJump: Int?
     private var explicitFocus: Int?
     private var initialFraction: Double?
     private var saveTask: Task<Void, Never>?
     private var lastViewport: ReaderPrefetchViewport?
+    private var isUserScrolling: Bool { isDragging || isDecelerating || hasActivePan }
     private var visibleRange: ClosedRange<Int>? {
         geometry.visible(from: contentOffset.y, to: contentOffset.y + bounds.height)
     }
@@ -75,7 +77,11 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
             lastInput = selected; self.selected = selected; initialJump = selected
             explicitFocus = selected
             reflow(jump: selected)
-        } else if initialJump != nil || geometry.count != model.count { reflow(jump: initialJump ?? selected) }
+        } else if initialJump != nil || geometry.count != model.count {
+            reflow(jump: initialJump ?? selected)
+        } else if resumed, hasPendingAspectRatioReflow {
+            reflow(jump: explicitFocus)
+        }
         if retry != lastRetry {
             lastRetry = retry
             memory.remove(selected, continuous: true)
@@ -89,6 +95,8 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
         guard active, bounds.width > 0, bounds.height > 0, model.count > 0, !updating else { return }
         if initialJump != nil || abs(geometry.width - bounds.width) > 0.5 || geometry.count != model.count {
             reflow(jump: initialJump ?? explicitFocus)
+        } else if hasPendingAspectRatioReflow, !isUserScrolling {
+            reflow(jump: explicitFocus)
         } else { refresh() }
     }
     private func reflow(jump: Int? = nil) {
@@ -96,6 +104,7 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
         let anchor = geometry.anchor(at: contentOffset.y)
         let targetPage = jump ?? initialJump
         updating = true
+        hasPendingAspectRatioReflow = false
         geometry = VerticalReaderGeometry(count: model.count, width: bounds.width, ratios: ratios)
         contentSize = CGSize(width: bounds.width, height: geometry.totalHeight)
         let y = targetPage.map { geometry.offset(index: $0, fraction: initialFraction ?? 0) } ?? geometry.offset(index: anchor.index, fraction: anchor.fraction)
@@ -110,6 +119,7 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishScroll() }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { finishScroll() } }
     private func finishScroll() {
+        if hasPendingAspectRatioReflow { reflow(jump: explicitFocus) }
         saveProgress()
     }
     private func refresh() {
@@ -161,13 +171,14 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
 
     private func start(_ tile: ReaderStripTile, index: Int, retry: Bool = false) {
         guard active, visibleRange?.contains(index) == true, let page = try? PageIndex(index) else { return }
+        let loadStartedAt = ProcessInfo.processInfo.systemUptime
         tile.failed = false
         tile.imageBlockOverlay?.removeFromSuperview(); tile.imageBlockOverlay = nil
         let loader = model.pageModel(index: page); loader.mode = .vertical
         tile.loader = loader
         tile.message.isHidden = true
         tile.retry.isHidden = true
-        if !model.isOffline || retry { tile.showTransfer(loader) }
+        if !model.isOffline || retry { tile.showTransfer(loader, loadStartedAt: loadStartedAt) }
         tile.retryAction = { [weak self, weak tile] in
             guard let self, let tile else { return }
             tile.cancel()
@@ -199,7 +210,12 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
                 let ratio = image.size.height / max(1, image.size.width)
                 if abs((self.ratios[index] ?? 1.5) - ratio) > 0.001 {
                     self.ratios[index] = ratio
-                    self.reflow(jump: self.explicitFocus)
+                    // Keep the viewport stable while UIKit owns the pan and inertial scrolling.
+                    if self.isUserScrolling {
+                        self.hasPendingAspectRatioReflow = true
+                    } else {
+                        self.reflow(jump: self.explicitFocus)
+                    }
                 }
                 if self.selected == index { self.saveProgress() }
             } else {
@@ -267,10 +283,13 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
         addSubview(picture); addSubview(statusScroll); addSubview(retry)
         cancel()
     }
-    func showTransfer(_ loader:ReaderViewModel) {
+    func showTransfer(_ loader: ReaderViewModel, loadStartedAt: TimeInterval) {
         hideTransfer()
         guard let page=try? PageIndex(index) else { return }
-        let overlay=ReaderTransferOverlay(owner:.reader(loader.document.scope,loader.document.reference.key.galleryID,page))
+        let overlay = ReaderTransferOverlay(
+            owner: .reader(loader.document.scope, loader.document.reference.key.galleryID, page),
+            loadStartedAt: loadStartedAt
+        )
         transfer=overlay;addSubview(overlay);message.isHidden=true;setNeedsLayout()
     }
     func hideTransfer() { transfer?.removeFromSuperview();transfer=nil }

@@ -1,6 +1,13 @@
 import Foundation
 
 public enum SearchAssistance {
+    // Keep the original local-lookup range and include supplementary and compatibility Han characters.
+    private static let localTagCharacters = try! NSRegularExpression(pattern: #"[\u3400-\u9FFF\p{sc=Han}]"#)
+
+    public static func containsLocalTagCharacters(_ text: String) -> Bool {
+        localTagCharacters.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     public static func tokens(_ text:String) -> [String] {
         var values=[String](), token="", quoted=false
         for char in text {

@@ -1,8 +1,33 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
+import Synchronization
 import ErosCore
 import ErosServices
-import ErosNetworking
+@testable import ErosNetworking
+
+private final class PreviewSizeProtocol: URLProtocol {
+    static let hosts = Mutex([String]())
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        Self.hosts.withLock { $0.append(url.host!) }
+        let mirror = url.host == "ehgt.org"
+        let oversized = mirror || url.lastPathComponent.contains("-primary-")
+        let headers = oversized ? ["Content-Length": "12582913", "Content-Type": "image/webp"] : ["Content-Type": "text/html"]
+        let response = HTTPURLResponse(url: url, statusCode: oversized ? 200 : 403, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if oversized {
+            // A small valid fixture would bypass a receiver that only checks actual size after completion.
+            client?.urlProtocol(self, didLoad: Data("RIFFsyntheticWEBP".utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
 
 private actor PreviewTransport: HTTPTransport {
     let status: Int
@@ -20,6 +45,24 @@ private actor PreviewTransport: HTTPTransport {
 @MainActor final class PreviewTests: XCTestCase {
     let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 1)
     let url = URL(string: "https://s.exhentai.org/w/ab/cde/12345-synthetic.webp")!
+    func testProductionPreviewTransportRejectsDeclaredOversizeOnPrimaryAndFallback() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PreviewSizeProtocol.self]
+        let policy = PreviewImageLoader.productionPolicy
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let loader = PreviewImageLoader(sessions: sessions, policy: policy,
+                                        transport: URLSessionTransport(policy: policy, configuration: config))
+        for file in ["12345-primary-fixture.webp", "12345-fallback-fixture.webp"] {
+            PreviewSizeProtocol.hosts.withLock { $0.removeAll() }
+            let input = url.deletingLastPathComponent().appendingPathComponent(file)
+            XCTAssertNotNil(PreviewImageLoader.publicMirror(for: input))
+            do { _ = try await loader.load(url: input, scope: scope); XCTFail("Expected the preview transfer limit") }
+            catch { XCTAssertEqual(error as? AppError, .unsupportedContent) }
+            let expected = file.contains("-primary-") ? ["s.exhentai.org"] : ["s.exhentai.org", "ehgt.org"]
+            XCTAssertEqual(PreviewSizeProtocol.hosts.withLock { $0 }, expected)
+        }
+    }
+
     func testKnownStaticMirrorAndUnsafePaths() throws {
         XCTAssertEqual(PreviewImageLoader.publicMirror(for: url)?.absoluteString, "https://ehgt.org/w/ab/cde/12345-synthetic.webp")
         let legacy = "https://s.exhentai.org/t/ab/cd/" + String(repeating: "a", count: 40) + "-1-2-3-jpg.jpg"

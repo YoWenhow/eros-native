@@ -15,7 +15,7 @@ public struct ArchivePreparationTransport: HTTPTransport {
         self.address=address
         self.hop={ request in
             // Reuse the existing bounded byte receiver; it disables caches/cookies/redirects.
-            let receiver=ImageReceiver(request:request,maximumBytes:Self.maximumBytes,configuration:.ephemeral)
+            let receiver=BoundedResponseReceiver(request:request,maximumBytes:Self.maximumBytes,configuration:.ephemeral)
             return try await withTaskCancellationHandler { try Task.checkCancellation(); return try await receiver.run() }
                 onCancel:{ receiver.cancel() }
         }

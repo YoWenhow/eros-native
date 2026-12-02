@@ -62,7 +62,7 @@ struct SearchAssistOverlay:View {
     }
     private func translated(_ keys:[TagTranslationKey],snapshot:TranslationReadSnapshot?) -> String? {
         let names=keys.compactMap { key -> String? in
-            guard let text=snapshot?.entries[key]?.localizedText,text != key.original,text.unicodeScalars.contains(where: { (0x3400...0x9FFF).contains($0.value) }) else { return nil }
+            guard let text=snapshot?.entries[key]?.localizedText,text != key.original,SearchAssistance.containsLocalTagCharacters(text) else { return nil }
             return text
         }
         return names.isEmpty ? nil : names.joined(separator:" · ")
@@ -83,7 +83,7 @@ struct SearchAssistOverlay:View {
         guard !Task.isCancelled else { return }
         let localSnapshot=TranslationReadSnapshot(installation:nil,entries:Dictionary(uniqueKeysWithValues:local.map{($0.key,$0)}))
         rows=local.compactMap { entry in SearchAssistance.formula(entry.key).map { SearchAssistRow(formula:$0,translation:translated([entry.key],snapshot:localSnapshot)) } }
-        if fragment.unicodeScalars.contains(where: { (0x3400...0x9FFF).contains($0.value) }) {
+        if SearchAssistance.containsLocalTagCharacters(fragment) {
             loading = false
             if catalog.installed == nil { error = "请先在设置的标签翻译中安装中文词库。" }
             return

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Numeric/hash-only build provenance; never enumerate credentials or device IDs."""
 import argparse, hashlib, json, plistlib, subprocess
+from build_input_files import source_files, validate_snapshot
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('configuration',choices=['debug','release']);p.add_argument('--snapshot-manifest',type=Path);a=p.parse_args()
 root=Path(__file__).resolve().parents[1]
@@ -19,20 +20,13 @@ for f in resolved:
 if any(item['pins']!=pins[0]['pins'] for item in pins): raise SystemExit('Dependency locks disagree')
 if a.snapshot_manifest:
     source=json.loads(a.snapshot_manifest.read_text())
-    for item in source:
-        if digest(root/item['path'])!=item['sha256']:raise SystemExit('Snapshot source changed during build: '+item['path'])
+    validate_snapshot(root, source)
     source_digest=digest(a.snapshot_manifest)
 else:
-    excluded={'.build','.swiftpm','.git','dist','xtool','.xtool','__pycache__','evidence','logs'}
-    source=[]
-    for f in sorted(root.rglob('*')):
-        rel=f.relative_to(root)
-        if any(x in excluded for x in rel.parts) or not f.is_file():continue
-        if f.suffix.lower() in {'.p8','.p12','.mobileprovision','.key','.ipa','.xip','.cer'} or '.local.' in f.name or f.name.startswith('.env'):continue
-        source.append({'path':str(rel),'sha256':digest(f)})
+    source=source_files(root)
     source_digest=hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest()
 info=plistlib.loads((root/'Configuration/Info.plist').read_bytes())
 artifact=json.loads((root/f'dist/{a.configuration}/verification.json').read_text())
 if artifact['status']!='PASS' or artifact['build']!=info['CFBundleVersion']:raise SystemExit('Artifact verification mismatch')
-report={'schemaVersion':1,'configuration':a.configuration,'build':info['CFBundleVersion'],'bundleID':artifact['bundleID'],'swift':version,'xtool':xtool,'toolchainLockSHA256':digest(root/'Configuration/toolchain-lock.json'),'registeredSDKs':run('swift','sdk','list').splitlines(),'lockedDarwinSDK':lock['darwinSDK'],'dependencies':pins,'sourceManifestSHA256':source_digest,'sourceFileCount':len(source),'sourceFiles':source,'artifact':artifact,'signing':'NOT_RUN','reproducibilityMeaning':'clean source/build directory; SDK and installed toolchain reused; byte-identical IPA not asserted'}
+report={'schemaVersion':1,'configuration':a.configuration,'build':info['CFBundleVersion'],'bundleID':artifact['bundleID'],'swift':version,'xtool':xtool,'toolchainLockSHA256':digest(root/'Configuration/toolchain-lock.json'),'registeredSDKs':run('swift','sdk','list').splitlines(),'lockedDarwinSDK':lock['darwinSDK'],'dependencies':pins,'sourceManifestSHA256':source_digest,'sourceFilesSHA256':hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest(),'sourceFileCount':len(source),'sourceFiles':source,'artifact':artifact,'signing':'NOT_RUN','reproducibilityMeaning':'clean source/build directory; SDK and installed toolchain reused; byte-identical IPA not asserted'}
 out=root/f'dist/{a.configuration}/build-manifest.json';out.write_text(json.dumps(report,indent=2)+'\n');print('Build manifest verified: '+str(out.relative_to(root)))

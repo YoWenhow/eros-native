@@ -1,6 +1,20 @@
 import Foundation
 import ErosCore
 
+private extension GallerySummary {
+    func fillingStoredFields(pageCount column: SQLValue, titles: GallerySourceTitles?) throws -> Self {
+        var count = pageCount
+        if count == nil, case .integer(let stored) = column {
+            guard let value = Int(exactly: stored), value >= 0 else { throw PersistenceError.corruptRecord }
+            count = try NonnegativeCount(value)
+        }
+        guard count != pageCount || titles != sourceTitles else { return self }
+        return try Self(reference: reference, title: title, coverURL: coverURL, category: category,
+            uploader: uploader, pageCount: count, rating: rating, listTags: listTags, postedAt: postedAt,
+            sourceTitles: titles)
+    }
+}
+
 public actor SQLiteDatabase {
     let connection: SQLiteConnection
     let pageSlotsEnabled: Bool
@@ -131,17 +145,23 @@ public actor SQLiteDatabase {
     }
     public func saveGallery(_ summary: GallerySummary, scope: StorageScope) throws {
         try Task.checkCancellation()
+        try connection.transaction { try writeGallery(summary, scope: scope) }
+    }
+    /// Called inside the standalone, favorite, or download transaction.
+    private func writeGallery(_ summary: GallerySummary, scope: StorageScope) throws {
+        try Task.checkCancellation()
         guard scope.site == summary.reference.key.site else { throw AppError.scopeMismatch }
-        // Preserve known source titles when replacing a summary with a single-title record.
-        let stored: GallerySummary
-        if summary.sourceTitles == nil,
-           let prior = try gallery(galleryID: summary.reference.key.galleryID, scope: scope)?.sourceTitles {
-            stored = try summary.withSourceTitles(prior)
-        } else {
-            stored = summary
+        let id = summary.reference.key.galleryID
+        var stored = summary
+        if summary.pageCount == nil || summary.sourceTitles == nil, let row = try galleryRow(id, scope: scope) {
+            var titles = summary.sourceTitles
+            if titles == nil, case .blob = row[0] {
+                titles = try galleryPayload(row, id: id, scope: scope).sourceTitles
+            }
+            stored = try summary.fillingStoredFields(pageCount: row[1], titles: titles)
         }
         try connection.execute("INSERT INTO galleries(account,site,gid,pageCount,payload) VALUES (?,?,?,?,?) ON CONFLICT(account,site,gid) DO UPDATE SET pageCount=COALESCE(excluded.pageCount,galleries.pageCount),payload=excluded.payload",
-            key(scope,summary.reference.key.galleryID) + [summary.pageCount.map { .integer(Int64($0.value)) } ?? .null, try blob(stored)])
+            key(scope,summary.reference.key.galleryID) + [stored.pageCount.map { .integer(Int64($0.value)) } ?? .null, try blob(stored)])
     }
     /// Fill the title fields of an existing record without replacing its canonical metadata.
     public func fillGallerySourceTitles(_ titles: GallerySourceTitles, reference: GalleryReference, scope: StorageScope) throws {
@@ -160,9 +180,19 @@ public actor SQLiteDatabase {
 
     public func gallery(galleryID: GalleryID, scope: StorageScope) throws -> GallerySummary? {
         try Task.checkCancellation()
-        guard let row = try connection.rows("SELECT payload FROM galleries WHERE account=? AND site=? AND gid=? AND payload IS NOT NULL",key(scope,galleryID)).first else { return nil }
-        let value = try decode(row,as: GallerySummary.self)
-        guard value.reference.key.galleryID == galleryID, value.reference.key.site == scope.site else { throw PersistenceError.corruptRecord }
+        guard let row = try galleryRow(galleryID, scope: scope) else { return nil }
+        if case .null = row[0] { return nil }
+        let summary = try galleryPayload(row, id: galleryID, scope: scope)
+        // Older sparse writes retained the page count in the column used to validate progress.
+        return try summary.fillingStoredFields(pageCount: row[1], titles: summary.sourceTitles)
+    }
+    private func galleryRow(_ id: GalleryID, scope: StorageScope) throws -> [SQLValue]? {
+        try connection.rows("SELECT payload,pageCount FROM galleries WHERE account=? AND site=? AND gid=?",
+            key(scope, id)).first
+    }
+    private func galleryPayload(_ row: [SQLValue], id: GalleryID, scope: StorageScope) throws -> GallerySummary {
+        let value = try decode(row, as: GallerySummary.self)
+        guard value.reference.key.galleryID == id, value.reference.key.site == scope.site else { throw PersistenceError.corruptRecord }
         return value
     }
     /// Reject a late reader write after a newer display intent or explicit history deletion.
@@ -314,7 +344,7 @@ public actor SQLiteDatabase {
         try connection.transaction { try writeFavorite(favorite) }
     }
     private func writeFavorite(_ favorite: LocalFavorite) throws {
-        try saveGallery(favorite.summary, scope: favorite.scope)
+        try writeGallery(favorite.summary, scope: favorite.scope)
         try connection.execute("INSERT INTO local_favorites(account,site,gid,createdAt,payload) VALUES (?,?,?,?,?) ON CONFLICT(account,site,gid) DO UPDATE SET createdAt=excluded.createdAt,payload=excluded.payload",
             key(favorite.scope, favorite.summary.reference.key.galleryID) +
                 [.text(ISO8601DateFormatter().string(from: favorite.savedAt)), try blob(favorite)])
@@ -435,7 +465,7 @@ public actor SQLiteDatabase {
                 guard !(try connection.rows("SELECT id FROM download_folders WHERE account=? AND id=?", [.text(account.value.uuidString), .text(folder.value.uuidString)])).isEmpty else { throw DownloadLibraryError.folderNotFound }
             }
             guard metadata.sourceSite == nil || metadata.sourceSite == job.scope.site else { throw AppError.scopeMismatch }
-            try saveGallery(summary, scope: job.scope)
+            try writeGallery(summary, scope: job.scope)
             try writeDownloadSnapshot(snapshot)
             try Task.checkCancellation()
             try connection.execute("INSERT INTO download_library_items(jobID,account,folderID,addedAtMs,firstCompletedAtMs,completionTimePolicy,completionTimeOrigin,metadataState,artistsPayload,groupsPayload,metadataSite,metadataFetchedAtMs,membershipRevision,metadataRevision) VALUES(?,?,?,?,NULL,'recordFirstObserved','unknown',?,?,?,?,?,1,1)", [.text(job.id.uuidString), .text(account.value.uuidString), destinationFolderID.map { .text($0.value.uuidString) } ?? .null, .integer(addedAt?.value ?? libraryNow().value), .text(metadata.state.rawValue), try tagsBlob(metadata.artists, unknown: metadata.state == .unknown), try tagsBlob(metadata.groups, unknown: metadata.state == .unknown), metadata.sourceSite.map { .text($0.rawValue) } ?? .null, metadata.fetchedAt.map { .integer($0.value) } ?? .null])
@@ -467,6 +497,23 @@ public actor SQLiteDatabase {
             in: connection, account: job.scope.accountID, gallery: job.reference.key.galleryID
         )
         guard primary == job.id else { throw AppError.staleSession }
+    }
+
+    /// Exactly one display page, with the same durable owner, primary slot and generation as the ticket.
+    public func committedDisplayPage(jobID: UUID, scope: StorageScope, generation: UInt64, index: PageIndex) throws -> DownloadPage? {
+        try Task.checkCancellation()
+        guard let row = try connection.rows("""
+            SELECT p.state,p.payload FROM download_jobs j JOIN download_pages p ON p.jobID=j.id
+            WHERE j.id=? AND j.account=? AND j.site=? AND j.generation=? AND p.pageIndex=?
+              AND j.sourceKind='pages' AND j.variant='display' AND j.state NOT IN ('paused','cancelled')
+            """ + slotVisibilityClause,
+            [.text(jobID.uuidString)] + partition(scope) + [.text(String(generation)), .integer(Int64(index.value))]
+        ).first else { throw AppError.staleSession }
+        guard case .text(let state) = row[0], let status = DownloadPageState(rawValue: state) else { throw PersistenceError.corruptRecord }
+        guard status == .completed || status == .skipped else { return nil }
+        let page = try decode([row[1]], as: DownloadPage.self)
+        guard page.jobID == jobID, page.index == index, page.state == status else { throw PersistenceError.corruptRecord }
+        return page
     }
 
     public func backgroundReceiptSnapshot(jobID: UUID, scope: StorageScope) throws -> DownloadSnapshot? {
@@ -588,7 +635,8 @@ public actor SQLiteDatabase {
         guard let job = try storedDownloadJob(jobID: jobID, account: account) else { return nil }
         return try download(jobID: jobID, scope: job.scope)
     }
-    private func storedDownloadJob(jobID: UUID, account: AccountID) throws -> DownloadJob? {
+    /// Read one owner-bound job for control routing without decoding any pages.
+    public func storedDownloadJob(jobID: UUID, account: AccountID) throws -> DownloadJob? {
         try Task.checkCancellation()
         guard let row = try connection.rows("SELECT payload,sourceKind,variant FROM download_jobs WHERE id=? AND account=?",
             [.text(jobID.uuidString), .text(account.value.uuidString)]).first else { return nil }
@@ -633,14 +681,28 @@ public actor SQLiteDatabase {
             guard old.scope == job.scope, old.contentKey == job.contentKey, old.reference.key == job.reference.key else { throw AppError.scopeMismatch }
             try requireTransferEligibility(old)
             guard !(old.state == .cancelled && state != .cancelled) else { throw AppError.staleSession }
-            if !compareCounters {
-                if old.state == .completed { return (old, false) }
+            if !compareCounters, old.state != .completed {
                 guard Self.isRunnablePageDownload(old) else { throw AppError.staleSession }
             }
             guard job.totalPages == old.totalPages, page.jobID == job.id, page.index.value < job.totalPages.value else { throw AppError.invalidInput }
             let prior: DownloadPage? = try connection.rows("SELECT payload FROM download_pages WHERE jobID=? AND pageIndex=?",
                 [.text(job.id.uuidString), .integer(Int64(page.index.value))]).first.map { try decode($0, as: DownloadPage.self) }
             if let prior, prior.jobID != job.id || prior.index != page.index { throw PersistenceError.corruptRecord }
+            if !compareCounters {
+                if old.state == .completed {
+                    // A receipt won before this worker published. Allow restoration of matching
+                    // bytes when the file disappeared, preserving the winning state and counters.
+                    if let prior, page.state == .completed || page.state == .skipped,
+                       let digest = prior.contentDigest, digest == page.contentDigest, prior.size == page.size {
+                        try promote?()
+                    }
+                    return (old, false)
+                }
+                if let prior, prior.state == .completed || prior.state == .skipped,
+                   page.state == .resolving || page.state == .downloading || page.state == .verifying {
+                    return (old, false)
+                }
+            }
             let completed = old.completedPages.value - (prior?.state == .completed ? 1 : 0) + (page.state == .completed ? 1 : 0)
             let skipped = old.skippedPages.value - (prior?.state == .skipped ? 1 : 0) + (page.state == .skipped ? 1 : 0)
             let updated: DownloadJob
@@ -767,8 +829,16 @@ public actor SQLiteDatabase {
         if changed { galleryDownloadChanged(snapshot.job) }
         return snapshot
     }
+    /// Inspect the current owner-bound row and restore a staged directory under the same
+    /// write reservation as deletion. Expensive post-commit erasure runs outside SQLite.
+    public func reconcileDownloadRemoval(jobID: UUID, account: AccountID,
+        restoreLive: @Sendable (DownloadJob) throws -> Void) throws {
+        try connection.transaction {
+            if let live = try storedDownloadJob(jobID: jobID, account: account) { try restoreLive(live) }
+        }
+    }
     public func removeDownload(jobID: UUID, scope: StorageScope, expectedGeneration: UInt64? = nil,
-                               retainedOnly: Bool = false) throws {
+                               retainedOnly: Bool = false, stageFiles: @Sendable (DownloadJob) throws -> Void = { _ in }) throws {
         try Task.checkCancellation()
         let bindings = [.text(jobID.uuidString)] + partition(scope)
         let removed = try connection.transaction { () -> DownloadJob? in
@@ -788,6 +858,7 @@ public actor SQLiteDatabase {
                 guard sibling.isEmpty else { throw DownloadLibraryError.primaryHasRetainedCopies }
                 try connection.execute("DELETE FROM download_page_slots WHERE primaryJobID=?", [.text(jobID.uuidString)])
             }
+            try stageFiles(job)
             try connection.execute("DELETE FROM download_jobs WHERE id=? AND account=? AND site=?", bindings)
             return primary == nil || primary == jobID ? job : nil
         }

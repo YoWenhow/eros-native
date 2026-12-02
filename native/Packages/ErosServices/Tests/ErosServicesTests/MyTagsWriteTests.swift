@@ -258,6 +258,103 @@ private actor TagsWatchedRepo:GalleryRepository {
         XCTAssertTrue(requests.isEmpty)
     }
 
+    private func abandonAddDuringPreflight(_ mutation: MyTagsMutation, in c: Context) async throws {
+        let writer = MyTagsMutationStore(root: c.root.appendingPathComponent("operations"), sessions: c.sessions)
+        let batch = try await writer.stage([mutation], scope: c.scope)
+        _ = try await writer.begin(batchID: batch.id, stepID: batch.steps[0].id, scope: c.scope)
+        // Releasing the last owner of this store closes its OS lock without finishing the attempt.
+    }
+
+    func testNewEditorManuallySubmitsInterruptedPreflightWithoutReplayingOnOpen() async throws {
+        let row = TagWriteRow(id: "99", name: "new tag", weight: 5)
+        let c = try context([.init(body: html([])), .init(body: "", status: 303, location: "/mytags"), .init(body: html([row]))])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let mutation = MyTagsMutation.add(setID: "1", namespace: "other", original: "new tag",
+                                        properties: try MyTagsProperties(watched: false, hidden: false, color: "", weight: 5))
+        try await abandonAddDuringPreflight(mutation, in: c)
+        let model = MyTagsWriteModel(service: c.service, sessions: c.sessions, scope: c.scope)
+        await model.load()
+        let before = await c.wire.requests
+        XCTAssertTrue(model.canStage)
+        XCTAssertTrue(before.isEmpty)
+        await model.submit([mutation])
+        XCTAssertEqual(model.batch?.steps.first?.state, .confirmed)
+        let methods = await c.wire.requests.map(\.method)
+        XCTAssertEqual(methods, [.get, .post, .get])
+    }
+
+    func testLegacyPendingAddWithoutDispatchMetadataCannotBeRetriedAfterRefresh() async throws {
+        let c = try context([])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let mutation = MyTagsMutation.add(setID: "1", namespace: "other", original: "new tag",
+                                        properties: try MyTagsProperties(watched: false, hidden: false, color: "", weight: 5))
+        try await abandonAddDuringPreflight(mutation, in: c)
+        let file = c.root.appendingPathComponent("operations").appendingPathComponent(c.scope.storage.accountID.value.uuidString)
+            .appendingPathComponent("pending.json")
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        var tags = try XCTUnwrap(old["tags"] as? [[String: Any]])
+        tags[0].removeValue(forKey: "preflightOnly")
+        old["tags"] = tags
+        try JSONSerialization.data(withJSONObject: old).write(to: file, options: .atomic)
+        let model = MyTagsWriteModel(service: c.service, sessions: c.sessions, scope: c.scope)
+        await model.load()
+        await model.reconcile(try snapshot(c, html: html([])))
+        await model.submit([mutation])
+        let requests = await c.wire.requests
+        XCTAssertTrue(model.canStage)
+        XCTAssertNil(model.batch)
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testIndependentStoreCannotRecoverLivePreflightOrReconcileLiveDispatch() async throws {
+        for hold in [1, 2] {
+            let c = try context([.init(body: html()), .init(body: "", error: -1001)], hold: hold)
+            defer { try? FileManager.default.removeItem(at: c.root) }
+            let other = MyTagsMutationStore(root: c.root.appendingPathComponent("operations"), sessions: c.sessions)
+            let mutation = try action(c)
+            let competing = try await other.stage([mutation], scope: c.scope)
+            let batch = try await c.store.stage([mutation], scope: c.scope)
+            let task = Task { try await c.service.perform(batchID: batch.id, stepID: batch.steps[0].id, scope: c.scope) }
+            try await wait(c.wire)
+            try await other.prepare(scope: c.scope)
+            let matching = try snapshot(c, html: html([.init(weight: 20)]))
+            let retired = try await other.reconcile(matching, scope: c.scope)
+            XCTAssertFalse(retired)
+            do {
+                _ = try await other.begin(batchID: competing.id, stepID: competing.steps[0].id, scope: c.scope)
+                XCTFail("Expected the live writer to retain its target")
+            } catch CommentMutationError.pending {}
+            do { _ = try await other.stage([mutation], scope: c.scope); XCTFail("Expected same-target protection") }
+            catch CommentMutationError.pending {}
+            _ = try await other.stage([action(c, row: .init(id: "43", name: "independent"))], scope: c.scope)
+            await c.wire.release()
+            let result = try await task.value
+            XCTAssertEqual(result.batch.steps[0].state, .unknown)
+            do { _ = try await other.stage([mutation], scope: c.scope); XCTFail("Expected unresolved dispatched attempt") }
+            catch CommentMutationError.pending {}
+            let methods = await c.wire.requests.map(\.method)
+            XCTAssertEqual(methods, [.get, .post])
+        }
+    }
+
+    func testScopeChangeDuringPreflightReleasesOriginalTargetWithoutPosting() async throws {
+        let c = try context([.init(body: html())], hold: 1)
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let mutation = try action(c)
+        let model = MyTagsWriteModel(service: c.service, sessions: c.sessions, scope: c.scope)
+        await model.load()
+        let task = Task { await model.submit([mutation]) }
+        try await wait(c.wire)
+        let next = try c.scope.advanced()
+        await c.sessions.update(SessionState(scope: next, authentication: .authenticated))
+        await c.wire.release()
+        await task.value
+        XCTAssertNil(model.batch)
+        _ = try await c.store.stage([mutation], scope: next)
+        let methods = await c.wire.requests.map(\.method)
+        XCTAssertEqual(methods, [.get])
+    }
+
     func testWatchedRefreshesOncePerNewConfirmedRevisionAndNoOtherScope() async throws {
         let repo=TagsWatchedRepo(),scope=SessionScope(storage:StorageScope(accountID:AccountID(UUID()),site:.ex),generation:1),model=LibrarySourcesViewModel(repository:repo)
         model.activate(scope:scope,authenticated:true);try await model.select(.watched,scope:scope)
@@ -273,6 +370,7 @@ private actor TagsWatchedRepo:GalleryRepository {
         let original = try action(c)
         let batch = try await c.store.stage([original], scope: c.scope)
         let step = try await c.store.begin(batchID: batch.id, stepID: batch.steps[0].id, scope: c.scope)
+        try await c.store.markDispatch(step, previousTagIDs: nil, scope: c.scope)
         let matching = try page(c, rows: [.init(weight: 20)])
         let early = try await c.store.reconcile(MyTagsSnapshot(page: matching, fetchedAt: Date()), scope: c.scope)
         XCTAssertFalse(early)

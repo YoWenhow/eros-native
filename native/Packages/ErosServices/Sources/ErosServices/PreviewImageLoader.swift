@@ -63,7 +63,7 @@ public actor PreviewImageLoader {
                 default: throw error
                 }
             }
-            guard result.body.count <= 12 * 1024 * 1024 else { throw AppError.unsupportedContent }
+            guard result.body.count <= NetworkPolicy.maximumPreviewBytes else { throw AppError.unsupportedContent }
             return result.body
         }
         pending[key] = task

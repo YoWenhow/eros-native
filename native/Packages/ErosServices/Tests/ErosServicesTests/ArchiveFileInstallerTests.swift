@@ -81,9 +81,10 @@ import F21ArchiveExtraction
     }
 
     /// Private acceptance sample is supplied by environment only; never print or package it.
-    @Test func privateSiteArchivePublishesExactPages() throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["F21_SAMPLE_ZIP"] != nil, "F21_SAMPLE_ZIP is required for the supplied archive check"))
+    func privateSiteArchivePublishesExactPages() throws {
         let environment=ProcessInfo.processInfo.environment
-        guard let path=environment["F21_SAMPLE_ZIP"] else { return }
+        let path = try #require(environment["F21_SAMPLE_ZIP"])
         let expected=Int(environment["F21_SAMPLE_EXPECTED_PAGES"] ?? "63") ?? 0
         #expect(expected > 0)
         let root=try workspace();defer { try? FileManager.default.removeItem(at:root) }

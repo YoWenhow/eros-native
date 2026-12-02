@@ -26,7 +26,7 @@ struct NativeFrameRateBridge: UIViewRepresentable {
         private var prefers120Hz = false
         private var sceneIsActive = false
         private weak var linkedScene: UIWindowScene?
-        private var link: UIUpdateLink?
+        private var link: CADisplayLink?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -44,7 +44,7 @@ struct NativeFrameRateBridge: UIViewRepresentable {
                   let maximum = DisplayFrameRatePreference.target(
                     prefers120Hz: prefers120Hz, sceneIsActive: sceneIsActive,
                     screenMaximum: scene.screen.maximumFramesPerSecond
-                  ) else {
+                  ), maximum > 60 else {
                 disableLink()
                 return
             }
@@ -52,18 +52,22 @@ struct NativeFrameRateBridge: UIViewRepresentable {
             guard linkedScene !== scene || link?.preferredFrameRateRange.maximum != rate else { return }
 
             disableLink()
-            // Register a phase action for iOS 27. The default passive mode lets an idle scene rest.
-            let link = UIUpdateLink(windowScene: scene, actionHandler: { _, _ in })
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(80, rate), maximum: rate, preferred: rate)
+            // Request cadence through the scene's display, without a UIKit update action.
+            guard let link = scene.displayLink(target: FrameTick(), selector: #selector(FrameTick.handle(_:))) else { return }
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
             linkedScene = scene
             self.link = link
-            link.isEnabled = true
+            link.add(to: .main, forMode: .common)
         }
 
         private func disableLink() {
-            link?.isEnabled = false
+            link?.invalidate()
             link = nil
             linkedScene = nil
         }
+    }
+
+    private final class FrameTick: NSObject {
+        @objc func handle(_ link: CADisplayLink) {}
     }
 }

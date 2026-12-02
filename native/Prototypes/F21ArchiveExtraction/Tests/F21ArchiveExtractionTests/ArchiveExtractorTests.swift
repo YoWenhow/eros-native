@@ -255,9 +255,10 @@ private struct TestEntry {
 
     /// Set F21_SAMPLE_ZIP and optionally F21_SAMPLE_EXPECTED_PAGES for a private,
     /// already downloaded site archive. No path, filename, URL or image is printed.
-    @Test func privateSiteArchiveContract() throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["F21_SAMPLE_ZIP"] != nil, "F21_SAMPLE_ZIP is required for the supplied archive check"))
+    func privateSiteArchiveContract() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let path = environment["F21_SAMPLE_ZIP"] else { return }
+        let path = try #require(environment["F21_SAMPLE_ZIP"])
         let expected = Int(environment["F21_SAMPLE_EXPECTED_PAGES"] ?? "63") ?? 0
         #expect(expected > 0)
         let root = try workspace(); defer { try? FileManager.default.removeItem(at: root) }

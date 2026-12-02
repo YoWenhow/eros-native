@@ -34,9 +34,12 @@ import ErosPersistence
         defer { pending.remove(id) }
         do {
             try await sessions.check(scope)
-            try summary.reference.validate(scope: scope)
-            if saved { try await database.saveAccountFavorite(LocalFavorite(scope: scope.storage, summary: summary, savedAt: Date())) }
-            else { try await database.removeAccountFavorite(galleryID: id, account: scope.storage.accountID) }
+            if saved {
+                try summary.reference.validate(scope: scope)
+                try await database.saveAccountFavorite(LocalFavorite(scope: scope.storage, summary: summary, savedAt: Date()))
+            } else {
+                try await database.removeAccountFavorite(galleryID: id, account: scope.storage.accountID)
+            }
             try await sessions.check(scope)
             await load()
         } catch {

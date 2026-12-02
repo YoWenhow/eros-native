@@ -473,7 +473,7 @@ private struct LibraryFeedHostedRow: View {
 
     private func observeScrollPresentation() {
         guard scrollPresentationObserver == nil else { return }
-        scrollPresentationObserver = NativeScrollFrames.observe(self) { owner in
+        scrollPresentationObserver = NativeScrollFrames.observe(self) { owner, _ in
             guard owner.isAvailable else { owner.retire(); return }
             guard abs(owner.visibleScrollY - owner.table.contentOffset.y) <= 0.5 else { return }
             owner.stopObservingScrollPresentation()

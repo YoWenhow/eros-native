@@ -18,7 +18,7 @@ public struct OriginalImageTransport: HTTPTransport {
             if let submit {
                 start = { task in try await submit(request.scope, { task.resume() }) }
             } else { start = nil }
-            let receiver = ImageReceiver(request: request, maximumBytes: OriginalImageTransferPolicy.maximumBytes, configuration: .ephemeral, submit: start)
+            let receiver = BoundedResponseReceiver(request: request, maximumBytes: OriginalImageTransferPolicy.maximumBytes, configuration: .ephemeral, submit: start)
             return try await withTaskCancellationHandler { try Task.checkCancellation(); return try await receiver.run() } onCancel: { receiver.cancel() }
         }
     }

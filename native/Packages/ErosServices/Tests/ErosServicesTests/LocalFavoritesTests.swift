@@ -1,4 +1,5 @@
 import XCTest
+import Testing
 import Foundation
 import ErosCore
 import ErosServices
@@ -62,5 +63,44 @@ import ErosPersistence
         XCTAssertEqual(model.error, .staleSession); XCTAssertTrue(model.items.isEmpty)
         let empty = try await db.favorites(scope: storage); XCTAssertTrue(empty.isEmpty)
         await db.close()
+    }
+}
+
+@MainActor struct StoredLocalFavoriteRemovalTests {
+    @Test(arguments: [Site.eh, .ex])
+    func swipeUsesTheStoredSiteWhileRemovalUsesTheCurrentOwner(origin: Site) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("favorites.sqlite")
+        let database = try SQLiteDatabase(url: url)
+        let owner = AccountID(UUID())
+        let foreign = AccountID(UUID())
+        let firstScope = SessionScope(storage: StorageScope(accountID: owner, site: origin), generation: 1)
+        let secondScope = SessionScope(storage: StorageScope(accountID: owner, site: origin == .eh ? .ex : .eh), generation: 2)
+        let sessions = MutableSessionProvider(SessionState(scope: firstScope, authentication: .authenticated))
+        let key = try GalleryKey(site: origin, galleryID: GalleryID(42))
+        let summary = try GallerySummary(reference: GalleryReference(key: key, token: SensitiveText("synthetic")), title: "Saved")
+        let first = LocalFavoritesViewModel(database: database, sessions: sessions, scope: firstScope)
+        await first.set(summary, saved: true)
+        try await database.saveAccountFavorite(LocalFavorite(scope: StorageScope(accountID: foreign, site: origin),
+            summary: summary, savedAt: Date()))
+        await sessions.update(SessionState(scope: secondScope, authentication: .authenticated))
+        let second = LocalFavoritesViewModel(database: database, sessions: sessions, scope: secondScope)
+        await second.load()
+        let row = try #require(second.items.first?.summary)
+        #expect(row.reference.key.site == origin)
+        await first.set(row, saved: false)
+        #expect(first.error == .staleSession)
+        await second.set(row, saved: true)
+        #expect(second.error == .scopeMismatch)
+        await second.set(row, saved: false)
+        #expect(second.error == nil)
+        #expect(second.items.isEmpty)
+        await database.close()
+        let reopened = try SQLiteDatabase(url: url)
+        #expect(try await reopened.accountFavorites(owner).isEmpty)
+        #expect(try await reopened.accountFavorites(foreign).map(\.summary) == [summary])
+        await reopened.close()
     }
 }

@@ -13,7 +13,13 @@ import ErosServices
     }
     @ObservationIgnored private var cache = ReaderMemoryCache<Key, Entry>(maximumCost: 96 * 1024 * 1024, maximumCount: 12)
     private var displayRevision = 0
+    @ObservationIgnored private var thumbnailBlocks = ReaderThumbnailBlockState()
     private(set) var blockedThumbnailPages: Set<Int> = []
+    var hasThumbnailDigests: Bool { thumbnailBlocks.hasDigests }
+    func reconcileThumbnailBlocks(activeDigests: Set<String>) {
+        thumbnailBlocks.reconcile(activeDigests: activeDigests)
+        if blockedThumbnailPages != thumbnailBlocks.blockedPages { blockedThumbnailPages = thumbnailBlocks.blockedPages }
+    }
     let prefetch = ReaderPrefetchSession()
     private var revealedDigests: Set<String> = []
     func resetReveals() { revealedDigests.removeAll() }
@@ -86,6 +92,9 @@ import ErosServices
     @discardableResult
     func insert(_ image: UIImage, loader: ReaderViewModel, index: Int, continuous: Bool,
                 displayed: Bool = true, onlyIfSpace: Bool = false) -> Bool {
+        let blocked = loader.blockedImage != nil
+        thumbnailBlocks.record(page: index, digest: loader.contentDigest, blocked: blocked)
+        if blockedThumbnailPages.contains(index) != blocked { blockedThumbnailPages = thumbnailBlocks.blockedPages }
         guard let bitmap = image.cgImage else { return false }
         let cost = bitmap.bytesPerRow * bitmap.height
         guard cost <= cache.maximumCost else { return false }
@@ -93,8 +102,6 @@ import ErosServices
         aspectRatios[index] = image.size.height / max(1, image.size.width)
         let entry = Entry(image: image, displayedLoader: displayed ? loader : nil, digest: loader.contentDigest)
         cache.insert(entry, for: Key(index: index, continuous: continuous), cost: cost)
-        if loader.blockedImage != nil { blockedThumbnailPages.insert(index) }
-        else if blockedThumbnailPages.contains(index) { blockedThumbnailPages.remove(index) }
         displayRevision &+= 1
         return true
     }

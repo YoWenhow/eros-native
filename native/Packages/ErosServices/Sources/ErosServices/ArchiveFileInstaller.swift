@@ -18,6 +18,7 @@ public struct ArchiveFileInstaller: Sendable {
     }
 
     private let stagingRoot: URL
+    var stagingDeletion: DownloadFileDeletion { DownloadFileDeletion(root: stagingRoot, publicRoot: nil) }
     private let downloadsRoot: URL
     private let publicRoot: PublicDownloadRoot?
     private let validate: ImageValidator

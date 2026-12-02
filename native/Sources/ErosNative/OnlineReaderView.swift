@@ -56,6 +56,7 @@ struct OnlineReaderView: View {
     }
     @State private var showLoading = false
     @State private var loadingRevision = UUID()
+    @State private var loadStartedAt = ProcessInfo.processInfo.systemUptime
     @State private var controls = true
     @AppStorage("eros.reader.showThumbnails") private var showThumbnails = false
     @State private var scrubbing = false
@@ -150,6 +151,7 @@ struct OnlineReaderView: View {
         .sheet(isPresented: $showVariants) { if let variantContext { ReaderVariantPicker(context:variantContext) } }
         .task(id: readerTaskKey) {
             let loadID = UUID(); loadingRevision = loadID
+            loadStartedAt = ProcessInfo.processInfo.systemUptime
             showLoading = false
             if model.count == 0 {
                 showLoading = true; await model.prepare()
@@ -189,6 +191,12 @@ struct OnlineReaderView: View {
             model.releaseCompressedBytes()
             reportPrefetchViewport(ReaderPrefetchViewport(pages: [index.value], ready: true), for: presentation)
             await model.displayed(index: index)
+        }
+        .task(id: imageBlocks.revision) {
+            let revision = imageBlocks.revision
+            guard memory.hasThumbnailDigests, let active = try? await model.activeImageBlockDigests(),
+                  !Task.isCancelled, imageBlocks.revision == revision else { return }
+            memory.reconcileThumbnailBlocks(activeDigests: active)
         }
         .onChange(of: imageBlocks.revision) {
             autoAdvance.pause(.modeChanged)
@@ -386,7 +394,10 @@ struct OnlineReaderView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if (!doublePage || model.count == 0), image == nil, (model.mode != .vertical && showLoading) || (model.mode == .vertical && model.count == 0) {
                 if let index=try? PageIndex(selected) {
-                    ImageTransferProgressView(owner:.reader(model.document.scope,model.document.reference.key.galleryID,index))
+                    ImageTransferProgressView(
+                        owner: .reader(model.document.scope, model.document.reference.key.galleryID, index),
+                        loadStartedAt: loadStartedAt
+                    )
                 }
             }
     }
@@ -559,6 +570,7 @@ struct OnlineReaderView: View {
     }
     private func retryCurrentPage() {
         autoAdvance.pause(.manualNavigation)
+        loadStartedAt = ProcessInfo.processInfo.systemUptime
         showLoading = true
         retry += 1
     }

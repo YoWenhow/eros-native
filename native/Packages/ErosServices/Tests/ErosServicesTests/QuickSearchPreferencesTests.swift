@@ -76,7 +76,80 @@ struct QuickSearchPreferencesTests {
         #expect(throws: QuickSearchPreferences.ReadError.unsupportedVersion) {
             try store.repair(account: account)
         }
+        #expect(throws: QuickSearchPreferences.ReadError.unsupportedVersion) {
+            try store.save(terms: "unused", filters: SearchFilterSelection(), account: account)
+        }
+        #expect(throws: QuickSearchPreferences.ReadError.unsupportedVersion) {
+            try store.remove(valid.id, account: account)
+        }
         #expect(defaults.data(forKey: key) == future)
+    }
+
+    @Test func ordinaryEditsKeepOpaqueRowsAndDuplicateIDsUntilRepair() throws {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = QuickSearchPreferences(defaults: defaults)
+        let filters = SearchFilterSelection()
+        let duplicate = UUID().uuidString
+        let other = UUID().uuidString
+        let raw = #"""
+        {"version":1,"futureEnvelope":{"big":123456789012345678901234567890123456789012345678901234567890},"presets":[
+          {"id":"\#(duplicate)","terms":"first","filters":{},"future":"preserve {this}"},
+          {"id":"\#(duplicate)","terms":"hidden","filters":{},"opaque":[null,{"precision":1.12345678901234567890123456789012345678901234567890}]},
+          {"wrong":["comma, ] closing","\"quoted\""]},null,
+          {"id":"\#(other)","terms":"other","filters":{}}
+        ]}
+        """#
+        // Filters use the production encoder, including the required categories field.
+        let encodedFilters = try #require(String(data: JSONEncoder().encode(filters), encoding: .utf8))
+        let initial = raw.replacingOccurrences(of: #""filters":{}"#, with: #""filters":"# + encodedFilters)
+        defaults.set(Data(initial.utf8), forKey: key)
+
+        let snapshot = try store.load(account: account)
+        #expect(snapshot.presets.map(\.terms) == ["first", "other"])
+        #expect(snapshot.damagedCount == 3)
+        let duplicateSave = try store.save(terms: "first", filters: filters, account: account)
+        #expect(defaults.data(forKey: key) == Data(initial.utf8))
+        let added = try store.save(terms: "new", filters: filters, account: account)
+        let reopened = QuickSearchPreferences(defaults: defaults)
+        #expect(try reopened.load(account: account).damagedCount == 3)
+        try reopened.remove(try #require(UUID(uuidString: other)), account: account)
+        #expect(try reopened.load(account: account).presets.map(\.terms) == ["new", "first"])
+        let beforeConflict = try #require(defaults.data(forKey: key))
+        let text = try #require(String(data: beforeConflict, encoding: .utf8))
+        #expect(text.contains("123456789012345678901234567890123456789012345678901234567890"))
+        #expect(text.contains("1.12345678901234567890123456789012345678901234567890"))
+        #expect(text.contains(#""future":"preserve {this}""#))
+        #expect(text.contains(#""wrong":["comma, ] closing","\"quoted\""]"#))
+        #expect(try reopened.load(account: account).damagedCount == 3)
+        #expect(throws: QuickSearchPreferences.EditError.conflictingID) {
+            try reopened.remove(duplicateSave.id, account: account)
+        }
+        #expect(defaults.data(forKey: key) == beforeConflict)
+        try reopened.repair(account: account)
+        let repaired = try reopened.load(account: account)
+        #expect(repaired.damagedCount == 0)
+        #expect(repaired.presets.map(\.id) == [added.id, duplicateSave.id])
+        let repairedData = try #require(defaults.data(forKey: key))
+        let repairedText = try #require(String(data: repairedData, encoding: .utf8))
+        #expect(repairedText.contains("123456789012345678901234567890123456789012345678901234567890"))
+        #expect(repairedText.contains(#""future":"preserve {this}""#))
+        try reopened.remove(duplicateSave.id, account: account)
+        #expect(try reopened.load(account: account).presets == [added])
+    }
+
+    @Test(arguments: [String.Encoding.utf8, .utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian])
+    func retainedDocumentKeepsItsEncodingAndEscapedArrayKey(_ encoding: String.Encoding) throws {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = QuickSearchPreferences(defaults: defaults)
+        let original = #"{"prefix":{"presets":["ignored"]},"\u0070resets":[],"version":1,"tail":"漢字"}"#
+        let originalData = try #require(original.data(using: encoding))
+        defaults.set(originalData, forKey: key)
+        let preset = try store.save(terms: "normal", filters: SearchFilterSelection(), account: account)
+        #expect(try store.load(account: account).presets == [preset])
+        try store.remove(preset.id, account: account)
+        #expect(defaults.data(forKey: key) == originalData)
     }
 
     private var key: String { "native.quickSearch.presets." + account.value.uuidString }

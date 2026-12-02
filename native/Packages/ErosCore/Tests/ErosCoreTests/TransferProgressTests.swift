@@ -18,6 +18,30 @@ final class TransferProgressTests:XCTestCase {
         XCTAssertNil(monitor.snapshot(owner:owner,now:16).fraction)
         XCTAssertEqual(monitor.snapshot(owner:owner,now:16).received,10)
     }
+    func testReaderLoadIgnoresOnlyCompletionsBeforeItStarted() throws {
+        let monitor = TransferProgress()
+        let owner = TransferOwner.reader(scope, try GalleryID(1), try PageIndex(0))
+        monitor.begin(id: "earlier", owner: owner, now: 10)
+        monitor.update(id: "earlier", received: 66, expected: 100, delta: 66, now: 10.5)
+        monitor.finish(id: "earlier", now: 10.6)
+
+        let retryStarted = 10.8
+        monitor.finish(id: "earlier", now: 10.85)
+        XCTAssertNil(monitor.snapshot(owner: owner, finishedSince: retryStarted, now: 10.9).fraction)
+        XCTAssertEqual(monitor.snapshot(owner: owner, now: 10.9).fraction, 0.66)
+
+        monitor.begin(id: "prefetch", owner: owner, now: 11)
+        monitor.update(id: "prefetch", received: 33, expected: 100, delta: 33, now: 11.1)
+        let visibleStarted = 11.2
+        XCTAssertEqual(monitor.snapshot(owner: owner, finishedSince: visibleStarted, now: 11.3).fraction, 0.33)
+
+        monitor.update(id: "prefetch", received: 100, expected: 100, delta: 67, now: 11.4)
+        monitor.finish(id: "prefetch", now: 11.45)
+        XCTAssertEqual(monitor.snapshot(owner: owner, finishedSince: visibleStarted, now: 11.5).fraction, 1)
+        XCTAssertNil(monitor.snapshot(owner: owner, finishedSince: 11.6, now: 11.7).fraction)
+        XCTAssertEqual(monitor.snapshot(owner: owner, now: 11.7).fraction, 1)
+    }
+
     func testSpeedAggregatesParallelPagesAndDecaysAndIsolatesOwner() throws {
         let monitor=TransferProgress(),owner=TransferOwner.download(scope.storage,UUID()),other=TransferOwner.download(scope.storage,UUID())
         monitor.begin(id:"a",owner:owner,now:10);monitor.begin(id:"b",owner:owner,now:10)

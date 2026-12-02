@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 import ErosCore
+import ErosNetworking
 
 public struct SessionCookie: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let name: String
@@ -29,13 +30,30 @@ public struct SessionCookie: Codable, Equatable, Sendable, CustomStringConvertib
     }
     var key: String { name + "\u{0}" + domain + "\u{0}" + path }
     func matches(_ url: URL, now: Date) -> Bool {
+        (expires.map { $0 > now } ?? true) && applies(to: url)
+    }
+
+    private func applies(to url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443,
               let host = url.host?.lowercased(), (Self.allowedHosts.contains(host) ||
                 (url.path == "/api.php" && url.query == nil && url.fragment == nil && ["api.e-hentai.org", "s.exhentai.org"].contains(host))),
-              (host == domain || (!hostOnly && host.hasSuffix("." + domain))), expires.map({ $0 > now }) ?? true else { return false }
+              (host == domain || (!hostOnly && host.hasSuffix("." + domain))) else { return false }
         let target = url.path.isEmpty ? "/" : url.path
         return target == path || (target.hasPrefix(path) && (path.hasSuffix("/") || target.dropFirst(path.count).hasPrefix("/")))
     }
+    // Authentication is proved against this site's protected settings page. A narrower or
+    // unrelated cookie expiring cannot invalidate a still-usable credential of the same name.
+    static func hasExpiredLogin(in cookies: [Self], site: Site, now: Date, includeIgneous: Bool = false) -> Bool {
+        let url = SiteConfigurationEndpoint.url(for: site)
+        return cookies.contains { old in
+            guard let expires = old.expires, expires <= now,
+                  old.name == "ipb_member_id" || old.name == "ipb_pass_hash" ||
+                    (includeIgneous && old.name == "igneous" && site == .ex),
+                  old.applies(to: url) else { return false }
+            return !cookies.contains { $0.name == old.name && $0.matches(url, now: now) }
+        }
+    }
+
     /// Split only comma followed by a cookie-name assignment, never the comma in Expires.
     public static func parse(headers: [String: String], origin: URL, now: Date = Date()) throws -> [Self] {
         guard origin.scheme == "https", origin.user == nil, origin.password == nil,

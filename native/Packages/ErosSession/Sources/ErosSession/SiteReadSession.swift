@@ -26,7 +26,7 @@ public actor SiteReadSession: SessionProvider, RequestCredentials {
         try await parent.checkReadAuthorization(origin:origin, identity:identity)
         try Task.checkCancellation()
         guard !revoked else { throw AppError.staleSession }
-        if cookies.contains(where: { ["ipb_member_id","ipb_pass_hash","igneous"].contains($0.name) && ($0.expires.map{$0<=Date()} ?? false) }) {
+        if SessionCookie.hasExpiredLogin(in: cookies, site: state.scope.storage.site, now: Date(), includeIgneous: true) {
             revoked=true; throw AppError.authenticationRequired
         }
         return state

@@ -1,6 +1,8 @@
 import Foundation
 import XCTest
+import Synchronization
 import ErosCore
+import ErosNetworking
 @testable import ErosSession
 
 // Synthetic structural contract from profile_parser.dart, not a captured authenticated page.
@@ -79,6 +81,103 @@ final class LiveVerificationTests: XCTestCase, @unchecked Sendable {
             let ex = try await AccountDownloadSession(manager: manager, site: .ex).current()
             XCTAssertTrue(eh.permitsNetwork)
             XCTAssertFalse(ex.permitsNetwork)
+        }
+    }
+
+    func testLiveAccountVerificationRevokesOnlyTheSiteWhoseLoginExpires() async throws {
+        final class Cancellations: Sendable { let sites = Mutex(Set<Site>()) }
+        struct Case {
+            let manager: SessionManager
+            let expired: Set<Site>
+            let selected: Site
+            let cancellations: Cancellations
+            let scope: SessionScope
+        }
+        let expires = Date().addingTimeInterval(4)
+        var cases: [Case] = []
+        for expired: Set<Site> in [[.eh], [.ex], [.eh, .ex], []] {
+            for selected: Site in [.eh, .ex] {
+                let (manager, scope, base) = try await setup(site: selected, exCookies: true)
+                let cookies = try base.map { item in
+                    let site: Site = item.domain == "e-hentai.org" ? .eh : .ex
+                    return try SessionCookie(name: item.name, value: item.value, domain: item.domain,
+                        expires: item.name == "ipb_pass_hash" && expired.contains(site) ? expires : nil)
+                }
+                // Unrelated forum and narrower-path credentials never authenticate /uconfig.php.
+                let all = cookies + [try SessionCookie(name: "ipb_pass_hash", value: "fixture", domain: "forums.e-hentai.org", expires: expires),
+                                     try SessionCookie(name: "ipb_pass_hash", value: "fixture", domain: "e-hentai.org", path: "/g", expires: expires)]
+                try await manager.merge(all, scope: scope)
+                let transport = VerificationTransport([(200, configHTML, [:]), (200, configHTML, [:])])
+                try await manager.verify(using: LiveSessionVerifier(manager: manager, scope: scope, cookies: all,
+                    transport: transport, accountWide: true))
+                let checked = try await manager.snapshot()
+                XCTAssertEqual(checked.status, .authenticated)
+                let cancellations = Cancellations()
+                for site: Site in [.eh, .ex] {
+                    let session = AccountDownloadSession(manager: manager, site: site)
+                    let initial = try await session.current()
+                    XCTAssertTrue(initial.permitsNetwork)
+                    try await session.register(id: UUID(), scope: initial.scope) {
+                        _ = cancellations.sites.withLock { $0.insert(site) }
+                    }
+                }
+                cases.append(Case(manager: manager, expired: expired, selected: selected,
+                                  cancellations: cancellations, scope: checked.state.scope))
+            }
+        }
+        try await Task.sleep(for: .seconds(max(0, expires.timeIntervalSinceNow)))
+        for item in cases {
+            let manager = item.manager
+            let result = try await manager.snapshot()
+            XCTAssertEqual(result.state.scope, item.scope)
+            XCTAssertEqual(result.status, item.expired.contains(item.selected) ? .expired : .authenticated)
+            XCTAssertEqual(result.ehAuthenticated, !item.expired.contains(.eh))
+            XCTAssertEqual(item.cancellations.sites.withLock { $0 }, item.expired)
+            let selectedURL = SiteConfigurationEndpoint.url(for: item.selected)
+            let selectedHeader = try await manager.cookieHeader(url: selectedURL, scope: item.scope)
+            XCTAssertEqual(selectedHeader != nil, !item.expired.contains(item.selected))
+            // A preference response may prune expired cookies; this must not regrant that site.
+            if !item.expired.contains(item.selected) {
+                try await manager.merge([SessionCookie(name: "preference", value: "fixture", domain: selectedURL.host!)], scope: item.scope)
+            }
+            for site: Site in [.eh, .ex] {
+                let downloads = AccountDownloadSession(manager: manager, site: site)
+                let state = try await downloads.current()
+                XCTAssertEqual(state.permitsNetwork, !item.expired.contains(site))
+                if state.permitsNetwork {
+                    let header = try await downloads.cookieHeader(url: SiteConfigurationEndpoint.url(for: site), scope: state.scope)
+                    let offSite = try await downloads.cookieHeader(url: SiteConfigurationEndpoint.url(for: site == .eh ? .ex : .eh), scope: state.scope)
+                    XCTAssertNotNil(header)
+                    XCTAssertNil(offSite)
+                } else {
+                    do { _ = try await downloads.cookieHeader(url: SiteConfigurationEndpoint.url(for: site), scope: state.scope); XCTFail() }
+                    catch AppError.authenticationRequired {}
+                }
+            }
+            try await manager.logout()
+            do { _ = try await manager.cookieHeader(url: selectedURL, scope: item.scope); XCTFail() }
+            catch AppError.staleSession {}
+            let guest = try await manager.current()
+            let header = try await manager.cookieHeader(url: selectedURL, scope: guest.scope)
+            XCTAssertNil(header)
+            if item.expired == [.ex], item.selected == .eh {
+                let secondPair = try ["e-hentai.org", "exhentai.org"].flatMap { domain in
+                    [try SessionCookie(name: "ipb_member_id", value: "67890", domain: domain),
+                     try SessionCookie(name: "ipb_pass_hash", value: "second-fixture", domain: domain)]
+                }
+                try await manager.merge(secondPair, scope: guest.scope)
+                try await manager.verify(using: LiveSessionVerifier(manager: manager, scope: guest.scope, cookies: secondPair,
+                    transport: VerificationTransport([(200, configHTML, [:]), (200, configHTML, [:])]), accountWide: true))
+                let second = try await manager.snapshot()
+                XCTAssertNotEqual(second.state.scope.storage.accountID, item.scope.storage.accountID)
+                let available = await manager.availableDownloadSites(account: second.state.scope.storage.accountID)
+                let former = await manager.availableDownloadSites(account: item.scope.storage.accountID)
+                XCTAssertEqual(available, [.eh, .ex])
+                XCTAssertTrue(former.isEmpty)
+                let own = try await manager.cookieHeader(url: selectedURL, scope: second.state.scope)
+                XCTAssertTrue(own?.contains("ipb_member_id=67890") == true)
+                XCTAssertFalse(own?.contains("ipb_member_id=12345") == true)
+            }
         }
     }
 

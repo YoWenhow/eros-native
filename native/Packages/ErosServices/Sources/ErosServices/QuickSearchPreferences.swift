@@ -42,14 +42,63 @@ public struct QuickSearchPreset: Codable, Equatable, Identifiable, Sendable {
         self.defaults = defaults
     }
 
+    private static let empty = Data(#"{"version":1,"presets":[]}"#.utf8)
+
+    public enum EditError: Error {
+        case conflictingID
+    }
+
     public func load(account: AccountID) throws -> Snapshot {
-        guard let stored = defaults.object(forKey: key(account)) else {
-            return Snapshot(presets: [], damagedCount: 0)
+        try read(account).record.snapshot
+    }
+
+    @discardableResult public func save(terms: String, filters: SearchFilterSelection,
+                                        account: AccountID) throws -> QuickSearchPreset {
+        let candidate = try QuickSearchPreset(terms: terms, filters: filters)
+        let current = try read(account)
+        if let existing = current.record.snapshot.presets.first(where: { $0.terms == candidate.terms && $0.filters == candidate.filters }) {
+            return existing
         }
-        guard let data = stored as? Data else { throw ReadError.corrupt }
+        try write(current, keeping: Array(current.record.rows.indices), prepending: candidate, account: account)
+        return candidate
+    }
+
+    public func remove(_ id: UUID, account: AccountID) throws {
+        let current = try read(account)
+        guard let index = current.record.visible.first(where: { current.record.rows[$0].value?.id == id }) else { return }
+        guard !current.record.rows.indices.contains(where: { $0 != index && current.record.rows[$0].id == id }) else {
+            throw EditError.conflictingID
+        }
+        try write(current, keeping: current.record.rows.indices.filter { $0 != index }, account: account)
+    }
+
+    public func repair(account: AccountID) throws {
+        let current: (data: Data, record: Record)
         do {
-            let record = try JSONDecoder().decode(Record.self, from: data)
-            return Snapshot(presets: record.presets, damagedCount: record.damagedCount)
+            current = try read(account)
+        } catch ReadError.corrupt {
+            defaults.set(Self.empty, forKey: key(account))
+            return
+        }
+        if current.record.visible.count < current.record.rows.count {
+            try write(current, keeping: current.record.visible, account: account)
+        }
+    }
+
+    private func key(_ account: AccountID) -> String {
+        "native.quickSearch.presets." + account.value.uuidString
+    }
+
+    private func read(_ account: AccountID) throws -> (data: Data, record: Record) {
+        let data: Data
+        if let value = defaults.object(forKey: key(account)) {
+            guard let stored = value as? Data else { throw ReadError.corrupt }
+            data = stored
+        } else {
+            data = Self.empty
+        }
+        do {
+            return (data, try JSONDecoder().decode(Record.self, from: data))
         } catch ReadError.unsupportedVersion {
             throw ReadError.unsupportedVersion
         } catch {
@@ -57,72 +106,136 @@ public struct QuickSearchPreset: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    @discardableResult public func save(terms: String, filters: SearchFilterSelection,
-                                        account: AccountID) throws -> QuickSearchPreset {
-        let candidate = try QuickSearchPreset(terms: terms, filters: filters)
-        let current = try load(account: account).presets
-        if let existing = current.first(where: { $0.terms == candidate.terms && $0.filters == candidate.filters }) {
-            return existing
+    private func write(_ current: (data: Data, record: Record), keeping: [Int], prepending: QuickSearchPreset? = nil,
+                       account: AccountID) throws {
+        let array = try PresetArraySource(current.data, count: current.record.rows.count)
+        var output = Data(array.bytes[..<array.contents.lowerBound])
+        var needsComma = false
+        if let prepending {
+            output.append(try JSONEncoder().encode(prepending))
+            needsComma = true
         }
-        try write([candidate] + current, account: account)
-        return candidate
-    }
-
-    public func remove(_ id: UUID, account: AccountID) throws {
-        let current = try load(account: account).presets
-        let remaining = current.filter { $0.id != id }
-        if remaining.count != current.count { try write(remaining, account: account) }
-    }
-
-    public func repair(account: AccountID) throws {
-        let current: Snapshot
-        do {
-            current = try load(account: account)
-        } catch ReadError.corrupt {
-            try write([], account: account)
-            return
+        for index in keeping {
+            if needsComma { output.append(0x2C) }
+            output.append(contentsOf: array.bytes[array.rows[index]])
+            needsComma = true
         }
-        if current.damagedCount > 0 { try write(current.presets, account: account) }
+        output.append(contentsOf: array.bytes[array.contents.upperBound...])
+        defaults.set(try array.encoded(output), forKey: key(account))
     }
 
-    private func write(_ presets: [QuickSearchPreset], account: AccountID) throws {
-        defaults.set(try JSONEncoder().encode(Record(presets: presets)), forKey: key(account))
-    }
+    private struct Record: Decodable {
+        let rows: [Row]
+        let visible: [Int]
 
-    private func key(_ account: AccountID) -> String {
-        "native.quickSearch.presets." + account.value.uuidString
-    }
-
-    private struct Record: Codable {
-        private static let currentVersion = 1
-        let version: Int
-        let presets: [QuickSearchPreset]
-        let damagedCount: Int
+        var snapshot: Snapshot {
+            Snapshot(presets: visible.compactMap { rows[$0].value }, damagedCount: rows.count - visible.count)
+        }
 
         enum CodingKeys: String, CodingKey { case version, presets }
 
-        init(presets: [QuickSearchPreset]) {
-            version = Self.currentVersion
-            self.presets = presets
-            damagedCount = 0
-        }
-
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            version = try container.decode(Int.self, forKey: .version)
-            guard version == Self.currentVersion else { throw ReadError.unsupportedVersion }
-            let entries = try container.decode([DecodedPreset].self, forKey: .presets)
+            guard try container.decode(Int.self, forKey: .version) == 1 else { throw ReadError.unsupportedVersion }
+            let entries = try container.decode([Row].self, forKey: .presets)
             var ids = Set<UUID>()
-            presets = entries.compactMap(\.value).filter { ids.insert($0.id).inserted }
-            damagedCount = entries.count - presets.count
+            rows = entries
+            visible = entries.indices.filter { index in
+                guard let preset = entries[index].value else { return false }
+                return ids.insert(preset.id).inserted
+            }
         }
 
-        private struct DecodedPreset: Decodable {
+        struct Row: Decodable {
             let value: QuickSearchPreset?
+            let id: UUID?
+            private enum Keys: CodingKey { case id }
 
             init(from decoder: any Decoder) {
                 value = try? QuickSearchPreset(from: decoder)
+                id = value?.id ?? (try? decoder.container(keyedBy: Keys.self).decode(UUID.self, forKey: .id))
             }
+        }
+    }
+
+    /// The decoder has already validated the document. Locate its array boundaries so that
+    /// editing one row never re-encodes another row's unknown fields or numeric literals.
+    private struct PresetArraySource {
+        let bytes: [UInt8]
+        let contents: Range<Int>
+        let rows: [Range<Int>]
+        private let encoding: String.Encoding
+
+        func encoded(_ utf8: Data) throws -> Data {
+            if encoding == .utf8 { return utf8 }
+            guard let output = String(decoding: utf8, as: UTF8.self).data(using: encoding) else { throw ReadError.corrupt }
+            return output
+        }
+
+        init(_ data: Data, count: Int) throws {
+            // The app writes UTF-8. JSONDecoder can also read older, externally encoded JSON.
+            if data.contains(0) {
+                let encodings: [String.Encoding] = [.utf32BigEndian, .utf32LittleEndian, .utf16BigEndian, .utf16LittleEndian]
+                let whitespace = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
+                guard let (format, text) = encodings.lazy.compactMap({ format in
+                    String(data: data, encoding: format).map { (format, $0) }
+                }).first(where: { _, text in !text.contains("\0") && text.trimmingCharacters(in: whitespace).first == "{" })
+                else { throw ReadError.corrupt }
+                encoding = format
+                bytes = Array(text.utf8)
+            } else {
+                encoding = .utf8
+                bytes = Array(data)
+            }
+
+            let start = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
+            let object = try Self.interior(bytes, range: start..<bytes.count, opening: 0x7B, closing: 0x7D)
+            var found: Range<Int>?
+            for member in Self.split(bytes, range: object, at: 0x2C) {
+                let pair = Self.split(bytes, range: member, at: 0x3A)
+                guard pair.count == 2 else { throw ReadError.corrupt }
+                if try JSONDecoder().decode(String.self, from: Data(bytes[pair[0]])) == "presets" {
+                    guard found == nil else { throw ReadError.corrupt }
+                    found = try Self.interior(bytes, range: pair[1], opening: 0x5B, closing: 0x5D)
+                }
+            }
+            guard let found else { throw ReadError.corrupt }
+            contents = found
+            rows = count == 0 ? [] : Self.split(bytes, range: found, at: 0x2C)
+            guard rows.count == count else { throw ReadError.corrupt }
+        }
+
+        private static func interior(_ bytes: [UInt8], range: Range<Int>, opening: UInt8, closing: UInt8) throws -> Range<Int> {
+            guard let first = range.first(where: { bytes[$0] > 0x20 }),
+                  let last = range.last(where: { bytes[$0] > 0x20 }),
+                  bytes[first] == opening, bytes[last] == closing else { throw ReadError.corrupt }
+            return (first + 1)..<last
+        }
+
+        private static func split(_ bytes: [UInt8], range: Range<Int>, at separator: UInt8) -> [Range<Int>] {
+            var parts: [Range<Int>] = []
+            var start = range.lowerBound, depth = 0
+            var quoted = false, escaped = false
+            for index in range {
+                let byte = bytes[index]
+                if quoted {
+                    if escaped { escaped = false }
+                    else if byte == 0x5C { escaped = true }
+                    else if byte == 0x22 { quoted = false }
+                } else {
+                    switch byte {
+                    case 0x22: quoted = true
+                    case 0x5B, 0x7B: depth += 1
+                    case 0x5D, 0x7D: depth -= 1
+                    case separator where depth == 0:
+                        parts.append(start..<index)
+                        start = index + 1
+                    default: break
+                    }
+                }
+            }
+            parts.append(start..<range.upperBound)
+            return parts
         }
     }
 }

@@ -307,15 +307,17 @@ import ErosServices
             return
         }
         guard motion.isSettling, settlementFrames == nil else { return }
-        let link = NativeScrollFrames.observe(self) { $0.advanceSettlement() }
+        let link = NativeScrollFrames.observe(self) { owner, link in
+            owner.advanceSettlement(to: link.targetTimestamp)
+        }
         let maximum = Float(viewport.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
         link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maximum), maximum: maximum, preferred: maximum)
         settlementFrames = link
     }
 
-    private func advanceSettlement() {
+    private func advanceSettlement(to presentationTime: CFTimeInterval) {
         guard canInteract else { stopSettlementFrames(); return }
-        let index = motion.advance(to: CACurrentMediaTime())
+        let index = motion.advance(to: presentationTime)
         renderMotion()
         if let index {
             stopSettlementFrames()

@@ -3,6 +3,7 @@ import ErosCore
 
 struct ImageTransferProgressView: View {
     let owner: TransferOwner
+    let loadStartedAt: TimeInterval
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var pageNumber: String {
@@ -12,7 +13,7 @@ struct ImageTransferProgressView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-            let progress = TransferProgress.shared.snapshot(owner: owner)
+            let progress = TransferProgress.shared.snapshot(owner: owner, finishedSince: loadStartedAt)
             let fraction = progress.received > 0 && !progress.isEstimated ? progress.fraction : nil
             // Only the track participates in layout. Neither label may move
             // its midpoint when the page number or percentage changes width.
@@ -51,14 +52,13 @@ private struct ReaderLoadingTrack: View {
                 if let fraction {
                     Capsule().fill(.tint)
                         .frame(width: geometry.size.width * min(1, max(0, fraction)))
+                } else if reduceMotion {
+                    Capsule().fill(.tint)
+                        .frame(width: geometry.size.width * 0.3)
+                        .offset(x: geometry.size.width * 0.35)
                 } else {
-                    TimelineView(.animation(paused: reduceMotion)) { context in
-                        let phase = reduceMotion ? 0.5 : context.date.timeIntervalSinceReferenceDate
-                            .truncatingRemainder(dividingBy: 1.1) / 1.1
-                        Capsule().fill(.tint)
-                            .frame(width: geometry.size.width * 0.3)
-                            .offset(x: geometry.size.width * (1.3 * phase - 0.3))
-                    }
+                    ReaderLoadingSweep()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
                 }
             }
             .clipShape(Capsule())
@@ -69,8 +69,10 @@ private struct ReaderLoadingTrack: View {
 
 @MainActor final class ReaderTransferOverlay:UIView {
     private let content:UIView
-    init(owner:TransferOwner) {
-        content=UIHostingConfiguration { ImageTransferProgressView(owner:owner) }.margins(.all,0).makeContentView()
+    init(owner: TransferOwner, loadStartedAt: TimeInterval) {
+        content = UIHostingConfiguration {
+            ImageTransferProgressView(owner: owner, loadStartedAt: loadStartedAt)
+        }.margins(.all, 0).makeContentView()
         super.init(frame:.zero)
         isUserInteractionEnabled=false;backgroundColor = .clear
         content.backgroundColor = .clear;addSubview(content)

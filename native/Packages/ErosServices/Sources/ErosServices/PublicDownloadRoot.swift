@@ -9,6 +9,7 @@ import Glibc
 
 public struct PublicDownloadRoot: Sendable {
     private let layout: StorageLayout
+    let registrationID: UUID
     private let identity: DownloadStorageFiles.DirectoryIdentity
     private let originalPages: [String: DownloadStorageFiles.Entry]
     private let originalReceipts: [UUID: DownloadStorageFiles.Entry]
@@ -51,9 +52,10 @@ public struct PublicDownloadRoot: Sendable {
         }
     }
 
-    init(layout: StorageLayout, identity: DownloadStorageFiles.DirectoryIdentity,
+    init(layout: StorageLayout, registrationID: UUID, identity: DownloadStorageFiles.DirectoryIdentity,
          manifest: DownloadStorageFiles.Manifest, lease: StorageLease?) {
         self.layout = layout
+        self.registrationID = registrationID
         self.identity = identity
         originalPages = Dictionary(uniqueKeysWithValues: manifest.entries.filter { $0.index != nil }.map { entry in
             ("\(entry.jobID.uuidString)/\(entry.name)", entry)
@@ -64,6 +66,7 @@ public struct PublicDownloadRoot: Sendable {
     }
 
     var directory: URL { layout.documentsDownloads }
+    var deletionJournal: URL { layout.applicationSupport.appendingPathComponent("ErosDownloadDeletions-v1") }
 
     /// Each observer can cancel independently. A writer's failed check also
     /// wakes foreground recovery when Files sends no presenter callback.

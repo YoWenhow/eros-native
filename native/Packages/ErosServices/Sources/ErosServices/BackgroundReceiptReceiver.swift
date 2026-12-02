@@ -21,11 +21,48 @@ public actor BackgroundReceiptReceiver {
         self.storageLease = storageLease
         self.publicRoot = publicRoot
     }
+    /// Register the live attempt before entering this method. A prior ACK is represented
+    /// by SQLite and the published bytes; an ACK during submission revokes that live attempt.
+    public func loadUnlessCommitted(ticket: BackgroundTransferTicket,
+        transfer: @Sendable () async throws -> Data) async throws -> Data {
+        if let bytes = try await committedBytes(ticket) { return bytes }
+        do { return try await transfer() }
+        catch is CancellationError {
+            try Task.checkCancellation()
+            if let bytes = try await committedBytes(ticket) { return bytes }
+            throw CancellationError()
+        }
+    }
+
+    private func committedBytes(_ ticket: BackgroundTransferTicket) async throws -> Data? {
+        try Task.checkCancellation()
+        try storageLease?.admit()
+        defer { storageLease?.finish() }
+        guard let page = try await database.committedDisplayPage(jobID: ticket.jobID, scope: ticket.storage,
+            generation: ticket.generation, index: ticket.index) else { return nil }
+        let relative = "\(ticket.jobID.uuidString)/\(ticket.index.value).img"
+        guard page.relativePath?.value == relative else { return nil }
+        try publicRoot?.check()
+        let file = root.appendingPathComponent(relative)
+        guard file.resolvingSymlinksInPath().path == file.path,
+              let bytes = try? StorageDocuments.read(file, maximumBytes: ImagePipeline.maximumBytes),
+              bytes.count == page.size?.value else { return nil }
+        let matches = publicRoot?.matches(bytes, page: page)
+            ?? (page.contentDigest.map { $0 == DownloadStorageFiles.digest(bytes) } ?? false)
+        guard matches, (try? validate(bytes)) != nil else { return nil }
+        try publicRoot?.check()
+        try storageLease?.check()
+        return bytes
+    }
+
     @discardableResult public func accept(ticket: BackgroundTransferTicket,bytes: Data) async throws -> DownloadSnapshot {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         guard !bytes.isEmpty,bytes.count<=ImagePipeline.maximumBytes else{throw AppError.unsupportedContent};try validate(bytes)
         guard let stored=try await database.backgroundReceiptSnapshot(jobID:ticket.jobID,scope:ticket.storage),ticket.isCurrent(in:stored) else{throw AppError.staleSession}
+        // A killed foreground delete may have detached this still-live job before SQLite rolled back.
+        try await DownloadFileDeletion(root: root, publicRoot: publicRoot).recover(owner: ticket.storage.accountID,
+            jobID: ticket.jobID, database: database, lease: storageLease)
         let digest=try await imageBlocks?.digest(bytes)
         let blocked: Bool
         if let imageBlocks,let digest {blocked=try await imageBlocks.match(digest:digest,owner:ticket.storage.accountID) != nil}else{blocked=false}

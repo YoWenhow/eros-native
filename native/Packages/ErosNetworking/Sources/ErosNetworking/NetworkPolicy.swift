@@ -96,6 +96,24 @@ public struct NetworkPolicy: Sendable {
         }
     }
 
+    public static let maximumPreviewBytes = 12 * 1024 * 1024
+
+    /// Choose the bound from the validated request, before inspecting any response or MIME type.
+    func maximumForegroundBytes(for request: HTTPRequest, at url: URL) -> Int {
+        let accept = request.headers.first { $0.key.lowercased() == "accept" }?.value.lowercased() ?? ""
+        if accept.hasPrefix("image/") { return Self.maximumPreviewBytes }
+        if url.path == SiteConfigurationEndpoint.path || url == AccountOverviewEndpoint.quota ||
+            url == AccountOverviewEndpoint.gp || url == AccountOverviewEndpoint.hath || isForumProfile(url) {
+            return 2_000_000
+        }
+        if url.path == "/archiver.php" { return 2 * 1024 * 1024 }
+        if url.path == "/api.php", isGalleryTitleEndpoint(url, scope: request.scope),
+           GalleryTitleAPI.usesTitleMethod(request) { return 2 * 1024 * 1024 }
+        if url.path == "/api.php" || accept.hasPrefix("application/json") { return 1024 * 1024 }
+        // My Tags and MPV directories admit up to 8 MiB. General gallery HTML uses the same ceiling.
+        return 8 * 1024 * 1024
+    }
+
     public func validate(_ request: HTTPRequest) throws {
         let media = request.headers.first { $0.key.lowercased() == "accept" }?.value.hasPrefix("image/") == true
         try validate(request.url,scope: request.scope,allowMedia: media)

@@ -14,4 +14,8 @@ cp xtool/ErosNative.ipa "dist/$configuration/ErosNative-unsigned.ipa"
 sha256sum "dist/$configuration/ErosNative-unsigned.ipa" > "dist/$configuration/SHA256SUMS"
 cat "dist/$configuration/verification.json"
 
-python3 scripts/write-build-manifest.py "$configuration"
+manifest_args=()
+if [[ -n "${2:-}" ]]; then manifest_args=(--snapshot-manifest "$2"); fi
+python3 scripts/write-build-manifest.py "$configuration" "${manifest_args[@]}"
+python3 scripts/audit-distribution.py "dist/$configuration/ErosNative-unsigned.ipa" \
+    --build-manifest "dist/$configuration/build-manifest.json" > "dist/$configuration/distribution.json"

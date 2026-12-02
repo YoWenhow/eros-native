@@ -87,8 +87,12 @@ public actor MyTagsWriteService {
                 post=try builder.myTagsUpdate(action,scope:scope,api:parser.api(source,scope:scope))
             case .add,.remove: post=try builder.myTagsForm(action,scope:scope,form:parser.form(source,scope:scope))
             }
-            if case .add = action { try await store.rememberTagIDs(beforeIDs, for: step, scope: scope) }
-            try await check(scope);try client.classifier.policy.validate(post);try Task.checkCancellation()
+            try client.classifier.policy.validate(post)
+            try await check(scope)
+            let baseline: Set<String>?
+            if case .add = action { baseline = beforeIDs } else { baseline = nil }
+            try await store.markDispatch(step, previousTagIDs: baseline, scope: scope)
+            try await check(scope)
             dispatched=true
             let reply=try await client.transport.send(request:post)
             guard reply.requestID==post.id,reply.scope==scope,reply.finalURL==post.url else { throw AppError.staleSession }
@@ -129,7 +133,7 @@ public actor MyTagsWriteService {
             else { state = .unknown;reason = .unconfirmed }
         }
         var batch=MyTagsMutationBatch(id:batchID,generation:scope.generation,steps:[step])
-        do { batch=try await store.finish(batchID:batchID,step:step,state:state,reason:reason,latest:latest,scope:scope) }
+        do { batch=try await store.finish(batchID:batchID,step:step,state:state,reason:reason,latest:latest,scope:scope,dispatched:dispatched) }
         catch { if let i=batch.steps.firstIndex(where:{$0.id==stepID}) { batch.steps[i].state=dispatched ? .unknown : .rejected;batch.steps[i].reason = .unconfirmed } }
         if batch.steps.first(where:{$0.id==stepID})?.state == .confirmed,(try? await sessions.current().scope)==scope { await signal.confirmed(scope:scope.storage) }
         return MyTagsWriteResult(batch:batch,snapshot:snapshot,cacheSaveFailed:cacheFailed)

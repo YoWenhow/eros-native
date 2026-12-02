@@ -432,7 +432,7 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         if journal.version != previousVersion {
             try control.write(JSONEncoder().encode(journal), to: journalURL)
         }
-        return PublicDownloadRoot(layout: layout, identity: identity, manifest: manifest, lease: lease)
+        return PublicDownloadRoot(layout: layout, registrationID: id, identity: identity, manifest: manifest, lease: lease)
     }
 
     private static func validatePublishedDirectory(in layout: StorageLayout, journal: inout Journal) throws

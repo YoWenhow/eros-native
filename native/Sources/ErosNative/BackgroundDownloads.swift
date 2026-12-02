@@ -36,6 +36,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     func parkForMaintenance() {
         lock.lock()
         receiptRoute = nil
+        admissions = BackgroundTransferAdmissions()
         let parked = Array(waiters.values)
         waiters.removeAll()
         lock.unlock()
@@ -56,7 +57,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     private var events = BackgroundSessionEvents()
     private var session: URLSession?
     private var storageFailed = false
-    private var cancelled: Set<String> = []
+    private var admissions = BackgroundTransferAdmissions()
     private let policy = ImagePipeline.productionPolicy
     private var probeArmed = false
     private var probeTask: URLSessionDownloadTask?
@@ -197,6 +198,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         catch { storageFailed = true; throw error }
         records = recovered
         for ticket in retired {
+            admissions.retire(ticket)
             try? inbox.remove(ticket)
             waiters.removeValue(forKey: ticket.key)?.resume(throwing: AppError.staleSession)
         }
@@ -211,7 +213,22 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             else if task.state == .suspended { task.resume() }
         }
     }
-    func load(ticket: BackgroundTransferTicket, document: ReaderDocument, index: PageIndex, resolver: LiveImagePageResolver, sessions: any SessionProvider, gate: DownloadDispatchGate, lease: StorageLease, reason: ImageResolutionReason) async throws -> Data {
+    func load(ticket: BackgroundTransferTicket, document: ReaderDocument, index: PageIndex, resolver: LiveImagePageResolver, sessions: any SessionProvider, gate: DownloadDispatchGate, lease: StorageLease, receipts: BackgroundReceiptReceiver, reason: ImageResolutionReason) async throws -> Data {
+        let attempt = try lock.withLock {
+            try checkDelivery(lease)
+            return try admissions.begin(ticket)
+        }
+        defer { lock.withLock { _ = admissions.end(attempt) } }
+        return try await receipts.loadUnlessCommitted(ticket: ticket) {
+            try await self.loadAdmitted(attempt, document: document, index: index, resolver: resolver,
+                sessions: sessions, gate: gate, lease: lease, reason: reason)
+        }
+    }
+
+    private func loadAdmitted(_ attempt: BackgroundTransferAdmissions.Attempt, document: ReaderDocument,
+        index: PageIndex, resolver: LiveImagePageResolver, sessions: any SessionProvider, gate: DownloadDispatchGate,
+        lease: StorageLease, reason: ImageResolutionReason) async throws -> Data {
+        let ticket = attempt.ticket
         let refresh = reason != .initial
         var phase: StaticString = "inbox"
         do {
@@ -221,7 +238,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             }
             let scope=document.scope
             try await requireDispatch(scope: scope, ticket: ticket, sessions: sessions, gate: gate)
-            if refresh { try discardFailedTransfer(ticket, lease: lease) }
+            if refresh { try discardFailedTransfer(attempt, lease: lease) }
             phase = "catalogue"
             let resolutionPhase: StaticString
             switch reason {
@@ -244,7 +261,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             await ReaderLog.record(.backgroundResolved, request: ticket.jobID, url: image.url, pageIndex: index.value)
             let admission = try BackgroundImageAdmission(resolution: resolution, ticket: ticket, policy: policy)
             phase = "submitOrTransfer"
-            return try await transfer(admission, scope: scope, gate: gate, lease: lease)
+            return try await transfer(admission, attempt: attempt, scope: scope, gate: gate, lease: lease)
         } catch {
             let cause: any Error
             if let transfer = error as? PageDownloadTransferFailure { cause = transfer.cause }
@@ -270,9 +287,13 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     }
 
     // Retry changes URL/task identity but never revives a cancelled ticket.
-    private func discardFailedTransfer(_ ticket: BackgroundTransferTicket, lease: StorageLease) throws {
+    private func discardFailedTransfer(_ attempt: BackgroundTransferAdmissions.Attempt, lease: StorageLease) throws {
+        let ticket = attempt.ticket
         lock.lock()
-        do { try checkDelivery(lease) }
+        do {
+            try checkDelivery(lease)
+            guard admissions.contains(attempt) else { throw CancellationError() }
+        }
         catch { lock.unlock(); throw error }
         releaseRestoredDisplayLease(ticket.key)
         let taskID = records.removeValue(forKey: ticket.key)?.taskID
@@ -282,7 +303,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         lock.unlock()
         if let taskID { session?.getAllTasks { tasks in tasks.filter { $0.taskIdentifier == taskID }.forEach { $0.cancel() } } }
     }
-    private func transfer(_ admission: BackgroundImageAdmission, scope: SessionScope, gate: DownloadDispatchGate, lease: StorageLease) async throws -> Data {
+    private func transfer(_ admission: BackgroundImageAdmission, attempt: BackgroundTransferAdmissions.Attempt, scope: SessionScope, gate: DownloadDispatchGate, lease: StorageLease) async throws -> Data {
         let ticket = admission.ticket
         try Task.checkCancellation()
         return try await withTaskCancellationHandler {
@@ -290,13 +311,13 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                 Task {
                     do {
                         try await gate.submit(scope: scope, ticket: ticket) {
-                            self.start(admission, lease: lease, continuation: continuation)
+                            self.start(admission, attempt: attempt, lease: lease, continuation: continuation)
                         }
                     }
                     catch {continuation.resume(throwing:error)}
                 }
             }
-        } onCancel: { self.cancel(ticket, lease: lease) }
+        } onCancel: { self.finishTransfer(ticket, cancelling: attempt, lease: lease) }
     }
     private func completed(ticket: BackgroundTransferTicket, lease: StorageLease) throws -> Data? {
         lock.lock(); defer { lock.unlock() }
@@ -304,12 +325,12 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         guard records[ticket.key]?.complete == true else { return nil }
         return try inbox.read(ticket)
     }
-    private func start(_ admission: BackgroundImageAdmission, lease: StorageLease, continuation: CheckedContinuation<Data, any Error>) {
+    private func start(_ admission: BackgroundImageAdmission, attempt: BackgroundTransferAdmissions.Attempt, lease: StorageLease, continuation: CheckedContinuation<Data, any Error>) {
         let ticket = admission.ticket
         lock.lock(); defer { lock.unlock() }
         do {
             try checkDelivery(lease)
-            guard !cancelled.contains(ticket.key) else { throw CancellationError() }
+            guard admissions.contains(attempt) else { throw CancellationError() }
             guard !storageFailed else { throw AppError.storageFull }
             guard let session, waiters[ticket.key] == nil else { throw AppError.invalidInput }
             if records[ticket.key]?.complete == true { continuation.resume(returning: try inbox.read(ticket)); return }
@@ -333,12 +354,17 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             task.resume()
         } catch { continuation.resume(throwing: error) }
     }
-    private func cancel(_ ticket: BackgroundTransferTicket, lease: StorageLease) {
+    private func finishTransfer(_ ticket: BackgroundTransferTicket, cancelling attempt: BackgroundTransferAdmissions.Attempt?, lease: StorageLease) {
         lock.lock()
         guard (try? checkDelivery(lease)) != nil else { lock.unlock(); return }
+        if let attempt {
+            guard admissions.end(attempt) else { lock.unlock(); return }
+        } else {
+            // Durable acknowledgement also retires a competing, still-resolving load.
+            admissions.retire(ticket)
+        }
         TransferProgress.shared.finish(id:"download:"+ticket.key)
         if probeKey == ticket.key { probeTask = nil; probeKey = nil; probeBackground = false; probeMessage = "未完成：任务已取消或切换，请重新启用" }
-        cancelled.insert(ticket.key)
         releaseRestoredDisplayLease(ticket.key)
         let taskID = records.removeValue(forKey: ticket.key)?.taskID
         let waiter = waiters.removeValue(forKey: ticket.key)
@@ -348,7 +374,9 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         waiter?.resume(throwing: CancellationError())
         if let taskID { session?.getAllTasks { tasks in tasks.filter { $0.taskIdentifier == taskID }.forEach { $0.cancel() } } }
     }
-    func acknowledge(_ ticket: BackgroundTransferTicket, lease: StorageLease) { cancel(ticket, lease: lease) }
+    func acknowledge(_ ticket: BackgroundTransferTicket, lease: StorageLease) {
+        finishTransfer(ticket, cancelling: nil, lease: lease)
+    }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         if totalBytesWritten > ImagePipeline.maximumBytes || totalBytesExpectedToWrite > ImagePipeline.maximumBytes { downloadTask.cancel(); return }
         lock.lock()
