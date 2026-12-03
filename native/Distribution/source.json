@@ -1,0 +1,51 @@
+{
+  "name": "Eros Native",
+  "identifier": "org.erosnative.source",
+  "website": "https://github.com/YoWenhow/eros-native",
+  "iconURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Resources/AppIcon.png",
+  "apps": [
+    {
+      "name": "Eros Native",
+      "bundleIdentifier": "org.erosnative.app",
+      "developerName": "YoWenhow",
+      "localizedDescription": "面向 iPhone 的 Eros FE 原生客户端，支持画廊浏览、搜索、阅读、收藏及下载。",
+      "iconURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Resources/AppIcon.png",
+      "versions": [
+        {
+          "version": "0.40",
+          "buildVersion": "304",
+          "date": "2026-12-03T18:16:54Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build304/ErosNative-0.40-Build304-unsigned.ipa",
+          "size": 32366331,
+          "minOSVersion": "27.0",
+          "sha256": "faf603566bd0d6668e25ecccf9e467594f2d099b89fa72e3dc03193495a2f293"
+        },
+        {
+          "version": "0.30",
+          "buildVersion": "300",
+          "date": "2026-12-02T20:56:53Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build300/ErosNative-0.30-Build300-unsigned.ipa",
+          "size": 31101083,
+          "minOSVersion": "27.0",
+          "sha256": "95a74600d5e52b699c2b6f190c8cdc13e0cc67af72aec04ab32de83e46d28c60"
+        },
+        {
+          "version": "0.30",
+          "buildVersion": "296",
+          "date": "2026-12-01T17:52:16Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build296/ErosNative-0.30-Build296-unsigned.ipa",
+          "size": 33171067,
+          "minOSVersion": "27.0",
+          "sha256": "f4bbdd43462f23549ba51ccb0d67e0375643dcd462bb44ff1077111bfa7eac60"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSFaceIDUsageDescription": "启用应用锁后，用于解锁本机的 Eros Native。",
+          "NSPhotoLibraryAddUsageDescription": "仅在你点击保存当前页时，将该图片添加到相册。"
+        }
+      }
+    }
+  ]
+}

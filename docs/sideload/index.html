@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Eros Native 软件源</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 38rem; margin: 0 auto; padding: clamp(1rem, 5vw, 2.5rem); line-height: 1.55; }
+    h1, h2 { line-height: 1.18; }
+    nav { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-block: 1rem; }
+    section { display: none; padding-block: .8rem 1.3rem; border-block: 1px solid GrayText; }
+    section:target { display: block; }
+    .launch { display: inline-block; padding: .65rem .9rem; border-radius: .55rem; background: #174cb6; color: white; text-decoration: none; }
+    :focus-visible { outline: 2px solid LinkText; outline-offset: 4px; }
+    code { display: block; overflow-wrap: anywhere; font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Eros Native 软件源</h1>
+    <nav aria-label="选择侧载客户端">
+      <a href="#altstore-classic">AltStore Classic</a>
+      <a href="#sidestore">SideStore</a>
+      <a href="#feather">Feather</a>
+    </nav>
+    <section id="altstore-classic" aria-labelledby="altstore-heading">
+      <h2 id="altstore-heading">AltStore Classic</h2>
+      <a class="launch" href="altstore-classic://source?url=https%3A%2F%2Fraw.githubusercontent.com%2FYoWenhow%2Feros-native%2Fmain%2Fnative%2FDistribution%2Fsource.json">在 AltStore Classic 中添加</a>
+    </section>
+    <section id="sidestore" aria-labelledby="sidestore-heading">
+      <h2 id="sidestore-heading">SideStore</h2>
+      <a class="launch" href="sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2FYoWenhow%2Feros-native%2Fmain%2Fnative%2FDistribution%2Fsource.json">在 SideStore 中添加</a>
+    </section>
+    <section id="feather" aria-labelledby="feather-heading">
+      <h2 id="feather-heading">Feather</h2>
+      <a class="launch" href="feather://source/https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json">在 Feather 中添加</a>
+    </section>
+    <h2>手动添加</h2>
+    <p>复制下面的地址，在侧载客户端的软件源页面粘贴并确认。</p>
+    <code>https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json</code>
+  </main>
+</body>
+</html>
