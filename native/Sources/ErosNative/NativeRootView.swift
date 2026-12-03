@@ -13,17 +13,33 @@ struct NativeRootView: View {
     @ObservedObject private var preferences = PreferencesStore.shared
     @State private var incomingURL: String?
     @Environment(\.scenePhase) private var privacyPhase
+    @ObservedObject private var privacy = PrivacyController.shared
+
+    private var keepsScreenAwake: Bool {
+        preferences.value.keepsScreenAwake && privacyPhase == .active && !privacy.locked
+    }
+
     var body: some View {
         NativeTabShell(sessionManager: app.sessionManager, incomingURL: $incomingURL)
-            .preferredColorScheme(preferences.colorScheme)
-            .background(PrivacyWindowBridge().frame(width: 0, height: 0))
+            .background {
+                NativeWindowAppearanceBridge(theme: preferences.value.theme)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
             .background {
                 NativeFrameRateBridge(prefers120Hz: preferences.value.prefer120Hz, sceneIsActive: privacyPhase == .active)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in PrivacyController.shared.phase(.inactive) }
-            .onChange(of: privacyPhase, initial: true) { _, phase in PrivacyController.shared.phase(phase) }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                UIApplication.shared.isIdleTimerDisabled = false
+                privacy.phase(.inactive)
+            }
+            .onChange(of: privacyPhase, initial: true) { _, phase in privacy.phase(phase) }
+            .onChange(of: keepsScreenAwake, initial: true) { _, enabled in
+                UIApplication.shared.isIdleTimerDisabled = enabled
+            }
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
             .onOpenURL { incomingURL = $0.absoluteString }
     }
 }
@@ -244,12 +260,14 @@ struct NativeTabShell: View {
                             }
                         }
                         Section("关于") {
-                            NavigationLink {
-                                AppLogSettingsView()
-                            } label: {
+                            NavigationLink(value: OnlineRoute.appLogs) {
                                 RootMenuLabel("应用日志", symbol: "doc.text.fill", color: .brown)
                             }
-                            LabeledContent("版本",value: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") + " · Build " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))
+                            NavigationLink {
+                                AppAboutView()
+                            } label: {
+                                RootMenuLabel("关于应用", symbol: "info.circle.fill", color: .blue)
+                            }
                         }
                     }.navigationTitle("设置").nativeTabPage(isRoot: true).onDisappear{linkOpeners[3].cancel()}
                         .navigationDestination(for: OnlineRoute.self) { OnlineRouteHost(route:$0,model:online,navigation:navigation,tab:3) }
@@ -270,7 +288,7 @@ struct NativeTabShell: View {
                 guard preferences.value.readsClipboard, !readingPage, !privacy.locked, online.canRequestNetwork,
                       !linkOpeners[selectedTab].busy,
                       let target=foregroundClipboard.take(candidate) else{return}
-                linkOpeners[selectedTab].open(target, source: .clipboard)
+                linkOpeners[selectedTab].open(target)
             } close:{foregroundClipboard.suppress()}
         )
     }
@@ -481,8 +499,9 @@ struct NativeTabShell: View {
         .task(id:pendingLink?.id) {
             guard let pending=pendingLink else{return}
             defer {if pendingLink?.id==pending.id {pendingLink=nil}}
+            guard !privacy.locked else { return }
             if !online.canRequestNetwork {await online.start()}
-            guard !Task.isCancelled,selectedTab==pending.tab,
+            guard !Task.isCancelled, !privacy.locked, selectedTab==pending.tab,
                   navigation.paths[pending.tab]==pending.path,
                   online.profileNavigationGeneration==pending.generation else{return}
             linkOpeners[pending.tab].url(pending.value)
@@ -535,7 +554,12 @@ struct NativeTabShell: View {
         }
         .onChange(of: online.state?.scope) { old, _ in
             clearRootSearchSheet()
-            if old != nil { navigation.reset(); foregroundClipboard.suppress() }
+            if old != nil {
+                navigation.reset()
+                pendingLink = nil
+                linkOpeners.forEach { $0.cancel() }
+                foregroundClipboard.suppress()
+            }
         }
         .onChange(of: online.preparationError) { _,value in
             if value != nil {navigation.resetOnlinePaths()}

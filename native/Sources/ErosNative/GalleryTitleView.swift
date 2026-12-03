@@ -9,16 +9,18 @@ extension EnvironmentValues {
 struct GalleryTitleView<Content: View>: View {
     let summary: GallerySummary
     let scope: SessionScope
+    private let loadsMissingTitles: Bool
     @ViewBuilder var content: (String, GallerySourceTitles?) -> Content
 
     init(summary: GallerySummary, scope: SessionScope, @ViewBuilder content: @escaping (String) -> Content) {
         self.init(summary: summary, scope: scope, titleAndSource: { title, _ in content(title) })
     }
 
-    init(summary: GallerySummary, scope: SessionScope,
+    init(summary: GallerySummary, scope: SessionScope, loadsMissingTitles: Bool = true,
          @ViewBuilder titleAndSource: @escaping (String, GallerySourceTitles?) -> Content) {
         self.summary = summary
         self.scope = scope
+        self.loadsMissingTitles = loadsMissingTitles
         content = titleAndSource
     }
 
@@ -39,8 +41,8 @@ struct GalleryTitleView<Content: View>: View {
             preferred: preferences.value.galleryTitleStyle, showsSubtitle: false).primary
 
         content(title, sourceTitles)
-            .task(id: summary.sourceTitles == nil ? request : nil) {
-                guard summary.sourceTitles == nil, let request, let lookup, loaded?.request != request,
+            .task(id: loadsMissingTitles && summary.sourceTitles == nil ? request : nil) {
+                guard loadsMissingTitles, summary.sourceTitles == nil, let request, let lookup, loaded?.request != request,
                       let titles = await lookup.titles(for: request.reference, scope: request.scope),
                       !Task.isCancelled else { return }
                 loaded = (request, titles)

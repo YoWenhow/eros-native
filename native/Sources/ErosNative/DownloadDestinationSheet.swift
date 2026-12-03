@@ -107,7 +107,7 @@ struct DownloadDestinationSheet: View {
             }
         }
         .downloadReaderCover($reader, coordinator: coordinator, database: database, sessions: sessions, scope: scope)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
     private func showDownloadDetail(_ id: UUID, item: DownloadLibraryItem?, source: DetailTransitionSource) {

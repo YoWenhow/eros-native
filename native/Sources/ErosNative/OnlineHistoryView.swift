@@ -23,7 +23,7 @@ struct OnlineHistoryView: View {
         let hiddenCount = history.items.filter { item in rules.decision(item.summary, account: history.scope.storage.accountID).hidden }.count
         let visibleItems = history.items.filter { showHidden || !rules.decision($0.summary, account: history.scope.storage.accountID).hidden }
         let rowStatuses = galleryDownloads.rowStatuses(scope: history.scope)
-        List {
+        GalleryCollectionList(source: history.scope) { presentation, viewport in
             LocalRuleListHeader(account: history.scope.storage.accountID, hidden: hiddenCount, showHidden: $showHidden)
             if galleryDownloads.isUnavailable(scope: history.scope) {
                 GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).background(NativeMainScrollAnchor())
@@ -34,41 +34,74 @@ struct OnlineHistoryView: View {
                     Button("重试") { Task { await history.load() } }
                 }
             }
-            ForEach(visibleItems) { entry in
-                let scope = history.scope
-                let source = DetailTransitionSource(item: .gallery(entry.summary.reference.key), namespace: detailNamespace)
-                let showDetail = {
-                    openGallery(GalleryDetailRoute(reference: entry.summary.reference, scope: scope,
-                        source: source, summary: entry.summary))
+            if case let .mosaic(style, columns) = presentation, !visibleItems.isEmpty {
+                GalleryMosaicLayout(style: style, columns: columns) {
+                    ForEach(visibleItems) { entry in
+                        let scope = history.scope
+                        let reference = entry.summary.reference
+                        let source = DetailTransitionSource(item: .gallery(reference.key), namespace: detailNamespace)
+                        let showDetail = {
+                            openGallery(GalleryDetailRoute(reference: reference, scope: scope, source: source, summary: entry.summary))
+                        }
+                        let resume = { openReader(.online(reference, nil, scope, webtoonHint: entry.summary.knownWebtoon)) }
+                        let remove: () -> Void = { Task { await history.remove(entry.id) } }
+                        GalleryMosaicTile(summary: entry.summary, scope: scope, previews: previews, style: style,
+                            source: source, downloadStatus: rowStatuses[entry.id],
+                            accessibilityDetails: progressDescription(entry), loadsMissingTitles: false,
+                            openDetail: showDetail, openTitle: resume) {
+                            Button("查看详情", systemImage: "info.circle", action: showDetail)
+                            Button("继续阅读", systemImage: "book", action: resume)
+                            Button("删除历史", systemImage: "trash", role: .destructive, action: remove)
+                        }
+                        .accessibilityAction(named: "继续阅读", resume)
+                        .accessibilityAction(named: "删除历史", remove)
+                        .modifier(VisibleHistoryMetadata(history: history, galleryID: entry.id))
+                        .background(GalleryFeedScrollAnchor(viewport: viewport, key: entry.summary.reference.key, presentation: presentation))
+                    }
                 }
-                VStack(alignment: .leading, spacing: 5) {
-                    CompactHistoryRow(entry: entry, previews: previews, scope: history.scope,
-                        downloadStatus: rowStatuses[entry.summary.reference.key.galleryID],
-                        detailSource: source, openCover: showDetail,
-                        openReader: { openReader(.online(entry.summary.reference, nil, scope)) })
-                    HStack {
-                        Text("第 \(entry.progress.index.displayNumber) / \(entry.summary.pageCount?.value ?? 0) 页 · \(modeName(entry.progress.readingMode))")
-                        Spacer()
-                        Text(entry.progress.updatedAt, style: .relative)
-                    }.font(.caption2).foregroundStyle(.secondary)
-                }.modifier(GalleryListRowStyle(showsSeparator: entry.id != visibleItems.last?.id))
                 .background(NativeMainScrollAnchor())
-                .background {
-                    // Same background action pattern as downloads: gaps and progress continue reading.
-                    Button { openReader(.online(entry.summary.reference, nil, scope)) } label: {
-                        Color.clear.contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityHidden(true)
-                }
                 .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
-                .task(id: history.metadataPass) { history.requestMetadata(entry.id) }
-                .onDisappear { history.cancelQueuedMetadata(entry.id) }
-                .swipeActions {
-                    Button("删除", role: .destructive) { Task { await history.remove(entry.id) } }
-                }
-                .contextMenu {
-                    Button("查看详情", systemImage: "info.circle", action: showDetail)
-                    Button("删除历史", systemImage: "trash", role: .destructive) { Task { await history.remove(entry.id) } }
+                .id(GalleryCollectionRowID.artwork)
+            } else {
+                ForEach(visibleItems) { entry in
+                    let scope = history.scope
+                    let source = DetailTransitionSource(item: .gallery(entry.summary.reference.key), namespace: detailNamespace)
+                    let showDetail = {
+                        openGallery(GalleryDetailRoute(reference: entry.summary.reference, scope: scope,
+                            source: source, summary: entry.summary))
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        CompactHistoryRow(entry: entry, previews: previews, scope: history.scope,
+                            downloadStatus: rowStatuses[entry.summary.reference.key.galleryID],
+                            detailSource: source, openCover: showDetail,
+                            openReader: { openReader(.online(entry.summary.reference, nil, scope, webtoonHint: entry.summary.knownWebtoon)) })
+                        HStack {
+                            Text(progressDescription(entry))
+                            Spacer()
+                            Text(entry.progress.updatedAt, style: .relative)
+                        }.font(.caption2).foregroundStyle(.secondary)
+                    }.modifier(GalleryListRowStyle(showsSeparator: entry.id != visibleItems.last?.id))
+                    .background(NativeMainScrollAnchor())
+                    .background(GalleryFeedScrollAnchor(viewport: viewport, key: entry.summary.reference.key, presentation: .list))
+                    .id(entry.summary.reference.key)
+                    .background {
+                        // Same background action pattern as downloads: gaps and progress continue reading.
+                        Button { openReader(.online(entry.summary.reference, nil, scope, webtoonHint: entry.summary.knownWebtoon)) } label: {
+                            Color.clear.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityHidden(true)
+                    }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                    .task(id: history.metadataPass) { history.requestMetadata(entry.id) }
+                    .onDisappear { history.cancelQueuedMetadata(entry.id) }
+                    .swipeActions {
+                        Button("删除", role: .destructive) { Task { await history.remove(entry.id) } }
+                    }
+                    .contextMenu {
+                        Button("查看详情", systemImage: "info.circle", action: showDetail)
+                        Button("删除历史", systemImage: "trash", role: .destructive) { Task { await history.remove(entry.id) } }
+                    }
                 }
             }
             if !history.metadataFailures.isEmpty {
@@ -108,8 +141,30 @@ struct OnlineHistoryView: View {
         .onChange(of: phase) { _, value in if value == .active { Task { await history.load() } } }
         .nativeTabPage(nonScrolling: !history.loading && history.items.isEmpty && history.error == nil)
     }
+    private func progressDescription(_ entry: HistoryEntry) -> String {
+        "第 \(entry.progress.index.displayNumber) / \(entry.summary.pageCount?.value ?? 0) 页 · \(modeName(entry.progress.readingMode))"
+    }
+
     private func modeName(_ mode: ReadingMode) -> String {
         switch mode { case .leftToRight: "从左向右"; case .rightToLeft: "从右向左"; case .vertical: "连续纵向" }
+    }
+}
+
+private struct VisibleHistoryMetadata: ViewModifier {
+    let history: HistoryViewModel
+    let galleryID: GalleryID
+    @State private var isVisible = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollVisibilityChange(threshold: 0.01) { visible in
+                isVisible = visible
+                if !visible { history.cancelQueuedMetadata(galleryID) }
+            }
+            .task(id: isVisible ? history.metadataPass : nil) {
+                if isVisible { history.requestMetadata(galleryID) }
+            }
+            .onDisappear { history.cancelQueuedMetadata(galleryID) }
     }
 }
 
@@ -119,13 +174,14 @@ struct OnlineResumeView: View {
     let previews: PreviewImageLoader
     let reference: GalleryReference
     let scope: SessionScope
+    let webtoonHint: Bool?
     @State private var saved: ReadingProgress?
     @State private var failed = false
     @State private var retry = 0
     var body: some View {
         Group {
             if let saved {
-                OnlineReaderView(services: services, pipeline: pipeline, previews: previews, reference: reference, index: saved.index, scope: scope, resume: saved)
+                OnlineReaderView(services: services, pipeline: pipeline, previews: previews, reference: reference, index: saved.index, scope: scope, resume: saved, webtoonHint: webtoonHint)
             } else {
                 ReaderPresentationStatus {
                     if failed {

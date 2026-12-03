@@ -22,30 +22,60 @@ public actor SiteConfigurationService {
     }
 
     public func load(scope: SessionScope) async throws -> SiteConfigurationPage {
+        try await report(scope: scope, phase: "load") { try await loadPage(scope: scope) }
+    }
+
+    private func loadPage(scope: SessionScope) async throws -> (SiteConfigurationPage, AppOperationOutcome) {
         try begin(scope)
         defer { active.remove(scope.storage) }
 
         let saved = try await manager.siteConfigurationSelection(scope: scope)
         let form = try await effectiveForm(scope: scope, selectedID: saved)
         let page = try await publish(form, settingsChanged: unconfirmed.contains(scope.storage))
-        unconfirmed.remove(scope.storage)
-        return page
+        let verified = unconfirmed.remove(scope.storage) != nil
+        return (page, Self.readOutcome(verified: verified, requestedID: saved, page: page))
     }
 
     /// The isolated WebKit store can propose a selection. Only a fresh scoped
     /// form can confirm it for native browsing.
     public func refreshAfterWeb(scope: SessionScope, selectedID: String?) async throws -> SiteConfigurationPage {
+        try await report(scope: scope, phase: "readWebSettings") {
+            try await readWebSettings(scope: scope, selectedID: selectedID)
+        }
+    }
+
+    private func readWebSettings(scope: SessionScope, selectedID: String?) async throws -> (SiteConfigurationPage, AppOperationOutcome) {
         try begin(scope)
         defer { active.remove(scope.storage) }
 
         let candidate = selectedID.flatMap { SiteConfigurationEndpoint.isProfileID($0) ? $0 : nil }
         let form = try await effectiveForm(scope: scope, selectedID: candidate)
         let page = try await publish(form, settingsChanged: true)
-        unconfirmed.remove(scope.storage)
-        return page
+        let verified = unconfirmed.remove(scope.storage) != nil
+        return (page, Self.readOutcome(verified: verified, requestedID: candidate, page: page))
+    }
+
+    private static func readOutcome(verified: Bool, requestedID: String?, page: SiteConfigurationPage) -> AppOperationOutcome {
+        if verified { return .recovered(.init("SITE_CONFIGURATION_READBACK_VERIFIED")) }
+        if let requestedID, requestedID != page.selected.id { return .recovered(.init("SITE_CONFIGURATION_DEFAULT_FALLBACK")) }
+        return .succeeded
     }
 
     public func change(_ change: SiteConfigurationChange, page: SiteConfigurationPage) async throws -> SiteConfigurationPage {
+        let phase: StaticString = switch change {
+        case .select: "selectConfiguration"
+        case .create: "createConfiguration"
+        case .rename: "renameConfiguration"
+        case .makeDefault: "setDefaultConfiguration"
+        case .delete: "deleteConfiguration"
+        case .save: "saveSettings"
+        }
+        return try await report(scope: page.scope, phase: phase, writesSettings: true) {
+            try await performChange(change, page: page)
+        }
+    }
+
+    private func performChange(_ change: SiteConfigurationChange, page: SiteConfigurationPage) async throws -> (SiteConfigurationPage, AppOperationOutcome) {
         let scope = page.scope
         try begin(scope)
         defer { active.remove(scope.storage) }
@@ -56,26 +86,55 @@ public actor SiteConfigurationService {
         guard fresh.page.selected.id == page.selected.id else { throw SiteConfigurationFailure.staleForm }
 
         let mutation = try submission(for: change, page: page, fresh: fresh)
-        guard let mutation else { return try await publish(fresh, settingsChanged: false) }
+        guard let mutation else { return (try await publish(fresh, settingsChanged: false), .succeeded) }
         let request = try request(scope: scope, fields: mutation.fields)
         try Task.checkCancellation()
         // Mark the attempt before sending. A lost response never generates a second POST.
         unconfirmed.insert(scope.storage)
         let credentials = SiteConfigurationCredentials(manager: manager, scope: scope, selectedID: mutation.cookieID)
-        do { _ = try await makeTransport(credentials).send(request: request) } catch { }
+        let missingResponse: Bool
+        do {
+            _ = try await makeTransport(credentials).send(request: request)
+            missingResponse = false
+        } catch {
+            missingResponse = true
+        }
 
         do {
             try Task.checkCancellation()
             let actual = try await readback(mutation, before: fresh.page)
             let confirmed = try await publish(actual, settingsChanged: true)
             unconfirmed.remove(scope.storage)
-            return confirmed
+            return (confirmed, missingResponse ? .recovered(.init("SITE_CONFIGURATION_READBACK_VERIFIED")) : .succeeded)
         } catch is CancellationError {
             throw CancellationError()
         } catch AppError.staleSession {
             throw AppError.staleSession
         } catch {
             throw SiteConfigurationFailure.unconfirmed
+        }
+    }
+
+    private func report(scope: SessionScope, phase: StaticString, writesSettings: Bool = false,
+                        operation: () async throws -> (SiteConfigurationPage, AppOperationOutcome)) async throws -> SiteConfigurationPage {
+        let wasUnconfirmed = unconfirmed.contains(scope.storage)
+        do {
+            let (page, outcome) = try await operation()
+            AppLog.shared.scheduleOperation(area: "siteSettings", phase: phase, outcome: outcome)
+            return page
+        } catch {
+            let outcome: AppOperationOutcome = switch error {
+            case SiteConfigurationFailure.challenge: .failed(.init("SITE_CONFIGURATION_CHALLENGE"))
+            case SiteConfigurationFailure.unknownForm: .failed(.init("SITE_CONFIGURATION_FORM_UNKNOWN"))
+            case SiteConfigurationFailure.staleForm: .failed(.init("SITE_CONFIGURATION_FORM_CHANGED"))
+            case SiteConfigurationFailure.busy: .failed(.init("SITE_CONFIGURATION_BUSY"))
+            case SiteConfigurationFailure.unconfirmed: .unknown(.init("SITE_CONFIGURATION_WRITE_UNCONFIRMED"))
+            case _ where writesSettings && !wasUnconfirmed && unconfirmed.contains(scope.storage):
+                .unknown(.init("SITE_CONFIGURATION_WRITE_UNCONFIRMED"))
+            default: .profileEnded(with: error)
+            }
+            AppLog.shared.scheduleOperation(area: "siteSettings", phase: phase, outcome: outcome)
+            throw error
         }
     }
 

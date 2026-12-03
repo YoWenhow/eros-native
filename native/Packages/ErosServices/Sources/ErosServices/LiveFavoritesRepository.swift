@@ -48,6 +48,38 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
     }
 
     public func update(request: GalleryRequest, action: FavoriteUpdate) async throws -> FavoriteUpdateResult {
+        let phase: StaticString = switch action {
+        case .edit(.add): "saveWebsite"
+        case .edit(.remove): "removeWebsite"
+        case .quickAdd: "quickAddWebsite"
+        case .verify: "verifyWebsite"
+        }
+        do {
+            let (result, recovered) = try await performUpdate(request: request, action: action)
+            let outcome: AppOperationOutcome
+            let resultPhase: StaticString
+            switch result {
+            case _ where recovered:
+                outcome = .recovered(.init("FAVORITE_READBACK_VERIFIED")); resultPhase = phase
+            case .chooseGroup:
+                outcome = .succeeded; resultPhase = "prepareWebsiteEditor"
+            default:
+                outcome = .succeeded; resultPhase = phase
+            }
+            AppLog.shared.scheduleOperation(area: "favorites", phase: resultPhase, outcome: outcome)
+            return result
+        } catch {
+            let outcome: AppOperationOutcome = switch error {
+            case FavoriteWriteFailure.unconfirmed: .unknown(.init("FAVORITE_WRITE_UNCONFIRMED"))
+            case FavoriteWriteFailure.pending: .failed(.init("FAVORITE_WRITE_BUSY"))
+            default: .ended(with: error)
+            }
+            AppLog.shared.scheduleOperation(area: "favorites", phase: phase, outcome: outcome)
+            throw error
+        }
+    }
+
+    private func performUpdate(request: GalleryRequest, action: FavoriteUpdate) async throws -> (FavoriteUpdateResult, Bool) {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         let key = Key(storage: request.scope.storage, galleryID: request.reference.key.galleryID)
@@ -63,19 +95,19 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
         }
         if needsReadback {
             unconfirmed.remove(key)
-            return .verified(form)
+            return (.verified(form), true)
         }
 
         let edit: FavoriteAction
         switch action {
         case .verify:
-            return .verified(form)
+            return (.verified(form), false)
         case .edit(let value):
-            if case .remove = value, !form.isFavorite { return .updated(form) }
+            if case .remove = value, !form.isFavorite { return (.updated(form), false) }
             edit = value
         case .quickAdd(let groupID):
-            guard let groupID, form.groups.contains(where: { $0.id == groupID }) else { return .chooseGroup(form) }
-            if form.selectedGroup == groupID { return .alreadyInGroup(form) }
+            guard let groupID, form.groups.contains(where: { $0.id == groupID }) else { return (.chooseGroup(form), false) }
+            if form.selectedGroup == groupID { return (.alreadyInGroup(form), false) }
             edit = .add(groupID: groupID, note: nil)
         }
 
@@ -83,7 +115,13 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
         let post = try builder.favoriteMutation(mutation, form: form)
         try await check(request.scope)
         // Resolve an ambiguous POST with a read. The lock also covers a new detail on the same target.
-        do { _ = try await client.send(post, expecting: .html) } catch {}
+        let needsRecovery: Bool
+        do {
+            _ = try await client.send(post, expecting: .html)
+            needsRecovery = false
+        } catch {
+            needsRecovery = true
+        }
         do {
             let actual = try await popup(request: request)
             switch edit {
@@ -92,7 +130,7 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
             case .add(let group, let note):
                 guard actual.selectedGroup == group, actual.note == (note ?? form.note) else { throw FavoriteWriteFailure.unconfirmed }
             }
-            return .updated(actual)
+            return (.updated(actual), needsRecovery)
         } catch {
             unconfirmed.insert(key)
             throw FavoriteWriteFailure.unconfirmed

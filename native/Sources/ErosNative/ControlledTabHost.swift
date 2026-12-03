@@ -4,6 +4,8 @@ import UIKit
 /// Owns the UITabBarController and only its own delegate. Each persistent
 /// UIHostingController still owns one of the four original NavigationStacks.
 struct ControlledTabHost: UIViewControllerRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
+
     let selected: Int
     let roots: [AnyView]
     let accessory: AnyView?
@@ -13,12 +15,21 @@ struct ControlledTabHost: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIViewController(context: Context) -> UITabBarController {
         let controller = UITabBarController()
-        context.coordinator.install(controller, input: self, environment: context.environment)
+        context.coordinator.install(controller, input: self, environment: hostedEnvironment(context))
         return controller
     }
     func updateUIViewController(_ controller: UITabBarController, context: Context) {
-        context.coordinator.update(controller, input: self, environment: context.environment)
+        context.coordinator.update(controller, input: self, environment: hostedEnvironment(context))
     }
+
+    private func hostedEnvironment(_ context: Context) -> EnvironmentValues {
+        // The tab and accessory roots receive a snapshot of the parent environment.
+        // Read colorScheme explicitly so a change in window traits refreshes that snapshot.
+        var environment = context.environment
+        environment.colorScheme = colorScheme
+        return environment
+    }
+
     static func dismantleUIViewController(_ controller: UITabBarController, coordinator: Coordinator) {
         controller.delegate = nil
     }

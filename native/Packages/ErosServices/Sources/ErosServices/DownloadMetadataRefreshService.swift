@@ -155,7 +155,9 @@ public actor DownloadMetadataRefreshService {
         }
         try storageLease?.admit()
         defer { storageLease?.finish() }
+        let webtoon = detail.summary.knownWebtoon ?? (WebtoonTag.matches(detail.tags) ? true : nil)
         try await database.updateMetadata(jobID: item.jobID, metadata: metadata, titleUpdate: titleUpdate,
+            webtoonUpdate: webtoon.map { (savedReference, $0) },
             expectedMetadataRevision: item.metadataRevision, account: account)
     }
 

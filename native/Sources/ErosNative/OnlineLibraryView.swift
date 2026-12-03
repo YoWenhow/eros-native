@@ -784,6 +784,21 @@ extension ScrollGeometry {
 }
 
 struct OnlineFeedView: View {
+    @ObservedObject private var preferences = PreferencesStore.shared
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    @State private var displayedPresentation: GalleryFeedPresentation?
+    @State private var galleryViewport = GalleryFeedViewport()
+
+    private var preferredPresentation: GalleryFeedPresentation {
+        if let style = GalleryMosaicStyle(preferences.value.galleryListLayout) {
+            return .mosaic(style, columns: verticalSizeClass == .compact ? 6 : 3)
+        }
+        return .list
+    }
+
+    private var presentation: GalleryFeedPresentation { displayedPresentation ?? preferredPresentation }
+
     @State private var galleryDownloads = GalleryDownloadListState()
     @ObservedObject private var rules = LocalRulesCatalog.shared
     @State private var showHidden = false
@@ -836,12 +851,12 @@ struct OnlineFeedView: View {
                 let rows = libraryRows(items: visibleItems, hidden: hidden.count, lastPageHidden: lastPageHidden)
                 GeometryReader { geometry in
                     LibraryFeedTable(actions: libraryActions, safeAreaInsets: geometry.safeAreaInsets,
-                        rows: rows,
+                        rows: rows, presentation: presentation, galleryViewport: galleryViewport,
                         currentRows: currentLibraryRows,
                         ownsSource: ownsSource, enabled: refreshFeedbackEnabled,
                         canRefresh: { !feed.initialLoading && !feed.refreshing },
                         refresh: { await refresh() }, render: { AnyView(libraryRow($0)) },
-                        didDrag: { userScrolled = true; autoLoadNext() },
+                        didDrag: { atEnd in nearEnd = atEnd; userScrolled = true; autoLoadNext() },
                         nearEndChanged: { value in nearEnd = value; if value { autoLoadNext() } })
                         .ignoresSafeArea(.container, edges: .vertical)
                 }
@@ -865,6 +880,12 @@ struct OnlineFeedView: View {
                     searchList(visibleItems: visibleItems, hidden: hidden, lastPageHidden: lastPageHidden, first: first, rowStatuses: rowStatuses)
                         .onAppear { registerSearchStart(first, with: proxy) }
                         .onChange(of: first) { _, next in registerSearchStart(next, with: proxy) }
+                        .task(id: presentation) { restoreSearchGallery(with: proxy, presentation: presentation) }
+                        .onAppear { restoreSearchGallery(with: proxy, presentation: presentation) }
+                        .background {
+                            GalleryReturnAppearance { galleryViewport.resumeDetailReturn(in: presentation) }
+                                .frame(width: 0, height: 0)
+                        }
                         .onDisappear { pageScroll?.removeSearchStart(owner: searchListID) }
                 }
                 .navigationBarTitleDisplayMode(.inline)
@@ -877,7 +898,19 @@ struct OnlineFeedView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .scrollDismissesKeyboard(.immediately)
-        .onChange(of: feed.context) { userScrolled = false; nearEnd = false }
+        .onChange(of: preferredPresentation, initial: true) { _, next in
+            if let displayedPresentation, displayedPresentation != next {
+                galleryViewport.capture(from: displayedPresentation, to: next)
+                userScrolled = false
+                nearEnd = false
+            }
+            displayedPresentation = next
+        }
+        .onChange(of: feed.context) {
+            userScrolled = false
+            nearEnd = false
+            galleryViewport.clear()
+        }
         .onChange(of: feed.presentationRevision) { showHidden = false }
         .onChange(of: accountRules) { hiddenBudget.reset() }
         .observeGalleryDownloads(galleryDownloads, repository: downloadLibrary, scope: feed.context?.scope,
@@ -895,7 +928,7 @@ struct OnlineFeedView: View {
             await loadNext()
         }
     }
-    private enum SearchRow: Hashable { case initialError, empty, refreshError, summary }
+    private enum SearchRow: Hashable { case initialError, empty, refreshError, summary, mosaic }
     private var firstSearchRow: SearchRow {
         if feed.items.isEmpty, feed.initialError != nil { return .initialError }
         if feed.items.isEmpty, feed.hasLoaded, !feed.initialLoading { return .empty }
@@ -912,6 +945,16 @@ struct OnlineFeedView: View {
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { proxy.scrollTo(first, anchor: .top) }
             }
+        }
+    }
+
+    private func restoreSearchGallery(with proxy: ScrollViewProxy, presentation: GalleryFeedPresentation) {
+        guard let gallery = galleryViewport.keyToRestore(in: presentation),
+              !galleryViewport.alignIfReady(in: presentation) else { return }
+        if presentation == .list {
+            proxy.scrollTo(gallery, anchor: .top)
+        } else {
+            proxy.scrollTo(SearchRow.mosaic, anchor: .top)
         }
     }
 
@@ -945,14 +988,26 @@ struct OnlineFeedView: View {
             if let account = ruleAccount {
                 LocalRuleListHeader(account: account, hidden: hidden.count, showHidden: $showHidden)
             }
-            ForEach(visibleItems, id: \.reference.key) { summary in
-                if let scope = feed.context?.scope {
-                    galleryButton(summary, scope: scope, status: rowStatuses[summary.reference.key.galleryID],
-                        showsSeparator: summary.reference.key != visibleItems.last?.reference.key)
+            if case let .mosaic(style, columns) = presentation, let scope = feed.context?.scope, !visibleItems.isEmpty {
+                mosaic(visibleItems, scope: scope, rowStatuses: rowStatuses, style: style, columns: columns)
                     .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
-                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                     .background {
                         if let mainScroll { NativeScrollAnchor(scroll: mainScroll) }
+                    }
+                    .id(SearchRow.mosaic)
+            } else {
+                ForEach(visibleItems, id: \.reference.key) { summary in
+                    if let scope = feed.context?.scope {
+                        galleryButton(summary, scope: scope, status: rowStatuses[summary.reference.key.galleryID],
+                            showsSeparator: summary.reference.key != visibleItems.last?.reference.key)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                            .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                            .background {
+                                if let mainScroll { NativeScrollAnchor(scroll: mainScroll) }
+                            }
+                            .id(summary.reference.key)
                     }
                 }
             }
@@ -972,8 +1027,10 @@ struct OnlineFeedView: View {
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.isNearGalleryListEnd
         } action: { _, value in nearEnd = value; if value { autoLoadNext() } }
-        .onScrollPhaseChange { _, phase in
+        .onScrollPhaseChange { _, phase, context in
             if phase == .tracking || phase == .interacting {
+                galleryViewport.discardRestore()
+                nearEnd = context.geometry.isNearGalleryListEnd
                 userScrolled = true; onResultDrag?(); autoLoadNext()
             }
         }
@@ -1002,12 +1059,16 @@ struct OnlineFeedView: View {
         }
         if let scope = feed.context?.scope {
             let statuses = galleryDownloads.rowStatuses(scope: scope)
-            let lastGallery = items.last?.reference.key
-            rows.append(contentsOf: items.map { summary in
-                let key = summary.reference.key
-                let status = statuses[key.galleryID]
-                return .init(id: .gallery(key), value: .gallery(summary, scope, status, showsSeparator: key != lastGallery))
-            })
+            if case let .mosaic(style, columns) = presentation, !items.isEmpty {
+                rows.append(.init(id: .mosaic, value: .mosaic(items, scope, statuses, style, columns: columns)))
+            } else {
+                let lastGallery = items.last?.reference.key
+                rows.append(contentsOf: items.map { summary in
+                    let key = summary.reference.key
+                    let status = statuses[key.galleryID]
+                    return .init(id: .gallery(key), value: .gallery(summary, scope, status, showsSeparator: key != lastGallery))
+                })
+            }
         }
         if feed.hasLoaded {
             rows.append(.init(id: .footer, value: .footer(paginationRow(lastPageHidden: lastPageHidden))))
@@ -1031,6 +1092,9 @@ struct OnlineFeedView: View {
             GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).padding(.horizontal, 12).padding(.vertical, 8)
         case let .gallery(summary, scope, status, showsSeparator):
             galleryButton(summary, scope: scope, status: status, showsSeparator: showsSeparator)
+                .padding(.horizontal, 12).padding(.vertical, 4)
+        case let .mosaic(items, scope, rowStatuses, style, columns):
+            mosaic(items, scope: scope, rowStatuses: rowStatuses, style: style, columns: columns)
                 .padding(.horizontal, 12).padding(.vertical, 4)
         case let .footer(state):
             paginationFooter(state).padding(.horizontal).padding(.vertical, 8)
@@ -1073,13 +1137,43 @@ struct OnlineFeedView: View {
     private func galleryButton(_ summary: GallerySummary, scope: SessionScope, source: DetailTransitionSource,
                                status: GalleryDownloadStatus?, showsSeparator: Bool, label: some View) -> some View {
         Button {
-            onResultTap?()
-            openGallery(GalleryDetailRoute(reference: summary.reference, scope: scope, source: source, summary: summary,
-                waitsForInitialJapaneseTitle: libraryActions != nil,
-                prepareNavigation: { [libraryActions] in libraryActions?.prepareNavigation() }))
+            openGalleryFromFeed(summary, scope: scope, source: source)
         } label: {
             label.modifier(GalleryListRowStyle(showsSeparator: showsSeparator))
         }.buttonStyle(.plain).galleryDownloadAccessibility(status)
+            .background {
+                GalleryFeedScrollAnchor(viewport: galleryViewport, key: summary.reference.key, presentation: .list)
+            }
+    }
+
+    private func mosaic(_ items: [GallerySummary], scope: SessionScope, rowStatuses: [GalleryID: GalleryDownloadStatus],
+                        style: GalleryMosaicStyle, columns: Int) -> some View {
+        GalleryMosaicLayout(style: style, columns: columns) {
+            ForEach(items, id: \.reference.key) { summary in
+                let source = DetailTransitionSource(item: .gallery(summary.reference.key), namespace: detailNamespace)
+                GalleryMosaicTile(summary: summary, scope: scope, previews: previews, style: style, source: source,
+                    downloadStatus: rowStatuses[summary.reference.key.galleryID], openDetail: {
+                        openGalleryFromFeed(summary, scope: scope, source: source)
+                    }, openResolvedDetail: { resolved in
+                        openGalleryFromFeed(resolved, scope: scope, source: source)
+                    }) { }
+                    .background {
+                        GalleryFeedScrollAnchor(viewport: galleryViewport, key: summary.reference.key,
+                            presentation: .mosaic(style, columns: columns))
+                    }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func openGalleryFromFeed(_ summary: GallerySummary, scope: SessionScope, source: DetailTransitionSource) {
+        onResultTap?()
+        openGallery(GalleryDetailRoute(reference: summary.reference, scope: scope, source: source, summary: summary,
+            waitsForInitialJapaneseTitle: libraryActions != nil,
+            prepareNavigation: { [libraryActions, galleryViewport, presentation] in
+                if let libraryActions { libraryActions.prepareNavigation() }
+                else { galleryViewport.prepareDetailReturn(in: presentation) }
+            }))
     }
     private func paginationRow(lastPageHidden: Bool) -> LibraryPaginationRow {
         LibraryPaginationRow(pages: feed.pagesLoaded, items: feed.items.count,

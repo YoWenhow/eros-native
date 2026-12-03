@@ -10,7 +10,12 @@ import ErosCore
                 let checked = try value.validated()
                 UserDefaults.standard.set(try JSONEncoder().encode(checked), forKey: "native.preferences.v1")
                 warning = nil
-            } catch { warning = "设置未能保存，请重新选择。" }
+                AppLog.shared.scheduleOperation(area: "settings", phase: "savePreferences", outcome: .succeeded)
+            } catch {
+                warning = "设置未能保存，请重新选择。"
+                AppLog.shared.scheduleOperation(area: "settings", phase: "savePreferences",
+                    outcome: .failed(AppDiagnosticCode("PREFERENCES_SAVE_FAILED")))
+            }
         }
     }
     private init() {
@@ -31,8 +36,6 @@ import ErosCore
             }
         })
     }
-
-    var colorScheme: ColorScheme? { value.theme == .system ? nil : value.theme == .dark ? .dark : .light }
 }
 struct AppPreferencesView: View {
     @ObservedObject private var preferences = PreferencesStore.shared
@@ -49,7 +52,12 @@ struct AppPreferencesView: View {
                     Label("原标题", systemImage: "text.alignleft").tag(GalleryTitleStyle.original)
                     Label("日文标题", systemImage: "character.bubble").tag(GalleryTitleStyle.japanese)
                 }
-                Toggle("优先使用 120 Hz", isOn: $preferences.value.prefer120Hz)
+                Picker("列表样式", selection: $preferences.value.galleryListLayout) {
+                    Text("列表").tag(GalleryListLayout.list)
+                    Text("网格").tag(GalleryListLayout.grid)
+                    Text("瀑布流").tag(GalleryListLayout.waterfall)
+                }
+                Toggle("显示画廊标签", isOn: $preferences.value.showsGalleryTags)
                 Toggle("是否显示画廊副标题", isOn: $preferences.value.showsGallerySubtitle)
             }
             Section("默认阅读方式") {
@@ -66,6 +74,7 @@ struct AppPreferencesView: View {
                     Label("横屏双页", systemImage: "rectangle.split.2x1").tag(ReaderLayoutMode.doublePage)
                 }
                 Toggle("封面单独显示", isOn: $preferences.value.readerLayout.coverAlone)
+                Toggle("开启条漫检测", isOn: $preferences.value.detectsWebtoon)
             }
             Section {
                 Stepper(value: preferences.readerPrefetchSelection, in: AppPreferences.readerPrefetchPageRange) {
@@ -80,6 +89,8 @@ struct AppPreferencesView: View {
             Section("高级") {
                 Toggle("读取剪贴板", isOn: $preferences.value.readsClipboard)
                 Toggle("单点网站收藏", isOn: $preferences.value.quickWebsiteFavorite)
+                Toggle("优先使用 120 Hz", isOn: $preferences.value.prefer120Hz)
+                Toggle("保持屏幕常亮", isOn: $preferences.value.keepsScreenAwake)
             }
             Section("存储配置") {
                 Picker("图片缓存上限", selection: $preferences.value.cacheMiB) {

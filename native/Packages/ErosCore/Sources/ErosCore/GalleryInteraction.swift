@@ -6,6 +6,25 @@ public struct RatingMutation: Codable, Equatable, Sendable {
     public init(steps: Int) throws { guard (1...10).contains(steps) else { throw AppError.invalidInput };self.steps=steps }
     public var stars: Double { Double(steps)/2 }
 }
+public struct GalleryRatingReceipt: Equatable, Sendable {
+    public let personalRating: Double
+    public let averageRating: Double
+    public let ratingCount: NonnegativeCount
+}
+
+/// Request authority from the actual detail response, held in memory for this presentation.
+public struct GalleryRatingPreparation: Equatable, Sendable {
+    public let snapshot: GalleryInteractionSnapshot
+    let request: GalleryRequest
+    let api: CommentAPI
+    let expiresAt: ContinuousClock.Instant
+
+    public func api(for expected: GalleryRequest, now: ContinuousClock.Instant = .now) -> CommentAPI? {
+        guard request == expected, api.scope == expected.scope, now < expiresAt else { return nil }
+        return api
+    }
+}
+
 public struct TagMutation: Codable, Equatable, Sendable {
     public static let namespaces=["language","parody","character","group","artist","cosplayer","male","female","mixed","other","location","reclass"]
     public let namespace: String
@@ -50,6 +69,11 @@ public struct GalleryInteractionSnapshot: Codable, Equatable, Sendable {
     public let averageRating: Double?
     public let canAddTag: Bool
     public let tags: [GalleryTagVote]
+
+    public func applyingRating(_ receipt: GalleryRatingReceipt) -> Self {
+        Self(ratingSteps: ratingSteps, hasPersonalRating: true, personalRating: receipt.personalRating,
+            averageRating: receipt.averageRating, canAddTag: canAddTag, tags: tags)
+    }
 }
 public struct GalleryInteractionRecord: Codable, Equatable, Sendable {
     public let id: UUID
@@ -66,6 +90,10 @@ public struct GalleryInteractionParser: Sendable {
     public func snapshot(_ response: HTTPResponse, request: GalleryRequest) throws -> GalleryInteractionSnapshot {
         let doc=try HTMLParsing.document(response,context:RequestContext(scope:request.scope,queryID:response.requestID),policy:ParsingPolicy())
         try HTMLParsing.checkReference(request.reference,response:response)
+        return try snapshot(doc)
+    }
+
+    func snapshot(_ doc: Document) throws -> GalleryInteractionSnapshot {
         func trusted(_ e: Element) -> Bool { !e.parents().array().contains{$0.id()=="cdiv"} }
         let steps=try doc.select("map[name=rating] area[onclick]").array().filter(trusted).compactMap { element -> Int? in
             let text=try element.attr("onclick")
@@ -75,10 +103,17 @@ public struct GalleryInteractionParser: Sendable {
         func number(_ name: String) throws -> Double? {
             guard let raw=try HTMLParsing.capture(scripts,"\\b"+name+#"\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*;"#),let value=Double(raw),value.isFinite,(0...5).contains(value) else { return nil };return value
         }
-        let cls=try doc.select("#rating_image").array().filter(trusted).first?.attr("class") ?? ""
-        let own: Bool? = cls=="ir" ? false : cls.range(of:#"^ir[rgby]+$"#,options:.regularExpression) != nil ? true : nil
-        let display=try number("display_rating")
-        let personal=own==true && display.map({$0>=0.5 && ($0*2).rounded()==$0*2})==true ? display : nil
+        let image = try doc.select("#rating_image").array().first(where: trusted)
+        let own = Self.personalState(try image?.attr("class") ?? "")
+        let personal: Double? = if own == true {
+            if let display = try number("display_rating"), display >= 0.5, (display * 2).rounded() == display * 2 {
+                display
+            } else {
+                Self.ratingFromSprite(try image?.attr("style") ?? "")
+            }
+        } else {
+            nil
+        }
         let button=try doc.select("#newtagbutton").array().filter(trusted).first
         let add=try button?.attr("onclick").range(of:#"^\s*tag_from_field\(\s*\)\s*;?\s*(?:return\s+false;?)?\s*$"#,options:.regularExpression) != nil && button?.hasAttr("disabled") == false
         return GalleryInteractionSnapshot(ratingSteps:Array(Set(steps)).sorted(),hasPersonalRating:own,personalRating:personal,averageRating:try number("average_rating"),canAddTag:add,tags:try tags(doc))
@@ -103,12 +138,42 @@ public struct GalleryInteractionParser: Sendable {
               let html=object["tagpane"] as? String,html.utf8.count<=1024*1024 else { throw AppError.parseMismatch }
         return try tags(SwiftSoup.parse("<div id='taglist'>"+html+"</div>"))
     }
-    public func ratingReceipt(_ body: Data, expected: RatingMutation) throws -> Double {
-        struct Wire: Decodable { let rating_avg: Double;let rating_usr: Double;let rating_cnt: Int;let rating_cls: String }
-        guard let object=try JSONSerialization.jsonObject(with:body) as? [String:Any],object["error"]==nil,object["login"]==nil else { throw AppError.accessDenied }
-        let value=try JSONDecoder().decode(Wire.self,from:body)
-        guard value.rating_avg.isFinite,(0...5).contains(value.rating_avg),value.rating_usr==expected.stars,value.rating_cnt>=0,
-              value.rating_cls.range(of:#"^ir[rgby]+$"#,options:.regularExpression) != nil else { throw AppError.parseMismatch }
-        return value.rating_usr
+    public func ratingReceipt(_ body: Data, expected: RatingMutation) throws -> GalleryRatingReceipt {
+        struct Wire: Decodable {
+            let rating_avg: Double
+            let rating_usr: Double
+            let rating_cnt: Int
+            let rating_cls: String
+        }
+        guard let object = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            throw AppError.parseMismatch
+        }
+        guard object["error"] == nil, object["login"] == nil else { throw AppError.accessDenied }
+        guard object["redirect"] == nil else { throw AppError.parseMismatch }
+        let value = try JSONDecoder().decode(Wire.self, from: body)
+        guard value.rating_avg.isFinite, (0...5).contains(value.rating_avg), value.rating_usr == expected.stars,
+              Self.personalState(value.rating_cls) == true else { throw AppError.parseMismatch }
+        guard let count = try? NonnegativeCount(value.rating_cnt) else { throw AppError.parseMismatch }
+        return GalleryRatingReceipt(personalRating: value.rating_usr, averageRating: value.rating_avg, ratingCount: count)
+    }
+
+    private static func personalState(_ raw: String) -> Bool? {
+        let tokens = Set(raw.split(whereSeparator: \.isWhitespace))
+        if tokens == ["ir"] { return false }
+        let style = tokens.subtracting(["ir"])
+        guard style.count == 1, let color = style.first,
+              ["irr", "irg", "irb", "iry"].contains(color) else { return nil }
+        return true
+    }
+
+    private static func ratingFromSprite(_ style: String) -> Double? {
+        let pattern = #"(?:^|;)\s*background-position:\s*(-?(?:0|16|32|48|64|80))px\s+(-1|-21)px\s*(?:;|$)"#
+        guard let expression = try? NSRegularExpression(pattern: pattern),
+              let match = expression.firstMatch(in: style, range: NSRange(style.startIndex..., in: style)),
+              let xRange = Range(match.range(at: 1), in: style), let x = Int(style[xRange]), x <= 0,
+              let yRange = Range(match.range(at: 2), in: style)
+        else { return nil }
+        let steps = (5 - abs(x) / 16) * 2 - (style[yRange] == "-21" ? 1 : 0)
+        return (try? RatingMutation(steps: steps))?.stars
     }
 }

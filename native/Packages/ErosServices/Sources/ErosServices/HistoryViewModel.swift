@@ -59,8 +59,14 @@ public struct HistoryEntry: Identifiable, Sendable {
             if ticket == revision {
                 items = result
                 error = unreadableSummary ? .parseMismatch : nil
+                AppLog.shared.scheduleOperation(area: "history", phase: "load",
+                    outcome: unreadableSummary ? .recovered(AppDiagnosticCode("HISTORY_SUMMARY_PARTIAL")) : .succeeded,
+                    request: ticket)
             }
-        } catch is CancellationError {} catch {
+        } catch {
+            AppLog.shared.scheduleOperation(area: "history", phase: "load",
+                outcome: ticket == revision && !Task.isCancelled ? .ended(with: error) : .cancelled, request: ticket)
+            guard !(error is CancellationError) else { return }
             if ticket == revision {
                 self.error = error as? AppError ?? .unsupportedContent
                 if self.error == .staleSession { items = [] }
@@ -103,7 +109,8 @@ public struct HistoryEntry: Identifiable, Sendable {
             let summary = try GallerySummary(reference: old.reference, title: fresh.title, coverURL: fresh.coverURL ?? old.coverURL,
                 category: fresh.category ?? old.category, uploader: fresh.uploader ?? old.uploader, pageCount: old.pageCount,
                 rating: fresh.rating ?? old.rating, listTags: detail.tags, postedAt: fresh.postedAt ?? old.postedAt,
-                sourceTitles: detail.sourceTitles ?? fresh.sourceTitles ?? old.sourceTitles)
+                sourceTitles: detail.sourceTitles ?? fresh.sourceTitles ?? old.sourceTitles,
+                webtoonTagged: fresh.knownWebtoon ?? old.knownWebtoon)
             try await database.saveGallery(summary, scope: scope.storage)
             try await sessions.check(scope)
             guard pass == metadataPass, let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -132,8 +139,10 @@ public struct HistoryEntry: Identifiable, Sendable {
             if let id { try await database.removeAccountProgress(galleryID: id, account: scope.storage.accountID) }
             else { try await database.clearAccountProgress(account: scope.storage.accountID) }
             try await sessions.check(scope)
+            AppLog.shared.scheduleOperation(area: "history", phase: id == nil ? "clear" : "remove", outcome: .succeeded)
             await load()
         } catch {
+            AppLog.shared.scheduleOperation(area: "history", phase: id == nil ? "clear" : "remove", outcome: .ended(with: error))
             self.error = error as? AppError ?? .unsupportedContent
             if self.error == .staleSession { items = [] }
         }

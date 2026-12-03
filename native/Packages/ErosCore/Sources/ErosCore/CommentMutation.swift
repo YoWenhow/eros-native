@@ -71,7 +71,7 @@ public struct CommentPostForm: Sendable {
     public let fields: [String:SensitiveText]
     public let maximumLength: Int?
 }
-public struct CommentAPI: Sendable {
+public struct CommentAPI: Equatable, Sendable {
     public let scope: SessionScope
     public let endpoint: URL
     public let userID: Int64
@@ -107,6 +107,10 @@ public struct CommentWriteParser: Sendable {
     public func api(_ response: HTTPResponse, request: GalleryRequest) throws -> CommentAPI {
         let doc = try HTMLParsing.document(response,context:RequestContext(scope:request.scope,queryID:response.requestID),policy:ParsingPolicy())
         try HTMLParsing.checkReference(request.reference,response:response)
+        return try api(doc, request: request)
+    }
+
+    func api(_ doc: Document, request: GalleryRequest) throws -> CommentAPI {
         let script = try doc.select("script").array().filter { element in
             !element.parents().array().contains { $0.id()=="cdiv" }
         }.map { try $0.data() }.joined(separator:"\n")

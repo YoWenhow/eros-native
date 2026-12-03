@@ -15,6 +15,17 @@ public struct ArchiveQuoteService: Sendable {
         try Task.checkCancellation()
     }
     public func read(_ request: GalleryRequest) async throws -> [ArchiveOffer] {
+        let operation = UUID()
+        do {
+            let offers = try await readQuote(request, logID: operation)
+            AppLog.shared.scheduleOperation(area: "archive", phase: "quote", outcome: .succeeded, request: operation)
+            return offers
+        } catch {
+            AppLog.shared.scheduleOperation(area: "archive", phase: "quote", outcome: .ended(with: error), request: operation)
+            throw error
+        }
+    }
+    private func readQuote(_ request: GalleryRequest, logID: UUID) async throws -> [ArchiveOffer] {
         try request.reference.validate(scope:request.scope)
         try await check(request.scope)
         let policy=client.classifier.policy
@@ -22,7 +33,7 @@ public struct ArchiveQuoteService: Sendable {
         parts.queryItems=[URLQueryItem(name:"gid",value:String(request.reference.key.galleryID.value)),URLQueryItem(name:"token",value:request.reference.token.value)]
         parts.percentEncodedQuery=parts.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
         guard let url=parts.url else { throw AppError.invalidInput }
-        let http=HTTPRequest(id:UUID(),scope:request.scope,url:url,method:.get,headers:["Accept":"text/html"])
+        let http=HTTPRequest(id:logID,scope:request.scope,url:url,method:.get,headers:["Accept":"text/html"])
         try policy.validate(http)
         let response=try await client.send(http,expecting:.html,retryTransportFailures:false,retryRateLimits:false)
         try await check(request.scope)

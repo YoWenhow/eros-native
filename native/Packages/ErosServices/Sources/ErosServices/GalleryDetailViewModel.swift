@@ -15,12 +15,16 @@ import ErosCore
     public private(set) var next: PageCursor?
     public private(set) var context: RequestContext?
     public private(set) var detailSite: Site?
+    private var activeRating: (snapshot: GalleryInteractionSnapshot, preparation: GalleryRatingPreparation?)?
+    public var ratingSnapshot: GalleryInteractionSnapshot? { activeRating?.snapshot ?? detail?.interaction }
+    public var ratingPreparation: GalleryRatingPreparation? { activeRating?.preparation ?? detail?.ratingPreparation }
     private let repository: any GalleryRepository
     private let router: GalleryDetailRouter?
     private var previewSource: GalleryDetailReadSource?
     private let downloadLibrary: DownloadDetailMetadataService?
     private let now: @Sendable () -> DownloadLibraryTimestamp
     private var revision = UUID()
+    private var lastRatingReceipt: ContinuousClock.Instant?
     private var consumed: Set<String> = []
     private var work: Task<Void, Never>?
     public init(repository: any GalleryRepository, downloadLibrary: DownloadDetailMetadataService? = nil,
@@ -30,8 +34,8 @@ import ErosCore
     }
     public func reset() {
         revision = UUID(); work?.cancel(); work = nil; detail = nil; thumbnails = []; next = nil
-        unavailableSummary = nil; downloadMetadata = nil; metadataSaveFailed = false
-        context = nil; detailSite = nil; previewSource = nil
+        unavailableSummary = nil; downloadMetadata = nil; metadataSaveFailed = false; lastRatingReceipt = nil
+        context = nil; detailSite = nil; previewSource = nil; activeRating = nil
         error = nil; thumbnailError = nil; loading = false; loadingMore = false; consumed = []
     }
     public func load(reference: GalleryReference, scope: SessionScope) async {
@@ -55,6 +59,7 @@ import ErosCore
         }
         loading = true
         let ticket = revision
+        let startedAt = ContinuousClock.now
         let requested = RequestContext(scope: scope, queryID: UUID())
         if !keepingSnapshot { context = requested }
         let task = Task { [self] in
@@ -93,6 +98,8 @@ import ErosCore
                 try Task.checkCancellation()
                 guard revision == ticket else { return }
 
+                // An older request can finish after a rating receipt has been accepted.
+                guard acceptsRead(startedAt: startedAt) else { return }
                 // A pull keeps the visible detail and its cursor until the new first page is ready.
                 detail = value
                 context = requested
@@ -100,6 +107,7 @@ import ErosCore
                 metadataSaveFailed = captureFailed
                 previewSource = read.source
                 detailSite = read.source.request.scope.storage.site
+                if detailSite == scope.storage.site { activeRating = nil }
                 if let replacement {
                     consumed = []
                     applyThumbnails(replacement, cursor: nil)
@@ -114,7 +122,7 @@ import ErosCore
                     await fetch(source: read.source, queryID: requested.queryID, cursor: nil, ticket: ticket)
                 }
             } catch is CancellationError {} catch AppError.cancelled {} catch {
-                guard revision == ticket, !Task.isCancelled else { return }
+                guard revision == ticket, !Task.isCancelled, acceptsRead(startedAt: startedAt) else { return }
                 let failure = error as? AppError ?? .parseMismatch
                 self.error = failure
                 if !keepingSnapshot, case .gallerySite(let issue) = failure, issue.indicatesRemoval,
@@ -180,10 +188,33 @@ import ErosCore
             thumbnailError = nil
         }
     }
-    public func acceptInteractionReadback(_ value: GalleryDetail,scope: SessionScope,metadataSaveFailed: Bool) {
-        guard context?.scope==scope,detail?.summary.reference==value.summary.reference else { return }
-        detail=value;downloadMetadata=try? DownloadLibraryMetadata.from(detail:value,fetchedAt:now())
-        self.metadataSaveFailed=metadataSaveFailed
+    private func acceptsRead(startedAt: ContinuousClock.Instant) -> Bool {
+        lastRatingReceipt.map { startedAt >= $0 } ?? true
+    }
+
+    public func acceptInteractionReadback(_ readback: GalleryInteractionReadback, scope: SessionScope) {
+        let value = readback.detail
+        guard context?.scope == scope, detail?.summary.reference == value.summary.reference,
+              acceptsRead(startedAt: readback.startedAt) else { return }
+        detail = value
+        downloadMetadata = try? DownloadLibraryMetadata.from(detail: value, fetchedAt: now())
+        metadataSaveFailed = readback.metadataSaveFailed
+    }
+
+    public func acceptRatingRead(_ value: GalleryInteractionReadback, request: GalleryRequest) {
+        guard context?.scope == request.scope, detail?.summary.reference == request.reference,
+              value.detail.summary.reference == request.reference,
+              acceptsRead(startedAt: value.startedAt) else { return }
+        activeRating = (value.snapshot, value.detail.ratingPreparation)
+    }
+
+    public func acceptRating(_ update: GalleryRatingUpdate) {
+        guard context?.scope == update.request.scope, let detail,
+              detail.summary.reference == update.request.reference, acceptsRead(startedAt: update.receivedAt),
+              let rated = try? detail.applyingRating(update.receipt, baseline: update.baseline) else { return }
+        lastRatingReceipt = update.receivedAt
+        activeRating = ((activeRating?.snapshot ?? update.baseline).applyingRating(update.receipt), update.preparation)
+        self.detail = rated
     }
     public func readerPage(index: PageIndex) throws -> ReaderPage {
         guard let page = thumbnails.first(where: { $0.page.index == index })?.page else { throw AppError.notFound }

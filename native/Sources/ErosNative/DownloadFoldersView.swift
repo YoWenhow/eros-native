@@ -98,7 +98,20 @@ struct DownloadFoldersView: View {
         .navigationTitle("下载")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                EditButton().disabled(displayedFolders.isEmpty && !editMode.isEditing)
+                Button {
+                    withAnimation {
+                        editMode = editMode.isEditing ? .inactive : .active
+                    }
+                } label: {
+                    if editMode.isEditing {
+                        Text("完成")
+                    } else {
+                        Label("编辑", systemImage: "square.and.pencil")
+                            .labelStyle(.iconOnly)
+                    }
+                }
+                .accessibilityLabel(editMode.isEditing ? "完成编辑" : "编辑")
+                .disabled(displayedFolders.isEmpty && !editMode.isEditing)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("新建文件夹", systemImage: "folder.badge.plus") {

@@ -63,6 +63,28 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     private var listeners: [UUID: AsyncStream<UInt64>.Continuation] = [:]
     public init(store: any CredentialStore) { self.store = store }
     public func restore() throws {
+        let recovering = opened && (status == .storageUnavailable || profileStorage == .legacyFallback)
+        let shouldReport = !opened || recovering
+        do {
+            try restoreSession()
+            if shouldReport {
+                let outcome: AppOperationOutcome
+                if profileStorage == .legacyFallback {
+                    outcome = .recovered(.init("PROFILE_LEGACY_STORAGE_FALLBACK"))
+                } else {
+                    outcome = recovering ? .recovered(.init("PROFILE_STORAGE_REOPENED")) : .succeeded
+                }
+                AppLog.shared.scheduleOperation(area: "account", phase: "restoreSession", outcome: outcome)
+            }
+        } catch {
+            if shouldReport {
+                AppLog.shared.scheduleOperation(area: "account", phase: "restoreSession", outcome: .profileEnded(with: error))
+            }
+            throw error
+        }
+    }
+
+    private func restoreSession() throws {
         try ensureProfileIdle()
         if opened {
             if status == .storageUnavailable {
@@ -386,6 +408,24 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     /// Explicit trusted-store snapshot for the app-owned WebKit adapter; never log or export.
     public func webCookies(scope: SessionScope) throws -> [SessionCookie] { try check(scope); return archive.localOnly ? [] : archive.cookies }
     public func verify(using verifier: any SessionVerifier) async throws {
+        do {
+            let status = try await verifySession(using: verifier)
+            let outcome: AppOperationOutcome = switch status {
+            case .authenticated: .succeeded
+            case .expired: .failed(.init("SESSION_EXPIRED"))
+            case .rejected: .failed(.init("SESSION_REJECTED"))
+            case .exDenied: .recovered(.init("SESSION_EX_DENIED"))
+            case .needsVerification: .recovered(.init("SESSION_NEEDS_VERIFICATION"))
+            default: .failed(.init("SESSION_VERIFICATION_FAILED"))
+            }
+            AppLog.shared.scheduleOperation(area: "account", phase: "verifySession", outcome: outcome)
+        } catch {
+            AppLog.shared.scheduleOperation(area: "account", phase: "verifySession", outcome: .profileEnded(with: error))
+            throw error
+        }
+    }
+
+    private func verifySession(using verifier: any SessionVerifier) async throws -> SessionStatus {
         guard preparedProfile?.committed != false else{throw ProfileError.busy}
         let verification=UUID();verificationID=verification
         defer{if verificationID==verification{verificationID=nil}}
@@ -442,6 +482,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         }
         cancelRequests(); archive = next; status = newStatus; accountVerified = verifiedEH
         changed()
+        return newStatus
     }
     public func verifyCurrentSession() async throws {
         let verifier = LiveSessionVerifier(manager: self, scope: try current().scope, cookies: archive.cookies)
@@ -481,6 +522,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         guard let forum = try verifiedForumRequest(scope: scope) else { throw AppError.authenticationRequired }
         let request = ForumAccountName.request(url: forum.url, scope: scope)
         let result: ForumAccountProfile
+        var usedBrowser = false
         do {
             result = try await ForumAccountName.load(request, credentials: self, transport: transport)
         } catch {
@@ -493,12 +535,21 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 let response = try HTTPResponse(requestID: request.id, scope: scope, status: 200,
                     headers: ["Content-Type": "text/html"], body: data, finalURL: forum.url)
                 result = try ForumAccountName.result(response, request: request)
+                usedBrowser = true
             } catch {
                 await recordForumFailure(error, request: request.id, phase: "forumBrowser")
                 throw error
             }
         }
-        _ = try saveForumProfile(result, scope: scope, profileID: profileID, request: forum)
+        do {
+            _ = try saveForumProfile(result, scope: scope, profileID: profileID, request: forum)
+            AppLog.shared.scheduleOperation(area: "account", phase: "readForumProfile",
+                outcome: usedBrowser ? .recovered(.init("FORUM_BROWSER_READBACK")) : .succeeded, request: request.id)
+        } catch {
+            AppLog.shared.scheduleOperation(area: "account", phase: "saveForumProfile",
+                outcome: .profileEnded(with: error), request: request.id)
+            throw error
+        }
     }
 
     /// The visible browser completes the site's verification in its own session.
@@ -521,7 +572,10 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 read.cancel()
             }
             let result = try ForumAccountName.verifiedBrowserProfile(document, request: forum)
-            return try saveForumProfile(result, scope: scope, profileID: profileID, request: forum)
+            let profile = try saveForumProfile(result, scope: scope, profileID: profileID, request: forum)
+            AppLog.shared.scheduleOperation(area: "account", phase: "verifyForumProfile",
+                outcome: .succeeded, request: requestID)
+            return profile
         } catch {
             await recordForumFailure(error, request: requestID, phase: "forumVerification")
             throw error
@@ -553,15 +607,20 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     }
 
     private func recordForumFailure(_ error: any Error, request: UUID, phase: StaticString) async {
-        guard !(error is CancellationError), (error as? AppError) != .staleSession else { return }
+        guard !(error is CancellationError), (error as? AppError) != .staleSession else {
+            AppLog.shared.scheduleOperation(area: "account", phase: phase, outcome: .cancelled, request: request)
+            return
+        }
         var fields: [AppLogField: AppLogValue] = [.phase: .label(phase), .failureKind: .label(ReaderLog.failureKind(error))]
         if let challenge = error as? ForumChallenge {
             fields[.status] = .integer(challenge.status)
             fields[.failureKind] = .label("cloudflareChallenge")
+            fields[.code] = .code(.init("FORUM_CLOUDFLARE_CHALLENGE"))
         } else if case .httpStatus(let status) = error as? AppError {
             fields[.status] = .integer(status)
         }
         if case .transport(let code) = error as? AppError { fields[.transportCode] = .integer(code) }
+        if fields[.code] == nil { fields[.code] = .code(.from(error)) }
         await AppLog.shared.record(.httpFailure, request: request, fields: fields)
     }
 
@@ -585,6 +644,17 @@ public actor SessionManager: SessionProvider, RequestCredentials {
 
     func refreshIgneous(scope expected: SessionScope,
                          makeTransport: (@Sendable (VerificationCookies) -> any HTTPTransport)?) async throws {
+        do {
+            try await performIgneousRefresh(scope: expected, makeTransport: makeTransport)
+            AppLog.shared.scheduleOperation(area: "account", phase: "refreshEXSession", outcome: .succeeded)
+        } catch {
+            AppLog.shared.scheduleOperation(area: "account", phase: "refreshEXSession", outcome: .profileEnded(with: error))
+            throw error
+        }
+    }
+
+    private func performIgneousRefresh(scope expected: SessionScope,
+        makeTransport: (@Sendable (VerificationCookies) -> any HTTPTransport)?) async throws {
         try ensureProfileIdle()
         try check(expected)
         guard ehAuthenticated, !archive.localOnly, let profile = archive.activeProfile,
@@ -607,6 +677,12 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     }
 
     public func setPrefersEHDetails(_ enabled: Bool, scope: SessionScope) throws {
+        try reportProfileChange("saveEHDetailPreference") {
+            try persistEHDetailPreference(enabled, scope: scope)
+        }
+    }
+
+    private func persistEHDetailPreference(_ enabled: Bool, scope: SessionScope) throws {
         try ensureProfileIdle()
         try check(scope)
         guard let active = archive.activeProfile,
@@ -621,6 +697,10 @@ public actor SessionManager: SessionProvider, RequestCredentials {
 
     /// Persist a browsing preference without replacing the authenticated account.
     public func selectBrowsingSite(_ site: Site) throws {
+        try reportProfileChange("selectBrowsingSite") { try persistBrowsingSite(site) }
+    }
+
+    private func persistBrowsingSite(_ site: Site) throws {
         try ensureProfileIdle()
         _ = try current()
         guard site != archive.site else { return }
@@ -789,6 +869,10 @@ extension SessionManager {
         }
     }
     public func renameProfile(_ id:ProfileID,name:String) throws {
+        try reportProfileChange("renameProfile") { try persistProfileName(id, name: name) }
+    }
+
+    private func persistProfileName(_ id: ProfileID, name: String) throws {
         try ensureProfileIdle();_=try current()
         guard let index=archive.profiles.firstIndex(where:{$0.id==id}) else{throw ProfileError.invalidProfile}
         let record=archive.profiles[index]
@@ -797,12 +881,26 @@ extension SessionManager {
         var next=archive;next.profiles[index]=replacement;try persist(&next);archive=next;changed()
     }
     public func removeInactiveProfile(_ id:ProfileID) throws {
+        try reportProfileChange("removeProfile") { try persistInactiveProfileRemoval(id) }
+    }
+
+    private func persistInactiveProfileRemoval(_ id: ProfileID) throws {
         try ensureProfileIdle();_=try current()
         guard id != archive.activeProfileID else{throw ProfileError.activeProfileRequiresGuest}
         guard let record=archive.profiles.first(where:{$0.id==id}) else{throw ProfileError.invalidProfile}
         var next=archive;next.profiles.removeAll{$0.id==id};next.credentials.removeValue(forKey:record.credentialReference.value.uuidString)
         next.accessEvidence.removeValue(forKey:id.value.uuidString);try persist(&next);archive=next;changed()
     }
+    private func reportProfileChange(_ phase: StaticString, operation: () throws -> Void) throws {
+        do {
+            try operation()
+            AppLog.shared.scheduleOperation(area: "account", phase: phase, outcome: .succeeded)
+        } catch {
+            AppLog.shared.scheduleOperation(area: "account", phase: phase, outcome: .profileEnded(with: error))
+            throw error
+        }
+    }
+
     public func beginProfileLogin(intent:ProfileLoginIntent) throws -> LoginAttempt {
         let attempt=try beginLogin();profileLoginIntent=(attempt,intent);return attempt
     }
@@ -810,8 +908,15 @@ extension SessionManager {
         try await stageProfileLogin(cookies:cookies,site:site,attempt:attempt,verifier:nil)
     }
     func stageProfileLogin(cookies:[SessionCookie],site:Site,attempt:LoginAttempt,verifier:(any SessionVerifier)?) async throws -> VerifiedProfileCandidate {
-        _=try await performLogin(cookies:cookies,site:site,attempt:attempt,verifier:verifier,stageOnly:true)
-        guard let staged=stagedProfileLogin,staged.attempt==attempt else{throw AppError.staleSession};return staged.candidate
+        do {
+            _ = try await performLogin(cookies: cookies, site: site, attempt: attempt, verifier: verifier, stageOnly: true)
+            guard let staged = stagedProfileLogin, staged.attempt == attempt else { throw AppError.staleSession }
+            AppLog.shared.scheduleOperation(area: "account", phase: "verifySignIn", outcome: .succeeded)
+            return staged.candidate
+        } catch {
+            AppLog.shared.scheduleOperation(area: "account", phase: "verifySignIn", outcome: .profileEnded(with: error))
+            throw error
+        }
     }
     func prepareProfileSwitch(_ target:ProfileSwitchTarget) throws -> ProfileSwitchTicket {
         try ensureProfileIdle();let source=try current().scope

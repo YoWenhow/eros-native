@@ -241,7 +241,11 @@ public actor ArchiveOperationService {
         if let old=try await store.operation(key:content),old.state != .idle { throw ArchiveContractError.invalidTransition }
         let freshOffers=try await quoteReader.read(request)
         try await check(request.scope)
-        guard let fresh=freshOffers.first(where:{$0.variant==confirmed.variant}) else { throw AppError.parseMismatch }
+        guard let fresh = freshOffers.first(where: { $0.variant == confirmed.variant }) else {
+            AppLog.shared.scheduleOperation(area: "archive", phase: "create",
+                outcome: .failed(AppDiagnosticCode("ARCHIVE_QUOTE_CHANGED")))
+            throw ArchiveContractError.quoteChanged
+        }
         // Validate the exact POST while no purchase-attempt record exists yet.
         let submission=try makeSubmission(fresh,scope:request.scope)
         let initial=try await store.insert(ArchiveOperation(owner:content.account,gallery:content.gallery,
@@ -269,6 +273,7 @@ public actor ArchiveOperationService {
             var waiting=creating
             try waiting.receiveStatus(ready:false,scope:request.scope,now:Date(),retryAfter:nil)
             try await store.replace(waiting,expected:creating)
+            AppLog.shared.scheduleOperation(area: "archive", phase: "create", outcome: .succeeded, request: creating.id)
             return try await inspect(waiting,address:receipt.address,scope:request.scope)
         } catch {
             // After creating is durable, a POST may already have charged quota.
@@ -276,6 +281,10 @@ public actor ArchiveOperationService {
             var uncertain=creating
             try? uncertain.creationUncertain(scope:request.scope,lastConfirmed:lastConfirmed)
             try? await store.replace(uncertain,expected:creating)
+            let outcome: AppOperationOutcome = lastConfirmed == .addressStored
+                ? .ended(with: error) : .unknown(AppDiagnosticCode("ARCHIVE_CREATE_UNCERTAIN"))
+            AppLog.shared.scheduleOperation(area: "archive",
+                phase: lastConfirmed == .addressStored ? "status" : "create", outcome: outcome, request: creating.id)
             throw error
         }
     }
@@ -431,6 +440,8 @@ public actor ArchiveOperationService {
                 await self.settleAbandonedTransfer(id: id, scope: request.scope, generation: job.generation)
             }
             await checkpoint.value
+            AppLog.shared.scheduleOperation(area: "archive", phase: "transfer",
+                outcome: .ended(with: error), request: id)
         }
     }
 
@@ -867,6 +878,7 @@ public actor ArchiveOperationService {
         // local journal without issuing work for the new scope or cancelling it.
         try await Task { try await store.replace(completed, expected: operation) }.value
         try? installer?.removeStaging(jobID: snapshot.job.id)
+        AppLog.shared.scheduleOperation(area: "archive", phase: "publish", outcome: .succeeded, request: snapshot.job.id)
         return completed
     }
 }

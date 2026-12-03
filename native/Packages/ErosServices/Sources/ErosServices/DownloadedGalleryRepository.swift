@@ -16,7 +16,8 @@ public struct DownloadedGalleryRepository: GalleryRepository {
         let saved = try await database.gallery(galleryID: request.reference.key.galleryID, scope: snapshot.job.scope)
         return try GalleryDetail(summary: GallerySummary(reference: request.reference, title: saved?.title ?? "已下载画廊",
             coverURL: saved?.coverURL, category: saved?.category, uploader: saved?.uploader, pageCount: snapshot.job.totalPages,
-            rating: saved?.rating, listTags: saved?.listTags, postedAt: saved?.postedAt, sourceTitles: saved?.sourceTitles),
+            rating: saved?.rating, listTags: saved?.listTags, postedAt: saved?.postedAt, sourceTitles: saved?.sourceTitles,
+            webtoonTagged: saved?.knownWebtoon),
             tags: saved?.listTags ?? [], sourceTitles: saved?.sourceTitles)
     }
     public func list(request: GalleryListRequest) async throws -> PagedResult<GallerySummary> { throw AppError.notFound }

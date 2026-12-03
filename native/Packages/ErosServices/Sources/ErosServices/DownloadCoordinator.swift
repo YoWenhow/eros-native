@@ -313,7 +313,22 @@ public actor DownloadCoordinator {
             try await check(scope)
             switch result { case .inserted(let id), .existing(let id): return .existing(id) }
         }
-        let pending = Task { try await self.insertEnqueued(summary, scope: scope, destinationFolderID: destinationFolderID, metadata: metadata, variant: variant) }
+        let pending = Task {
+            do {
+                let result = try await self.insertEnqueued(summary, scope: scope, destinationFolderID: destinationFolderID,
+                    metadata: metadata, variant: variant)
+                switch result {
+                case .inserted(let id):
+                    AppLog.shared.scheduleOperation(area: "pageDownload", phase: "enqueue", outcome: .succeeded, request: id)
+                case .existing(let id):
+                    AppLog.shared.scheduleOperation(area: "pageDownload", phase: "reuse", outcome: .succeeded, request: id)
+                }
+                return result
+            } catch {
+                AppLog.shared.scheduleOperation(area: "pageDownload", phase: "enqueue", outcome: .ended(with: error))
+                throw error
+            }
+        }
         enqueuing[key] = pending
         defer { enqueuing.removeValue(forKey: key) }
         return try await withTaskCancellationHandler {
@@ -977,6 +992,9 @@ public actor DownloadCoordinator {
             return try DownloadStateMachine.replacing(stored, state: state, pages: pages)
         }
         recordContinuation(finished)
+        if finished.state == .completed {
+            AppLog.shared.scheduleOperation(area: "pageDownload", phase: "publish", outcome: .succeeded, request: finished.id)
+        }
     }
 
     private func downloadPage(_ index: PageIndex, job: DownloadJob, document: ReaderDocument,
@@ -1088,7 +1106,7 @@ public actor DownloadCoordinator {
         if case .transport = appError { transportFailure = true } else { transportFailure = false }
 
         do {
-            let settled = try await database.settlePageDownload(job: job) { stored in
+            let settled = try await database.settlePageDownloadSnapshot(job: job) { stored in
                 let failingIndex = failure?.index ?? stored.pages.first {
                     $0.state != .completed && $0.state != .skipped
                 }?.index
@@ -1116,13 +1134,24 @@ public actor DownloadCoordinator {
                 else { state = appError == .authenticationRequired ? .authenticationRequired : .failed }
                 return try DownloadStateMachine.replacing(stored, state: state, pages: pages)
             }
-            recordContinuation(settled)
+            recordContinuation(settled.job)
+            let outcome: AppOperationOutcome
+            if job.variant == .original, settled.pages.contains(where: { $0.error == .originalOutcomeUnknown }) {
+                outcome = .unknown(AppDiagnosticCode.from(AppError.originalOutcomeUnknown))
+            } else if handoff {
+                outcome = .cancelled
+            } else {
+                outcome = .failed(AppDiagnosticCode.from(appError))
+            }
+            AppLog.shared.scheduleOperation(area: "pageDownload", phase: "settle", outcome: outcome, request: job.id)
         } catch {
             guard active.contains(job.id), epochs[job.id] == job.generation,
                   !controlling.contains(job.id), !Task.isCancelled else { return }
             // If this row can't be checkpointed, free the slot and leave retry to an explicit control.
             unsettledFailures[job.id] = job.generation
             retireContinuationMember(job.id)
+            AppLog.shared.scheduleOperation(area: "pageDownload", phase: "checkpoint",
+                outcome: .failed(AppDiagnosticCode("DOWNLOAD_CHECKPOINT_FAILED")), request: job.id)
         }
     }
 }

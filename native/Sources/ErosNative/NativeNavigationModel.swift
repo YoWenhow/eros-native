@@ -123,8 +123,9 @@ extension SiteReadSession {
     }
 
     func openDownloadDetail(_ item: DownloadLibraryItem, source: DetailTransitionSource, from page: OnlineRoute, in tab: Int) {
-        guard selectedTab == tab, paths[tab].last == page, item.owner == page.scope.storage.accountID else { return }
-        push(.downloadDetail(DownloadDetailRoute(jobID: item.jobID, scope: page.scope, source: source, item: item)), tab: tab)
+        guard selectedTab == tab, paths[tab].last == page, let scope = page.scope,
+              item.owner == scope.storage.accountID else { return }
+        push(.downloadDetail(DownloadDetailRoute(jobID: item.jobID, scope: scope, source: source, item: item)), tab: tab)
     }
 
     func presentReader(_ route: ReaderRoute, from page: OnlineRoute, in tab: Int) {
@@ -140,14 +141,16 @@ extension SiteReadSession {
 
     func selectedPathPage(in tab: Int) -> OnlineRoute? {
         guard selectedTab == tab, paths.indices.contains(tab), let page = paths[tab].last else { return nil }
-        if case .downloadFolder = page { return page }
-        return page.tabPageID == nil ? nil : page
+        switch page {
+        case .appLogs, .downloadFolder: return page
+        default: return page.tabPageID == nil ? nil : page
+        }
     }
 
     func returnFromPathPage(_ page: OnlineRoute, in tab: Int) {
         guard reader == nil, selectedPathPage(in: tab) == page else { return }
         switch page {
-        case .detail, .downloadDetail, .downloadFolder:
+        case .appLogs, .detail, .downloadDetail, .downloadFolder:
             replace(Array(paths[tab].dropLast()), tab: tab)
         default:
             replace([], tab: tab)
@@ -173,7 +176,7 @@ extension SiteReadSession {
         if case .online? = reader?.route { reader = nil }
         paths=paths.map{Array($0.prefix { route in
             switch route {
-            case .downloadFolder,.downloadDetail,.history,.favorites:true
+            case .appLogs,.downloadFolder,.downloadDetail,.history,.favorites:true
             default:false
             }
         })}
@@ -210,14 +213,15 @@ struct OnlineRouteHost:View {
         _linkOpener=State(initialValue:NativeLinkOpeningModel(online:model,navigation:navigation,tab:tab))
     }
     private var context:LinkBrowseContext? {
-        navigation.context(for: route.scope, origin: model.state?.scope)
+        guard let scope = route.scope else { return nil }
+        return navigation.context(for: scope, origin: model.state?.scope)
     }
 
     var body:some View {
         OnlineDestination(route: route, model: model, context: context,
             isCoveredByChild: { navigation.hasChild(above: route, in: tab) },
             openDownloadDetail: { item, source in
-                guard route.scope == model.state?.scope else { return }
+                guard let scope = route.scope, scope == model.state?.scope else { return }
                 navigation.openDownloadDetail(item, source: source, from: route, in: tab)
             }, onDownloadSelectionChange: { selecting in
                 navigation.setDownloadSelection(selecting, from: route, in: tab)

@@ -21,7 +21,9 @@ import ErosNetworking
 }
 private actor EntrySessions:SessionProvider {
     var state:SessionState
-    init(_ scope:SessionScope) {state=SessionState(scope:scope,authentication:.guest)}
+    init(_ scope: SessionScope, authentication: AuthenticationState = .guest) {
+        state = SessionState(scope: scope, authentication: authentication)
+    }
     func current() -> SessionState {state}
     func advance() throws {state=SessionState(scope:try state.scope.advanced(),authentication:.guest)}
     func update(to scope: SessionScope) { state = SessionState(scope: scope, authentication: .guest) }
@@ -30,13 +32,18 @@ private actor EntryTransport:HTTPTransport {
     private(set) var requests:[HTTPRequest]=[]
     var pause=false
     var pending:CheckedContinuation<Void,Never>?
+    private var nextStatus: Int?
+
+    func failNextRequest(status: Int) { nextStatus = status }
     func setPause() {pause=true}
     var started:Bool {pending != nil}
     func finish() {pending?.resume();pending=nil}
     func send(request:HTTPRequest) async throws -> HTTPResponse {
         requests.append(request)
+        let status = nextStatus ?? 200
+        nextStatus = nil
         if pause {await withCheckedContinuation{pending=$0}}
-        return try HTTPResponse(requestID:request.id,scope:request.scope,status:200,headers:["Content-Type":"text/html"],
+        return try HTTPResponse(requestID:request.id,scope:request.scope,status:status,headers:["Content-Type":"text/html"],
             body:Data("<a href='/g/42/012345abcd/'>Gallery</a>".utf8),finalURL:request.url)
     }
 }
@@ -102,14 +109,95 @@ private actor EntryTransport:HTTPTransport {
         XCTAssertTrue(requests.allSatisfy{$0.method == .get && $0.body==nil && $0.headers["Accept"]=="text/html" && $0.url.path.hasPrefix("/s/")})
         // The returned contract contains a GalleryRequest, no reader index or progress mutation.
     }
-    func testClipboardImageResponseCannotOpenAfterAccountChangeOrCancellation() async throws {
+    func testSystemImageUsesActiveIdentityAndExplicitRetryConsumesOriginOnce() async throws {
+        let origin = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 1)
+        let sessions = EntrySessions(origin, authentication: .authenticated)
+        let transport = EntryTransport()
+        await transport.failNextRequest(status: 503)
+        let resolver = ExternalLinkResolver(client: HTTPClient(transport: transport), sessions: sessions)
+        var systemURL = URLComponents()
+        systemURL.scheme = "erosnative"
+        systemURL.host = "open"
+        systemURL.queryItems = [URLQueryItem(name: "url", value: "https://e-hentai.org/s/abcdef0123/42-2")]
+        let target = try ExternalLinkParser.parse(XCTUnwrap(systemURL.string))
+
+        let gate = NavigationIntentGate()
+        gate.select(2)
+        let ticket = try XCTUnwrap(gate.begin(stackID: 2, scope: origin))
+        let opener = LinkOpenCoordinator<GalleryRequest>()
+        var opened: [GalleryRequest] = []
+        var failures: [AppError] = []
+        func launch() -> Bool {
+            opener.start(resolve: {
+                try await resolver.resolveActiveDetail(target, scope: origin, preferredEH: { nil }, sourceSite: { _ in
+                    XCTFail("Transient failures must not try the URL's original host")
+                    return nil
+                })
+            }, current: {
+                gate.isCurrent(ticket, scope: origin)
+            }, commit: { request in
+                XCTAssertTrue(gate.consume(ticket, scope: origin))
+                opened.append(request)
+            }, failed: { error in
+                if let failure = error as? AppError { failures.append(failure) }
+                else { XCTFail("Expected a typed link failure") }
+            })
+        }
+
+        XCTAssertTrue(launch())
+        await settle { !opener.busy }
+        XCTAssertEqual(failures, [.httpStatus(503)])
+        XCTAssertTrue(opened.isEmpty)
+        let first = await transport.requests
+        XCTAssertEqual(first.count, 1)
+
+        XCTAssertTrue(launch())
+        XCTAssertFalse(launch())
+        await settle { !opener.busy }
+        XCTAssertFalse(launch())
+        let request = try XCTUnwrap(opened.first)
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(request.scope, origin)
+        XCTAssertEqual(request.reference.key.site, .ex)
+        XCTAssertEqual(request.reference.key.galleryID.value, 42)
+        XCTAssertEqual(request.reference.token.value, "012345abcd")
+        let requests = await transport.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(requests.allSatisfy { $0.method == .get && $0.scope == origin && $0.url.host == "exhentai.org" })
+    }
+
+    func testAnIntentInvalidatedBeforeItsTaskOrRetryNeverStartsResolving() async throws {
+        let origin = scope()
+        let gate = NavigationIntentGate()
+        let ticket = try XCTUnwrap(gate.begin(stackID: 0, scope: origin))
+        let opener = LinkOpenCoordinator<Int>()
+        var requests = 0
+        func launch() -> Bool {
+            opener.start(resolve: {
+                requests += 1
+                return requests
+            }, current: {
+                gate.isCurrent(ticket, scope: origin)
+            }, commit: { _ in XCTFail("A discarded source must not navigate") },
+            failed: { _ in XCTFail("A discarded source must not report a failure") })
+        }
+
+        XCTAssertTrue(launch())
+        gate.select(1)
+        gate.select(0)
+        await settle { !opener.busy }
+        XCTAssertFalse(launch())
+        XCTAssertEqual(requests, 0)
+    }
+
+    func testActiveImageResponseCannotOpenAfterAccountChangeOrCancellation() async throws {
         for cancel in [false, true] {
             let origin = scope(), sessions = EntrySessions(origin), transport = EntryTransport()
             await transport.setPause()
             let resolver = ExternalLinkResolver(client: HTTPClient(transport: transport), sessions: sessions)
             let image = try ExternalLinkParser.parse("https://exhentai.org/s/abcdef0123/42-2")
             let task = Task {
-                try await resolver.resolveClipboardDetail(image, scope: origin, preferredEH: { nil }, sourceSite: { _ in nil })
+                try await resolver.resolveActiveDetail(image, scope: origin, preferredEH: { nil }, sourceSite: { _ in nil })
             }
             while !(await transport.started) { await Task.yield() }
             if cancel { task.cancel() } else { await sessions.update(to: scope()) }

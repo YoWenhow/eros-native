@@ -94,12 +94,14 @@ struct OnlineReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    init(services: AppContainer, pipeline: ImagePipeline, previews: PreviewImageLoader, reference: GalleryReference, index: PageIndex, scope: SessionScope, resume: ReadingProgress? = nil, downloads: DownloadCoordinator? = nil) {
+    init(services: AppContainer, pipeline: ImagePipeline, previews: PreviewImageLoader, reference: GalleryReference, index: PageIndex, scope: SessionScope, resume: ReadingProgress? = nil, downloads: DownloadCoordinator? = nil, webtoonHint: Bool? = nil) {
         if let downloads { variantContext=ReaderVariantContext(coordinator:downloads,database:services.database,sessions:services.sessions,scope:scope,gallery:reference.key.galleryID) }
         let document = ReaderDocument(reference: reference, scope: scope, repository: services.galleries)
         thumbnailSource = .online(document, previews)
         let reader = ReaderViewModel(document: document, pipeline: pipeline, database: services.database, sessions: services.sessions, index: index, imageBlocks: services.storage?.imageBlocks)
-        reader.mode = resume?.readingMode ?? PreferencesStore.shared.value.readingMode
+        let preferences = PreferencesStore.shared.value
+        reader.configureInitialMode(resume?.readingMode ?? preferences.readingMode,
+            detectsWebtoon: preferences.detectsWebtoon, webtoonHint: webtoonHint)
         readerSessions = services.sessions
         _autoAdvance = State(initialValue: ReaderAutoAdvanceSession(scope: scope, sessions: services.sessions))
         _model = State(initialValue: reader)
@@ -116,7 +118,9 @@ struct OnlineReaderView: View {
         let document = ReaderDocument(reference: reference, scope: scope, repository: repository)
         let pipeline = ImagePipeline(resolver: OfflineImageResolver(), sessions: sessions, cacheRoot: FileManager.default.temporaryDirectory.appendingPathComponent("OfflineUnused"), offlineLoad: { index in try await local(index.value) }, storageLease: coordinator.storageLease)
         let reader = ReaderViewModel(document: document, pipeline: pipeline, database: database, sessions: sessions, index: index, imageBlocks: coordinator.imageBlocks)
-        reader.mode = resume?.readingMode ?? PreferencesStore.shared.value.readingMode
+        let preferences = PreferencesStore.shared.value
+        reader.configureInitialMode(resume?.readingMode ?? preferences.readingMode,
+            detectsWebtoon: preferences.detectsWebtoon)
         readerSessions = sessions
         _autoAdvance = State(initialValue: ReaderAutoAdvanceSession(scope: scope, sessions: sessions))
         _model = State(initialValue: reader); _selected = State(initialValue: index.value)
@@ -262,7 +266,7 @@ struct OnlineReaderView: View {
             applicationActive = true
             updateAutoBlockers(); updatePrefetchActivity()
         }
-        .onChange(of: model.mode) { _, _ in resumeFraction = 0; spreadProgressFailed = false }
+        .onChange(of: model.mode) { _, _ in spreadProgressFailed = false }
         .onChange(of: layout) { _, value in PreferencesStore.shared.value.readerLayout = value; spreadProgressFailed = false }
         .onChange(of: phase) { _, phase in
             updateAutoBlockers(); updatePrefetchActivity()
@@ -429,7 +433,8 @@ struct OnlineReaderView: View {
                 Picker("阅读方向", selection: Binding(get: { model.mode }, set: {
                     autoAdvance.pause(.modeChanged)
                     updateZoom(false)
-                    model.mode = $0
+                    if model.mode != $0 { resumeFraction = 0 }
+                    model.selectReadingMode($0)
                 })) {
                     Label("从左向右", systemImage: "arrow.right").tag(ReadingMode.leftToRight)
                     Label("从右向左", systemImage: "arrow.left").tag(ReadingMode.rightToLeft)

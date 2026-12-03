@@ -5,6 +5,7 @@ import ErosNetworking
 import ErosServices
 
 enum OnlineRoute: Hashable {
+    case appLogs
     case comments(GalleryReference, SessionScope)
     case downloadFolder(DownloadLibraryTarget, SessionScope)
     case downloadDetail(DownloadDetailRoute)
@@ -30,8 +31,9 @@ enum OnlineRoute: Hashable {
         }
     }
 
-    var scope: SessionScope {
+    var scope: SessionScope? {
         switch self {
+        case .appLogs: nil
         case .comments(_, let scope), .downloadFolder(_, let scope), .favorites(let scope), .history(let scope): scope
         case .downloadDetail(let detail): detail.scope
         case .detail(let detail): detail.scope
@@ -61,6 +63,7 @@ struct OnlineDetailView: View {
     @State private var websiteFavoriteSheet: WebsiteFavoriteSheet?
     @State private var selectedInformation: GalleryInformation?
     @State private var downloadState:DownloadJobState?
+    @State private var archiveDownloadStatus = ArchiveDownloadStatus()
     @Environment(\.scenePhase) private var phase
     @Environment(\.openReader) private var openReader
     @Environment(\.openDetailSearch) private var openDetailSearch
@@ -175,9 +178,10 @@ struct OnlineDetailView: View {
         .sheet(item: $interactionSheet) { destination in
             if let request = try? GalleryRequest(reference: reference, scope: scope) {
                 GalleryInteractionSheet(destination: destination, request: request, services: services,
-                    snapshot: model.detail?.interaction) { value, failed in
-                    model.acceptInteractionReadback(value, scope: scope, metadataSaveFailed: failed)
-                }
+                    detail: model.detail, ratingSnapshot: model.ratingSnapshot, ratingPreparation: model.ratingPreparation,
+                    onReadback: { readback in model.acceptInteractionReadback(readback, scope: scope) },
+                    onRating: { update in model.acceptRating(update) },
+                    onRatingRead: { readback in model.acceptRatingRead(readback, request: request) })
             }
         }
         .onDisappear {
@@ -209,6 +213,10 @@ struct OnlineDetailView: View {
             await model.load(reference: reference, scope: scope)
             if !Task.isCancelled && ticket == retry { loadedTicket = ticket }
         }
+        .task(id: activeRatingContext) {
+            guard let context = activeRatingContext else { return }
+            await loadActiveRating(context)
+        }
         .task { await observeReadingProgress() }
         .task { await localFavorites.load() }
         .task(id: websiteFavoritesAvailable) {
@@ -225,9 +233,11 @@ struct OnlineDetailView: View {
             while !Task.isCancelled {
                 do {
                     guard try await services.sessions.current().scope == scope else { return }
-                    let value=try await services.database.galleryDownloadState(galleryID:reference.key.galleryID,account:scope.storage.accountID)
-                    guard !Task.isCancelled,try await services.sessions.current().scope == scope else { return }
-                    downloadState=value
+                    let states = try await services.database.galleryDetailDownloadStates(
+                        galleryID: reference.key.galleryID, account: scope.storage.accountID)
+                    guard !Task.isCancelled, try await services.sessions.current().scope == scope else { return }
+                    downloadState = states.pages
+                    archiveDownloadStatus = states.archives
                     try await Task.sleep(for:.seconds(2))
                 } catch { return }
             }
@@ -242,6 +252,20 @@ struct OnlineDetailView: View {
         }
         .nativeTabPage(routeID: route.id, nonScrolling: model.detail == nil || showsBlockedNotice)
     }
+    private var activeRatingContext: RequestContext? {
+        guard !readOnly, websiteFavoritesAvailable, let site = model.detailSite, site != scope.storage.site else { return nil }
+        return model.context
+    }
+
+    private func loadActiveRating(_ context: RequestContext) async {
+        guard let request = try? GalleryRequest(reference: reference, scope: context.scope),
+              let read = try? await services.galleryInteractions.prepareRating(request: request, reuseRecent: false),
+              !Task.isCancelled, activeRatingContext == context,
+              (try? await services.sessions.current().scope) == request.scope,
+              !Task.isCancelled, activeRatingContext == context else { return }
+        model.acceptRatingRead(read, request: request)
+    }
+
     private func observeReadingProgress() async {
         let galleryID = reference.key.galleryID
         let updates = await services.database.watchAccountProgress(galleryID: galleryID, account: scope.storage.accountID)
@@ -331,10 +355,25 @@ struct OnlineDetailView: View {
     }
 
     private func ratingRow(_ summary: GallerySummary) -> some View {
-        let rating = HStack {
-            if let value = summary.rating {
-                GalleryStars(rating: value)
-                Text(String(format: "%.1f", value)).foregroundStyle(.secondary)
+        let snapshot = model.ratingSnapshot
+        let average = snapshot?.averageRating ?? summary.rating
+        let rating = VStack(alignment: .leading, spacing: 3) {
+            if let personal = snapshot?.personalRating {
+                HStack {
+                    GalleryStars(rating: personal)
+                    Text(String(format: "我的评分 %.1f", personal))
+                }.accessibilityElement(children: .combine)
+                if let average { Text(String(format: "网站平均分 %.2f", average)).foregroundStyle(.secondary) }
+            } else {
+                if snapshot?.hasPersonalRating == true { Text("已评分") }
+                if let average {
+                    HStack {
+                        GalleryStars(rating: average)
+                        Text(String(format: "%.1f", average)).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(String(format: "网站平均分 %.1f", average)))
+                }
             }
         }
         let dateAndCategory = HStack {
@@ -344,7 +383,7 @@ struct OnlineDetailView: View {
                     .accessibilityLabel("发布日期 \(date)")
             }
             if let category = summary.category {
-                GalleryCategoryBadge(category: category, fontSize: tagFontSize)
+                GalleryCategoryBadge(category: category, fontSize: tagFontSize, shape: TagNamespaceColor.tagShape)
             }
         }
         return ViewThatFits(in: .horizontal) {
@@ -381,18 +420,44 @@ struct OnlineDetailView: View {
 
     @ViewBuilder private var ratingAndDownloadActions: some View {
         if !readOnly {
+            let rated = model.ratingSnapshot?.hasPersonalRating == true
             Button { interactionSheet = .rating } label: {
-                actionLabel("评分", icon: "star")
+                actionLabel(rated ? "已评分" : "评分", icon: rated ? "star.fill" : "star")
             }
+            .accessibilityLabel(rated ? "已评分，打开评分" : "评分")
         }
         if downloads != nil {
             Button { if downloadSheet == nil { downloadSheet = .destination } } label: {
                 actionLabel(downloadAppearance.title, icon: downloadAppearance.icon)
             }
             Button { if downloadSheet == nil { downloadSheet = .archiveQuote } } label: {
-                actionLabel("归档下载", icon: "archivebox")
+                actionLabel("归档下载", icon: "archivebox", badge: archiveDownloadBadge)
             }
+            .accessibilityLabel(archiveDownloadAccessibility)
         }
+    }
+
+    private var archiveDownloadBadge: String? {
+        switch archiveDownloadStatus.indicator {
+        case .idle: nil
+        case .active: "arrow.down.circle.fill"
+        case .completed: "checkmark.circle.fill"
+        case .needsAttention: "exclamationmark.circle.fill"
+        }
+    }
+
+    private var archiveDownloadAccessibility: String {
+        var parts: [String] = []
+        if archiveDownloadStatus.activeCount > 0 {
+            parts.append("\(archiveDownloadStatus.activeCount) 项归档下载中或排队")
+        }
+        if archiveDownloadStatus.completedCount > 0 {
+            parts.append("\(archiveDownloadStatus.completedCount) 项归档下载已完成")
+        }
+        if archiveDownloadStatus.needsAttentionCount > 0 {
+            parts.append("\(archiveDownloadStatus.needsAttentionCount) 项归档下载待处理")
+        }
+        return parts.isEmpty ? "归档下载" : parts.joined(separator: "，")
     }
 
     @ViewBuilder private func similarAndCommentActions(_ detail: GalleryDetail) -> some View {
@@ -413,9 +478,19 @@ struct OnlineDetailView: View {
         }
     }
 
-    private func actionLabel(_ title: String, icon: String) -> some View {
+    private func actionLabel(_ title: String, icon: String, badge: String? = nil) -> some View {
         VStack(spacing: 7) {
-            Image(systemName: icon).font(.title2).accessibilityHidden(true)
+            Image(systemName: icon)
+                .font(.title2)
+                .overlay(alignment: .bottomTrailing) {
+                    if let badge {
+                        Image(systemName: badge)
+                            .font(.caption2.weight(.semibold))
+                            .background(Color(uiColor: .systemBackground), in: Circle())
+                            .offset(x: 3, y: 2)
+                    }
+                }
+                .accessibilityHidden(true)
             Text(title).font(.caption).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -427,9 +502,11 @@ struct OnlineDetailView: View {
         detailActions(detail)
         if model.metadataSaveFailed { Text("下载标签未能保存，稍后可刷新详情重试。").font(.footnote).foregroundStyle(.secondary) }
         if localFavorites.error != nil { Text("本地收藏保存或读取失败，请重试。").font(.footnote).foregroundStyle(.secondary) }
-        VStack(alignment:.leading,spacing:8) {
-            ForEach(Array(detail.tags.enumerated()),id:\.offset) { _,group in TranslatedTagGroupView(group:group,scope:scope) }
-        }.padding(10)
+        if preferences.value.showsGalleryTags {
+            VStack(alignment:.leading,spacing:8) {
+                ForEach(Array(detail.tags.enumerated()),id:\.offset) { _,group in TranslatedTagGroupView(group:group,scope:scope) }
+            }.padding(10)
+        }
         if readOnly { Text("跨站浏览。可在「设置 → 当前账号」切换至此站点，再进行网站操作或下载。").font(.footnote).foregroundStyle(.secondary) }
         Text("页面预览").font(.title3.bold())
         thumbnailGrid
@@ -489,7 +566,7 @@ struct OnlineDetailView: View {
         }.frame(height: CGFloat(rows * 176 + max(0, rows - 1) * 14))
     }
     private func thumbnailCell(_ item: GalleryThumbnail) -> some View {
-        Button { openReader(.online(reference, item.page.index, scope)) } label: {
+        Button { openReader(.online(reference, item.page.index, scope, webtoonHint: readerWebtoonHint)) } label: {
             VStack(spacing: 6) {
                 OnlinePreview(url: item.thumbnailURL, loader: previews, scope: scope,
                     size: item.thumbnailSize, offset: item.horizontalOffset, deferUntilVisible: true,
@@ -568,13 +645,18 @@ struct OnlineDetailView: View {
                 enabled: websiteFavoriteActionEnabled, activate: activateWebsiteFavorite, chooseGroup: chooseWebsiteFavorite)
         }
     }
+    private var readerWebtoonHint: Bool? {
+        guard let detail = model.detail, detail.summary.reference == reference else { return nil }
+        return detail.summary.knownWebtoon ?? (WebtoonTag.matches(detail.tags) ? true : nil)
+    }
+
     @ViewBuilder private var readButton:some View {
         if let savedPage {
-            Button { openReader(.online(reference, nil, scope)) } label: {
+            Button { openReader(.online(reference, nil, scope, webtoonHint: readerWebtoonHint)) } label: {
                 Label("继续 \(savedPage.displayNumber)", systemImage: "book.fill")
             }.buttonStyle(.borderedProminent)
         } else if let first = try? PageIndex(0) {
-            Button { openReader(.online(reference, first, scope)) } label: {
+            Button { openReader(.online(reference, first, scope, webtoonHint: readerWebtoonHint)) } label: {
                 Label("阅读", systemImage: "book.fill")
             }.buttonStyle(.borderedProminent)
         }
@@ -589,6 +671,8 @@ struct OnlinePreview: View {
     let deferUntilVisible: Bool
     let showsCachedBitmap: Bool
     let placeholder: UIImage?
+    private let mosaicArtwork: GalleryMosaicArtwork?
+    private let onBitmapSize: ((PixelSize) -> Void)?
     private let key: PreviewBitmapKey
     private let bitmap: PreviewRenderMemory<PreviewBitmapKey, UIImage>.Entry
     @State private var isVisible = false
@@ -598,19 +682,30 @@ struct OnlinePreview: View {
     private struct PreviewTask: Hashable { let key: PreviewBitmapKey; let visible: Bool; let needsBitmap: Bool }
     init(url: URL?, loader: PreviewImageLoader, scope: SessionScope, size: PixelSize? = nil,
          offset: NonnegativeCount? = nil, deferUntilVisible: Bool = false, imagePageURL: URL? = nil,
-         showsCachedBitmap: Bool = false, placeholder: UIImage? = nil) {
+         showsCachedBitmap: Bool = false, placeholder: UIImage? = nil,
+         mosaicArtwork: GalleryMosaicArtwork? = nil, onBitmapSize: ((PixelSize) -> Void)? = nil) {
         self.url = url; self.loader = loader; self.scope = scope; self.deferUntilVisible = deferUntilVisible
         self.showsCachedBitmap = showsCachedBitmap
         self.placeholder = placeholder
+        self.mosaicArtwork = mosaicArtwork
+        self.onBitmapSize = onBitmapSize
         key = PreviewBitmapKey(url: url, scope: scope, size: size, offset: offset, imagePageURL: imagePageURL)
         bitmap = PreviewBitmaps.shared.memory.entry(for: key)
     }
     var body: some View {
+        let renderedImage = (validated || showsCachedBitmap && failure == nil) ? bitmap.value : nil
+        let renderedSize = onBitmapSize == nil ? nil : renderedImage?.cgImage.flatMap {
+            try? PixelSize(width: $0.width, height: $0.height)
+        }
         GeometryReader { geometry in
             Group {
-                if (validated || showsCachedBitmap && failure == nil), let image = bitmap.value {
-                    Image(uiImage: image).resizable().scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                if let image = renderedImage {
+                    if let mosaicArtwork {
+                        mosaicArtwork.image(image, in: geometry.size)
+                    } else {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
                 } else if let placeholder {
                     Image(uiImage: placeholder).resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -620,6 +715,9 @@ struct OnlinePreview: View {
             }.frame(width: geometry.size.width, height: geometry.size.height)
         }
         .clipped()
+        .onChange(of: renderedSize, initial: true) { _, size in
+            if let size { onBitmapSize?(size) }
+        }
         .onGeometryChange(for: Bool.self) { geometry in
             let frame = geometry.frame(in: .global)
             return frame.maxY > -700 && frame.minY < UIScreen.main.bounds.height + 700
@@ -651,6 +749,9 @@ struct OnlinePreview: View {
                 case .httpStatus(let status): failure = "P_HTTP_\(status)"
                 case .staleSession: validated = false; failure = "P_SESSION"
                 default: failure = "P_FETCH_FAILED"
+                }
+                if let failure, let code = AppDiagnosticCode.existingReaderCode(failure) {
+                    AppLog.shared.scheduleOperation(area: "reader", phase: "preview", outcome: .failed(code))
                 }
             }
         }
@@ -692,6 +793,8 @@ struct OnlineDestination: View {
     var body: some View {
         Group {
             switch route {
+            case .appLogs:
+                AppLogSettingsView()
             case .comments(let reference,let scope):
                 if let services=self.services,activeScope==scope,model.canRequestNetwork {
                     GalleryCommentsView(services:services,reference:reference,scope:scope,page:nil,readOnly:context != nil)

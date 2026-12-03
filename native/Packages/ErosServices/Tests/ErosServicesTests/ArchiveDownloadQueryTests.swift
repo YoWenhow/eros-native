@@ -44,11 +44,12 @@ struct ArchiveDownloadQueryTests {
 
         @discardableResult
         func add(_ gid: Int64, pages: Int, kind: DownloadSourceKind = .pages, state: DownloadJobState = .queued,
-                 site: Site = .eh, owner other: AccountID? = nil) async throws -> DownloadJob {
+                 site: Site = .eh, owner other: AccountID? = nil,
+                 variant: DownloadVariant = .display) async throws -> DownloadJob {
             let scope = StorageScope(accountID: other ?? owner, site: site), id = UUID()
             let ref = try GalleryReference(key: GalleryKey(site: site, galleryID: GalleryID(gid)), token: SensitiveText("fixture"))
             let job = try DownloadJob(id: id, scope: scope, reference: ref, state: state, totalPages: NonnegativeCount(pages),
-                completedPages: NonnegativeCount(state == .completed ? pages : 0), generation: 1, sourceKind: kind)
+                completedPages: NonnegativeCount(state == .completed ? pages : 0), generation: 1, sourceKind: kind, variant: variant)
             let rows = try (0..<pages).map { n in
                 if state == .completed {
                     return try DownloadPage(jobID: id, index: PageIndex(n), state: .completed,
@@ -105,6 +106,39 @@ struct ArchiveDownloadQueryTests {
             #expect(try await h.db.storedDownloadJob(jobID: job.id, account: job.scope.accountID) == job)
         }
         try await h.close()
+    }
+
+    @Test func detailArchiveStatusKeepsVariantsAndPageJobsSeparateAcrossReopenAndRemoval() async throws {
+        let h = try await Harness()
+        defer { try? FileManager.default.removeItem(at: h.root) }
+        let gid = try GalleryID(1)
+        let other = AccountID(UUID())
+        try await h.add(1, pages: 50, state: .downloading)
+        try await h.add(1, pages: 10, kind: .archive, state: .paused, owner: other, variant: .original)
+        try await h.add(2, pages: 100, kind: .archive, state: .downloading, variant: .original)
+        #expect(try await h.db.galleryDetailDownloadStates(galleryID: gid, account: h.owner).archives.indicator == .idle)
+
+        let verified = try await h.add(1, pages: 20, kind: .archive, state: .completed, site: .ex)
+        let active = try await h.add(1, pages: 20, kind: .archive, state: .queued, variant: .original)
+
+        _ = await h.db.takeArchiveMetrics()
+        let mixed = try await h.db.galleryDetailDownloadStates(galleryID: gid, account: h.owner)
+        #expect(mixed.pages == .downloading)
+        #expect(mixed.archives.display == .completed && mixed.archives.original == .queued)
+        #expect(mixed.archives.indicator == .active && mixed.archives.completedCount == 1)
+        #expect(await h.db.takeArchiveMetrics() == [2, 0])
+        #expect(try await h.db.galleryDetailDownloadStates(galleryID: gid, account: other).archives.indicator == .needsAttention)
+
+        try await h.db.removeDownload(jobID: active.id, scope: active.scope)
+        try await h.close()
+        let reopened = try await SQLiteDatabase.open(url: h.root.appendingPathComponent("library.sqlite"))
+        let settled = try await reopened.galleryDetailDownloadStates(galleryID: gid, account: h.owner)
+        #expect(settled.pages == .downloading && settled.archives.indicator == .completed)
+        try await reopened.removeDownload(jobID: verified.id, scope: verified.scope)
+        let removed = try await reopened.galleryDetailDownloadStates(galleryID: gid, account: h.owner)
+        #expect(removed.pages == .downloading && removed.archives.indicator == .idle)
+        #expect(try await reopened.galleryDetailDownloadStates(galleryID: gid, account: other).archives.original == .paused)
+        await reopened.close()
     }
 
     @Test func controllingOneJobDoesNotMaterializeUnrelatedOrForeignPages() async throws {

@@ -48,6 +48,35 @@ struct AppLogTests {
         }
     }
 
+    @Test(arguments: [AppLogLevel.debug, .info, .warn, .error])
+    func operationThresholdsKeepStableCodesAndExcludeRawErrors(_ level: AppLogLevel) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let log = fixture.log
+        await log.setMinimumLevel(level)
+        let correlation = UUID()
+        let sensitive = "private-user-token-and-file-name"
+        let raw = NSError(domain: sensitive, code: 19, userInfo: [NSLocalizedDescriptionKey: sensitive])
+        await log.recordOperation(area: "detail", phase: "load", outcome: .cancelled, request: correlation)
+        await log.recordOperation(area: "archive", phase: "quote", outcome: .succeeded, request: correlation)
+        await log.recordOperation(area: "reader", phase: "retry",
+            outcome: .recovered(AppDiagnosticCode.readerLoad(.transport(code: -1001))), request: correlation)
+        await log.recordOperation(area: "distribution", phase: "checkUpdate",
+            outcome: .ended(with: raw), request: correlation)
+        let file = try #require(try await log.inventory().files.first)
+        let bytes = try Data(contentsOf: file.url)
+        let exportedText = String(decoding: bytes, as: UTF8.self)
+        let rows = try fixture.entries(bytes)
+        #expect(rows.compactMap { $0["level"] as? String } == Array(["DEBUG", "INFO", "WARN", "ERROR"].dropFirst(level.priority)))
+        #expect(!exportedText.contains(sensitive))
+        #expect(!exportedText.contains(correlation.uuidString))
+        #expect(rows.allSatisfy { $0["event"] as? String == "businessOperation" })
+        #expect((rows.last?["fields"] as? [String: String])?["code"] == "OPERATION_FAILED")
+        #expect(AppDiagnosticCode.existingReaderCode("R_DECODE_INCOMPLETE")?.value == "R_DECODE_INCOMPLETE")
+        #expect(AppDiagnosticCode.existingReaderCode("P_HTTP_403")?.value == "P_HTTP_403")
+        #expect(AppDiagnosticCode.existingReaderCode("R_HTTP_" + sensitive) == nil)
+    }
+
     @Test func newEntriesAndDailyFilenamesFollowTimeZoneChanges() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

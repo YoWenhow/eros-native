@@ -5,9 +5,9 @@
     <key>CFBundleDisplayName</key>
     <string>Eros Native</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.30</string>
+    <string>0.40</string>
     <key>CFBundleVersion</key>
-    <string>300</string>
+    <string>304</string>
     <key>CFBundleIcons</key>
     <dict>
         <key>CFBundlePrimaryIcon</key>

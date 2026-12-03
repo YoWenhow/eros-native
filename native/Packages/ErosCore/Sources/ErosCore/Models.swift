@@ -45,7 +45,14 @@ public struct GallerySummary: Codable, Equatable, Sendable {
     public let postedAt: Date?
     /// Optional site title metadata; the canonical title remains unchanged.
     public let sourceTitles: GallerySourceTitles?
-    public init(reference: GalleryReference, title: String, coverURL: URL? = nil, category: String? = nil, uploader: String? = nil, pageCount: NonnegativeCount? = nil, rating: Double? = nil, listTags: [TagGroup]? = nil, postedAt: Date? = nil, sourceTitles: GallerySourceTitles? = nil) throws {
+    /// Presence or absence established from a full tag list. A sparse summary can leave this unknown.
+    public let webtoonTagged: Bool?
+
+    public var knownWebtoon: Bool? {
+        webtoonTagged ?? (WebtoonTag.matches(listTags ?? []) ? true : nil)
+    }
+
+    public init(reference: GalleryReference, title: String, coverURL: URL? = nil, category: String? = nil, uploader: String? = nil, pageCount: NonnegativeCount? = nil, rating: Double? = nil, listTags: [TagGroup]? = nil, postedAt: Date? = nil, sourceTitles: GallerySourceTitles? = nil, webtoonTagged: Bool? = nil) throws {
         guard !title.isEmpty, rating?.isFinite != false else { throw AppError.invalidInput }
         self.reference = reference
         self.title = title
@@ -57,14 +64,25 @@ public struct GallerySummary: Codable, Equatable, Sendable {
         self.listTags = listTags
         self.postedAt = postedAt
         self.sourceTitles = sourceTitles
+        self.webtoonTagged = webtoonTagged
     }
     public func onSite(_ site: Site) throws -> Self {
         if reference.key.site == site { return self }
         return try Self(reference: reference.onSite(site), title: title, coverURL: coverURL, category: category,
             uploader: uploader, pageCount: pageCount, rating: rating, listTags: listTags, postedAt: postedAt,
-            sourceTitles: sourceTitles)
+            sourceTitles: sourceTitles, webtoonTagged: webtoonTagged)
     }
-    private enum CodingKeys: String, CodingKey { case reference, title, coverURL, category, uploader, pageCount, rating, listTags, postedAt, sourceTitles }
+    public func withRating(_ rating: Double) throws -> Self {
+        try Self(reference: reference, title: title, coverURL: coverURL, category: category,
+            uploader: uploader, pageCount: pageCount, rating: rating, listTags: listTags, postedAt: postedAt,
+            sourceTitles: sourceTitles, webtoonTagged: webtoonTagged)
+    }
+    public func withWebtoonTag(_ present: Bool) throws -> Self {
+        try Self(reference: reference, title: title, coverURL: coverURL, category: category,
+            uploader: uploader, pageCount: pageCount, rating: rating, listTags: listTags, postedAt: postedAt,
+            sourceTitles: sourceTitles, webtoonTagged: present)
+    }
+    private enum CodingKeys: String, CodingKey { case reference, title, coverURL, category, uploader, pageCount, rating, listTags, postedAt, sourceTitles, webtoonTagged }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
@@ -77,7 +95,8 @@ public struct GallerySummary: Codable, Equatable, Sendable {
             rating: try c.decodeIfPresent(Double.self, forKey: .rating),
             listTags: try c.decodeIfPresent([TagGroup].self, forKey: .listTags),
             postedAt: try c.decodeIfPresent(Date.self, forKey: .postedAt),
-            sourceTitles: try c.decodeIfPresent(GallerySourceTitles.self, forKey: .sourceTitles)
+            sourceTitles: try c.decodeIfPresent(GallerySourceTitles.self, forKey: .sourceTitles),
+            webtoonTagged: try c.decodeIfPresent(Bool.self, forKey: .webtoonTagged)
         )
     }
 }
@@ -96,6 +115,14 @@ public struct TagGroup: Codable, Equatable, Sendable {
             namespace: try c.decodeIfPresent(String.self, forKey: .namespace),
             tags: try c.decode([String].self, forKey: .tags)
         )
+    }
+}
+
+public enum WebtoonTag {
+    public static func matches(_ groups: [TagGroup]) -> Bool {
+        groups.contains { group in
+            (group.namespace == "other" || group.namespace == nil) && group.tags.contains("webtoon")
+        }
     }
 }
 
@@ -119,6 +146,8 @@ public struct GalleryInfoMetadata: Codable, Equatable, Sendable {
 public struct GalleryDetail: Codable, Equatable, Sendable {
     public let infoMetadata: GalleryInfoMetadata?
     public let interaction: GalleryInteractionSnapshot?
+    /// Ephemeral authority is excluded from CodingKeys and never leaves the current process.
+    public let ratingPreparation: GalleryRatingPreparation?
     public let comments: CommentPage?
     public let summary: GallerySummary
     public let originalTitle: String?
@@ -127,9 +156,11 @@ public struct GalleryDetail: Codable, Equatable, Sendable {
     public let thumbnailPageCount: NonnegativeCount?
     public let availability: GalleryAvailability
     public let sourceTitles: GallerySourceTitles?
-    public init(summary: GallerySummary, originalTitle: String? = nil, translatedTitle: String? = nil, tags: [TagGroup] = [], thumbnailPageCount: NonnegativeCount? = nil, availability: GalleryAvailability = .unknown, sourceTitles: GallerySourceTitles? = nil, comments: CommentPage? = nil, interaction: GalleryInteractionSnapshot? = nil, infoMetadata: GalleryInfoMetadata? = nil) {
+    public init(summary: GallerySummary, originalTitle: String? = nil, translatedTitle: String? = nil, tags: [TagGroup] = [], thumbnailPageCount: NonnegativeCount? = nil, availability: GalleryAvailability = .unknown, sourceTitles: GallerySourceTitles? = nil, comments: CommentPage? = nil, interaction: GalleryInteractionSnapshot? = nil, infoMetadata: GalleryInfoMetadata? = nil,
+                ratingPreparation: GalleryRatingPreparation? = nil) {
         self.infoMetadata = infoMetadata
         self.interaction = interaction
+        self.ratingPreparation = ratingPreparation
         self.comments = comments
         self.summary = summary
         self.originalTitle = originalTitle
@@ -139,6 +170,15 @@ public struct GalleryDetail: Codable, Equatable, Sendable {
         self.availability = availability
         self.sourceTitles = sourceTitles
     }
+    public func applyingRating(_ receipt: GalleryRatingReceipt, baseline: GalleryInteractionSnapshot) throws -> Self {
+        let metadata = GalleryInfoMetadata(language: infoMetadata?.language, fileSize: infoMetadata?.fileSize,
+            favoriteCount: infoMetadata?.favoriteCount, ratingCount: receipt.ratingCount, torrentCount: infoMetadata?.torrentCount)
+        return try Self(summary: summary.withRating(receipt.averageRating), originalTitle: originalTitle,
+            translatedTitle: translatedTitle, tags: tags, thumbnailPageCount: thumbnailPageCount, availability: availability,
+            sourceTitles: sourceTitles, comments: comments, interaction: (interaction ?? baseline).applyingRating(receipt),
+            infoMetadata: metadata, ratingPreparation: ratingPreparation)
+    }
+
     private enum CodingKeys: String, CodingKey { case summary, originalTitle, translatedTitle, tags, thumbnailPageCount, availability, sourceTitles, comments, interaction, infoMetadata }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

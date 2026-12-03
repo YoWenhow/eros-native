@@ -25,6 +25,27 @@ public final class ReaderViewModel {
     public private(set) var recoveringImage = false
     public private(set) var progressFailed = false
     public var mode: ReadingMode = .leftToRight
+    private var shouldDetectWebtoon = false
+    private var progressModeOverride: ReadingMode?
+
+    public func configureInitialMode(_ preferred: ReadingMode, detectsWebtoon: Bool, webtoonHint: Bool? = nil) {
+        mode = preferred
+        progressModeOverride = nil
+        shouldDetectWebtoon = detectsWebtoon && webtoonHint == nil
+        if detectsWebtoon, webtoonHint == true { applyWebtoonMode() }
+    }
+
+    public func selectReadingMode(_ selected: ReadingMode) {
+        shouldDetectWebtoon = false
+        progressModeOverride = nil
+        mode = selected
+    }
+
+    private func applyWebtoonMode() {
+        guard mode != .vertical else { return }
+        progressModeOverride = mode
+        mode = .vertical
+    }
     public let document: ReaderDocument
     private let pipeline: ImagePipeline
     private let database: SQLiteDatabase
@@ -39,6 +60,7 @@ public final class ReaderViewModel {
         let model = ReaderViewModel(document: document, pipeline: pipeline, database: database,
             sessions: sessionProvider, index: index, imageBlocks: imageBlocks)
         model.count = count
+        model.progressModeOverride = progressModeOverride
         return model
     }
     /// Native bitmap cache is scoped to this reader. Recheck session before
@@ -71,17 +93,52 @@ public final class ReaderViewModel {
         defer { if revision == ticket { loading = false } }
         do {
             try await sessions.check(document.scope)
-            await document.seed(try await database.gallery(galleryID: document.reference.key.galleryID, scope: document.scope.storage))
-            let summary = try await document.prepare()
+            let cached = try await database.gallery(galleryID: document.reference.key.galleryID, scope: document.scope.storage)
+            let summary = try await prepareSummary(cached)
             try await sessions.check(document.scope)
             guard revision == ticket else { return }
             guard let total = summary.pageCount, index.value < total.value else { throw AppError.invalidInput }
             try await database.saveGallery(summary, scope: document.scope.storage)
-            guard revision == ticket else { return }; count = total.value
-        } catch is CancellationError {} catch {
-            if revision == ticket { self.error = error as? AppError ?? .parseMismatch }
+            try await sessions.check(document.scope)
+            try Task.checkCancellation()
+            guard revision == ticket else { return }
+            if shouldDetectWebtoon {
+                shouldDetectWebtoon = false
+                if summary.knownWebtoon == true { applyWebtoonMode() }
+            }
+            count = total.value
+            AppLog.shared.scheduleOperation(area: "reader", phase: "catalogue", outcome: .succeeded, request: ticket)
+        } catch {
+            AppLog.shared.scheduleOperation(area: "reader", phase: "catalogue",
+                outcome: revision == ticket && !Task.isCancelled ? .ended(with: error) : .cancelled, request: ticket)
+            if !(error is CancellationError), revision == ticket { self.error = error as? AppError ?? .parseMismatch }
         }
     }
+    private func prepareSummary(_ cached: GallerySummary?) async throws -> GallerySummary {
+        if !shouldDetectWebtoon || (!isOffline && cached?.knownWebtoon != nil) {
+            await document.seed(cached)
+            return try await document.prepare()
+        }
+        // The offline repository reads the exact job's site and stored gallery. For an
+        // online open with unknown tags, use the catalogue's single detail request.
+        do {
+            return try await document.prepare()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch AppError.cancelled {
+            throw AppError.cancelled
+        } catch AppError.staleSession {
+            throw AppError.staleSession
+        } catch {
+            guard !isOffline, let cached, cached.reference == document.reference,
+                  (cached.pageCount?.value ?? 0) > 0 else { throw error }
+            try await sessions.check(document.scope)
+            try Task.checkCancellation()
+            await document.seed(cached)
+            return try await document.prepare()
+        }
+    }
+
     public init(document: ReaderDocument, pipeline: ImagePipeline, database: SQLiteDatabase, sessions: any SessionProvider,
                 index: PageIndex, imageBlocks: ImageBlockService? = nil) {
         self.imageBlocks = imageBlocks
@@ -124,7 +181,18 @@ public final class ReaderViewModel {
     public func loadDecoded<Value: Sendable>(index: PageIndex, retry: Bool = false,
         decode: @Sendable (Data) async throws -> Value) async -> Value? {
         let operation = UUID(); displayRevision = operation; recoveringImage = false
-        defer { if displayRevision == operation { recoveringImage = false } }
+        defer {
+            if displayRevision == operation {
+                recoveringImage = false
+                if Task.isCancelled {
+                    AppLog.shared.scheduleOperation(area: "reader", phase: "decodePage", outcome: .cancelled, request: operation)
+                } else if let error {
+                    let code = (imageFailureCode ?? parseFailureCode).flatMap(AppDiagnosticCode.existingReaderCode)
+                        ?? AppDiagnosticCode.readerLoad(error)
+                    AppLog.shared.scheduleOperation(area: "reader", phase: "decodePage", outcome: .failed(code), request: operation)
+                }
+            }
+        }
         for attempt in 0...1 {
             guard !Task.isCancelled, displayRevision == operation else { return nil }
             await load(index: index, retry: retry || attempt > 0)
@@ -187,7 +255,7 @@ public final class ReaderViewModel {
               let fraction = fraction ?? (try? UnitFraction(0)) else { return nil }
         return DisplayedProgress(owner: progressOwner, revision: revision,
             value: ReadingProgress(scope: document.scope.storage, galleryID: document.reference.key.galleryID,
-                index: index, fraction: fraction, readingMode: mode, updatedAt: Date()), observedAt: .now)
+                index: index, fraction: fraction, readingMode: progressModeOverride ?? mode, updatedAt: Date()), observedAt: .now)
     }
     /// A captured display intent may finish after the view is stopped. It still
     /// belongs to its original reader/scope; the database rejects older intents.
@@ -201,7 +269,14 @@ public final class ReaderViewModel {
             if revision == ticket { progressFailed = false }
         } catch is CancellationError { return }
         catch AppError.cancelled { return }
-        catch { if !Task.isCancelled, revision == ticket { progressFailed = true } }
+        catch {
+            if !Task.isCancelled, revision == ticket {
+                progressFailed = true
+                let outcome = error as? AppError == .staleSession
+                    ? AppOperationOutcome.cancelled : .failed(AppDiagnosticCode("R_PROGRESS_WRITE"))
+                AppLog.shared.scheduleOperation(area: "reader", phase: "saveProgress", outcome: outcome, request: ticket)
+            }
+        }
     }
     /// Only a successfully decoded/displayed current page creates a new intent.
     public func displayed(index: PageIndex, fraction: UnitFraction? = nil) async {

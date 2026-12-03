@@ -654,6 +654,29 @@ extension ReaderTests {
 }
 
 
+private actor SuspendedWebtoonDetail: GalleryRepository {
+    private var pending: CheckedContinuation<Void, Never>?
+    private var released = false
+    var waiting: Bool { pending != nil }
+
+    func release() {
+        released = true
+        pending?.resume()
+        pending = nil
+    }
+
+    func list(request: GalleryListRequest) throws -> PagedResult<GallerySummary> { throw AppError.notFound }
+
+    func detail(request: GalleryRequest) async throws -> GalleryDetail {
+        if !released { await withCheckedContinuation { pending = $0 } }
+        let tags = [TagGroup(namespace: "other", tags: ["webtoon"])]
+        return try GalleryDetail(summary: GallerySummary(reference: request.reference, title: "Synthetic",
+            pageCount: NonnegativeCount(25), listTags: tags, webtoonTagged: true), tags: tags)
+    }
+
+    func readerPages(request: ReaderPagesRequest) throws -> PagedResult<ReaderPage> { throw AppError.notFound }
+}
+
 @Suite @MainActor
 struct ReaderProgressLifecycleTests {
     private struct Fixture {
@@ -665,7 +688,7 @@ struct ReaderProgressLifecycleTests {
         let first: ReaderViewModel
         let second: ReaderViewModel
     }
-    private func fixture() async throws -> Fixture {
+    private func fixture(repository: any GalleryRepository = ReaderRepository(), prepares: Bool = true) async throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let database = try await SQLiteDatabase.open(url: root.appendingPathComponent("progress.sqlite"))
@@ -673,12 +696,14 @@ struct ReaderProgressLifecycleTests {
         let sessions = ProgressSessionGate(SessionState(scope: scope, authentication: .authenticated))
         let reference = try GalleryReference(key: GalleryKey(site: .eh, galleryID: GalleryID(42)), token: SensitiveText("synthetic"))
         let pipeline = ImagePipeline(resolver: ReaderResolver(), sessions: sessions, cacheRoot: root.appendingPathComponent("images"), transport: ReaderTransport())
-        let first = ReaderViewModel(document: ReaderDocument(reference: reference, scope: scope, repository: ReaderRepository()), pipeline: pipeline,
+        let first = ReaderViewModel(document: ReaderDocument(reference: reference, scope: scope, repository: repository), pipeline: pipeline,
             database: database, sessions: sessions, index: try PageIndex(0))
         let second = first.pageModel(index: try PageIndex(1))
-        await first.prepare(); await second.prepare()
-        #expect(await first.restoreDecoded(index: try PageIndex(0)))
-        #expect(await second.restoreDecoded(index: try PageIndex(1)))
+        if prepares {
+            await first.prepare(); await second.prepare()
+            #expect(await first.restoreDecoded(index: try PageIndex(0)))
+            #expect(await second.restoreDecoded(index: try PageIndex(1)))
+        }
         return Fixture(root: root, database: database, sessions: sessions, scope: scope, reference: reference, first: first, second: second)
     }
     @Test func finalCapturedAnchorSurvivesStopAndDatabaseReopen() async throws {
@@ -694,6 +719,63 @@ struct ReaderProgressLifecycleTests {
         #expect(saved?.readingMode == .vertical)
         await reopened.close()
     }
+    @Test func automaticWebtoonDoesNotReplaceModeWhenContinuousChildSaves() async throws {
+        let f = try await fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
+        f.first.configureInitialMode(.rightToLeft, detectsWebtoon: true, webtoonHint: true)
+        #expect(f.first.mode == .vertical)
+        let page = try PageIndex(3)
+        let tile = f.first.pageModel(index: page)
+        tile.mode = .vertical
+        #expect(await tile.restoreDecoded(index: page))
+        await tile.displayed(index: page, fraction: try UnitFraction(0.65))
+        let saved = try await f.database.progress(galleryID: f.reference.key.galleryID, scope: f.scope.storage)
+        #expect(saved?.index == page)
+        #expect(saved?.fraction == (try UnitFraction(0.65)))
+        #expect(saved?.readingMode == .rightToLeft)
+
+        f.first.selectReadingMode(.leftToRight)
+        await f.first.displayed(index: try PageIndex(0))
+        let manual = try await f.database.progress(galleryID: f.reference.key.galleryID, scope: f.scope.storage)
+        #expect(manual?.readingMode == .leftToRight)
+        await f.database.close()
+    }
+
+    @Test(arguments: [false, true])
+    func lateAutomaticDetectionRespectsManualSelectionAndExit(cancelled: Bool) async throws {
+        let repository = SuspendedWebtoonDetail()
+        let f = try await fixture(repository: repository, prepares: false)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        f.first.configureInitialMode(.rightToLeft, detectsWebtoon: true)
+        let prepare = Task { await f.first.prepare() }
+        for _ in 0..<10_000 {
+            if await repository.waiting { break }
+            await Task.yield()
+        }
+        #expect(await repository.waiting)
+        if cancelled { prepare.cancel(); f.first.stop() }
+        else { f.first.selectReadingMode(.leftToRight) }
+        await repository.release()
+        await prepare.value
+        #expect(f.first.mode == (cancelled ? .rightToLeft : .leftToRight))
+        #expect(f.first.count == (cancelled ? 0 : 25))
+        await f.database.close()
+    }
+
+    @Test func sparseRefreshKeepsConfirmedGalleryTagsInItsOwnerScope() async throws {
+        let f = try await fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
+        let original = try GallerySummary(reference: f.reference, title: "Full details", webtoonTagged: true)
+        try await f.database.saveGallery(original, scope: f.scope.storage)
+        let partial = try GallerySummary(reference: f.reference, title: "Search result")
+        try await f.database.saveGallery(partial, scope: f.scope.storage)
+        let retained = try await f.database.gallery(galleryID: f.reference.key.galleryID, scope: f.scope.storage)
+        #expect(retained?.knownWebtoon == true)
+        let other = StorageScope(accountID: AccountID(UUID()), site: f.reference.key.site)
+        try await f.database.saveGallery(partial, scope: other)
+        let unrelated = try await f.database.gallery(galleryID: f.reference.key.galleryID, scope: other)
+        #expect(unrelated?.knownWebtoon == nil)
+        await f.database.close()
+    }
+
     @Test func captureOrderWinsEvenWhenTaskEntryOrderIsReversed() async throws {
         let f = try await fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
         let old = try #require(f.first.captureDisplayedProgress(index: PageIndex(0), fraction: UnitFraction(0.2)))

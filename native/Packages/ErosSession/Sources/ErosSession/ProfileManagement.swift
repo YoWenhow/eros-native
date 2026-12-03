@@ -1,6 +1,22 @@
 import Foundation
 import ErosCore
 
+extension AppOperationOutcome {
+    static func profileEnded(with error: any Error) -> Self {
+        switch error {
+        case CredentialStoreError.keychain: .failed(.init("PROFILE_STORAGE_UNAVAILABLE"))
+        case CredentialStoreError.invalidArchive: .failed(.init("PROFILE_ARCHIVE_INVALID"))
+        case CredentialStoreError.commitUncertain: .unknown(.init("PROFILE_COMMIT_UNCERTAIN"))
+        case ProfileError.identityMismatch: .failed(.init("PROFILE_IDENTITY_MISMATCH"))
+        case ProfileError.duplicateIdentity, ProfileError.existingProfile: .failed(.init("PROFILE_IDENTITY_EXISTS"))
+        case ProfileError.invalidProfile: .failed(.init("PROFILE_INVALID"))
+        case ProfileError.activeProfileRequiresGuest: .failed(.init("PROFILE_ACTIVE"))
+        case ProfileError.busy: .failed(.init("PROFILE_OPERATION_BUSY"))
+        default: .ended(with: error)
+        }
+    }
+}
+
 public enum ProfileSiteAccess:String,Codable,Sendable {case verified,denied,unknown}
 public struct ProfileAccessEvidence:Codable,Equatable,Sendable {
     public let eh:ProfileSiteAccess
@@ -58,6 +74,23 @@ public actor ProfileSwitchCoordinator {
         try await perform(target,mode:mode,verifier:nil)
     }
     func perform(_ target:ProfileSwitchTarget,mode:ProfileSwitchMode,verifier:(any SessionVerifier)?) async throws -> ProfileSwitchResult {
+        do {
+            let result = try await switchProfile(target, mode: mode, verifier: verifier)
+            let outcome: AppOperationOutcome = switch (result.outcome, mode) {
+            case (.online, _), (.guest, _), (.localOnly, .localOnly): .succeeded
+            case (.localOnly, .online), (.identityMismatch, _): .recovered(.init("PROFILE_SWITCH_LOCAL_ONLY"))
+            case (.needsLogin, _): .recovered(.init("PROFILE_SWITCH_NEEDS_LOGIN"))
+            }
+            AppLog.shared.scheduleOperation(area: "account", phase: "switchProfile", outcome: outcome)
+            return result
+        } catch {
+            AppLog.shared.scheduleOperation(area: "account", phase: "switchProfile", outcome: .profileEnded(with: error))
+            throw error
+        }
+    }
+
+    private func switchProfile(_ target: ProfileSwitchTarget, mode: ProfileSwitchMode,
+                               verifier: (any SessionVerifier)?) async throws -> ProfileSwitchResult {
         guard !busy else{throw ProfileError.busy};busy=true;defer{busy=false}
         try Task.checkCancellation()
         let ticket=try await manager.prepareProfileSwitch(target)

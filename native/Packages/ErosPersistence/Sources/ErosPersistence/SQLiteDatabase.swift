@@ -2,16 +2,16 @@ import Foundation
 import ErosCore
 
 private extension GallerySummary {
-    func fillingStoredFields(pageCount column: SQLValue, titles: GallerySourceTitles?) throws -> Self {
+    func fillingStoredFields(pageCount column: SQLValue, titles: GallerySourceTitles?, webtoonTagged: Bool?) throws -> Self {
         var count = pageCount
         if count == nil, case .integer(let stored) = column {
             guard let value = Int(exactly: stored), value >= 0 else { throw PersistenceError.corruptRecord }
             count = try NonnegativeCount(value)
         }
-        guard count != pageCount || titles != sourceTitles else { return self }
+        guard count != pageCount || titles != sourceTitles || webtoonTagged != self.webtoonTagged else { return self }
         return try Self(reference: reference, title: title, coverURL: coverURL, category: category,
             uploader: uploader, pageCount: count, rating: rating, listTags: listTags, postedAt: postedAt,
-            sourceTitles: titles)
+            sourceTitles: titles, webtoonTagged: webtoonTagged)
     }
 }
 
@@ -153,12 +153,19 @@ public actor SQLiteDatabase {
         guard scope.site == summary.reference.key.site else { throw AppError.scopeMismatch }
         let id = summary.reference.key.galleryID
         var stored = summary
-        if summary.pageCount == nil || summary.sourceTitles == nil, let row = try galleryRow(id, scope: scope) {
-            var titles = summary.sourceTitles
-            if titles == nil, case .blob = row[0] {
-                titles = try galleryPayload(row, id: id, scope: scope).sourceTitles
+        if summary.pageCount == nil || summary.sourceTitles == nil || summary.knownWebtoon == nil,
+           let row = try galleryRow(id, scope: scope) {
+            var previous: GallerySummary?
+            if case .blob = row[0] {
+                if summary.sourceTitles == nil {
+                    previous = try galleryPayload(row, id: id, scope: scope)
+                } else if summary.knownWebtoon == nil {
+                    // An optional detection hint must not prevent refreshing a corrupt older summary.
+                    previous = try? galleryPayload(row, id: id, scope: scope)
+                }
             }
-            stored = try summary.fillingStoredFields(pageCount: row[1], titles: titles)
+            stored = try summary.fillingStoredFields(pageCount: row[1], titles: summary.sourceTitles ?? previous?.sourceTitles,
+                webtoonTagged: summary.knownWebtoon ?? previous?.knownWebtoon)
         }
         try connection.execute("INSERT INTO galleries(account,site,gid,pageCount,payload) VALUES (?,?,?,?,?) ON CONFLICT(account,site,gid) DO UPDATE SET pageCount=COALESCE(excluded.pageCount,galleries.pageCount),payload=excluded.payload",
             key(scope,summary.reference.key.galleryID) + [stored.pageCount.map { .integer(Int64($0.value)) } ?? .null, try blob(stored)])
@@ -178,13 +185,22 @@ public actor SQLiteDatabase {
         }
     }
 
+    /// Called within the captured download metadata transaction.
+    func updateGalleryWebtoonTag(_ present: Bool, reference: GalleryReference, scope: StorageScope) throws {
+        guard let saved = try gallery(galleryID: reference.key.galleryID, scope: scope),
+              saved.reference == reference, saved.webtoonTagged != present else { return }
+        let updated = try saved.withWebtoonTag(present)
+        try connection.execute("UPDATE galleries SET payload=? WHERE account=? AND site=? AND gid=?",
+            [try blob(updated)] + key(scope, reference.key.galleryID))
+    }
+
     public func gallery(galleryID: GalleryID, scope: StorageScope) throws -> GallerySummary? {
         try Task.checkCancellation()
         guard let row = try galleryRow(galleryID, scope: scope) else { return nil }
         if case .null = row[0] { return nil }
         let summary = try galleryPayload(row, id: galleryID, scope: scope)
         // Older sparse writes retained the page count in the column used to validate progress.
-        return try summary.fillingStoredFields(pageCount: row[1], titles: summary.sourceTitles)
+        return try summary.fillingStoredFields(pageCount: row[1], titles: summary.sourceTitles, webtoonTagged: summary.webtoonTagged)
     }
     private func galleryRow(_ id: GalleryID, scope: StorageScope) throws -> [SQLValue]? {
         try connection.rows("SELECT payload,pageCount FROM galleries WHERE account=? AND site=? AND gid=?",
@@ -742,7 +758,11 @@ public actor SQLiteDatabase {
 
     /// Settle a worker using the latest committed pages after every child has joined.
     public func settlePageDownload(job: DownloadJob, transform: @Sendable (DownloadSnapshot) throws -> DownloadSnapshot) throws -> DownloadJob {
-        try updateDownload(job: job, expectedGeneration: job.generation) { current in
+        try settlePageDownloadSnapshot(job: job, transform: transform).job
+    }
+
+    public func settlePageDownloadSnapshot(job: DownloadJob, transform: @Sendable (DownloadSnapshot) throws -> DownloadSnapshot) throws -> DownloadSnapshot {
+        try updateDownloadSnapshot(job: job, expectedGeneration: job.generation) { current in
             if current.job.state == .completed { return current }
             guard Self.isRunnablePageDownload(current.job) else { throw AppError.staleSession }
             return try transform(current)
@@ -784,8 +804,13 @@ public actor SQLiteDatabase {
     /// Transform the latest snapshot while holding the same transaction as the generation check.
     public func updateDownload(job: DownloadJob, expectedGeneration: UInt64,
                                transform: @Sendable (DownloadSnapshot) throws -> DownloadSnapshot) throws -> DownloadJob {
+        try updateDownloadSnapshot(job: job, expectedGeneration: expectedGeneration, transform: transform).job
+    }
+
+    private func updateDownloadSnapshot(job: DownloadJob, expectedGeneration: UInt64,
+        transform: @Sendable (DownloadSnapshot) throws -> DownloadSnapshot) throws -> DownloadSnapshot {
         try Task.checkCancellation()
-        let (updated, changed) = try connection.transaction { () -> (DownloadJob, Bool) in
+        let (snapshot, changed) = try connection.transaction { () -> (DownloadSnapshot, Bool) in
             guard let previous = try download(jobID: job.id, scope: job.scope),
                   previous.job.generation == expectedGeneration else { throw AppError.staleSession }
             try requireTransferEligibility(previous.job)
@@ -793,11 +818,11 @@ public actor SQLiteDatabase {
             let updated = snapshot.job
             guard updated.id == previous.job.id, updated.scope == previous.job.scope else { throw AppError.scopeMismatch }
             try writeDownloadSnapshot(snapshot)
-            return (updated, previous.job.state != updated.state || (updated.state == .completed &&
+            return (snapshot, previous.job.state != updated.state || (updated.state == .completed &&
                 (previous.job.generation != updated.generation || previous.pages != snapshot.pages)))
         }
-        if changed { galleryDownloadChanged(updated) }
-        return updated
+        if changed { galleryDownloadChanged(snapshot.job) }
+        return snapshot
     }
     /// Receipt-only merge. No active account or credentials are consulted. The
     /// persistent owner/job/generation and deletion state are checked in the same

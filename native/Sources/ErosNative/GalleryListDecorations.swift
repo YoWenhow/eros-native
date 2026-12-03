@@ -25,10 +25,12 @@ struct GalleryCategoryBadge: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .caption2) private var defaultFontSize: CGFloat = 10
     private let fontSize: CGFloat?
+    private let shape: RoundedRectangle
 
-    init(category: String, fontSize: CGFloat? = nil) {
+    init(category: String, fontSize: CGFloat? = nil, shape: RoundedRectangle = .init(cornerRadius: 4)) {
         self.category = category
         self.fontSize = fontSize
+        self.shape = shape
     }
 
     var body: some View {
@@ -38,8 +40,8 @@ struct GalleryCategoryBadge: View {
             .foregroundStyle(contrast == .increased || color == nil ? Color.primary : .white)
             .padding(.horizontal, 4).padding(.vertical, 2.5)
             .background(contrast == .increased ? Color(uiColor: .systemBackground) : (color ?? Color(uiColor: .systemBackground)),
-                in: RoundedRectangle(cornerRadius: 4))
-            .overlay { if contrast == .increased { RoundedRectangle(cornerRadius: 4).stroke(Color.primary, lineWidth: 1) } }
+                in: shape)
+            .overlay { if contrast == .increased { shape.stroke(Color.primary, lineWidth: 1) } }
     }
 }
 
@@ -85,7 +87,7 @@ struct CompactListTags: View {
             ForEach(Array(labels.enumerated()), id: \.offset) { _, label in
                 Text(verbatim: label).font(.system(size: fontSize)).lineLimit(1)
                     .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
+                    .background(TagNamespaceColor.tagBackground, in: TagNamespaceColor.tagShape)
             }
         }.frame(height: tagRowHeight * 3 + 6, alignment: .topLeading)
             .clipped().frame(maxWidth: .infinity, alignment: .leading)

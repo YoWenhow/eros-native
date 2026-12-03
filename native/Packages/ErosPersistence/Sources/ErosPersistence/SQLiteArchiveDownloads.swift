@@ -32,6 +32,31 @@ extension SQLiteDatabase {
         return snapshot
     }
 
+    /// Detail actions use scalar states; an archive quote or preparation without a job is absent.
+    public func galleryDetailDownloadStates(galleryID: GalleryID, account: AccountID) throws
+        -> (pages: DownloadJobState?, archives: ArchiveDownloadStatus) {
+        let pages = try galleryDownloadState(galleryID: galleryID, account: account)
+        // The ordering matches archiveDownload(key:) for any retained legacy duplicates.
+        let rows = try connection.rows("""
+            SELECT
+                (SELECT state FROM download_jobs
+                 WHERE account=?1 AND gid=?2 AND sourceKind='archive' AND variant='display'
+                 ORDER BY site,id LIMIT 1),
+                (SELECT state FROM download_jobs
+                 WHERE account=?1 AND gid=?2 AND sourceKind='archive' AND variant='original'
+                 ORDER BY site,id LIMIT 1)
+            """, [.text(account.value.uuidString), .integer(galleryID.value)])
+        guard let row = rows.first, row.count == 2 else { throw PersistenceError.corruptRecord }
+        func state(_ column: SQLValue) throws -> DownloadJobState? {
+            if case .null = column { return nil }
+            guard case .text(let raw) = column, let state = DownloadJobState(rawValue: raw) else {
+                throw PersistenceError.corruptRecord
+            }
+            return state
+        }
+        return (pages, try ArchiveDownloadStatus(display: state(row[0]), original: state(row[1])))
+    }
+
     private func archiveSnapshot(_ row: [SQLValue], account: AccountID) throws -> DownloadSnapshot {
         guard case .text(let rawID) = row[0], let id = UUID(uuidString: rawID),
               case .text(let rawSite) = row[1], let site = Site(rawValue: rawSite),

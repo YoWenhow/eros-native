@@ -46,6 +46,6 @@ extension GallerySummary {
     public func withSourceTitles(_ titles: GallerySourceTitles) throws -> GallerySummary {
         try GallerySummary(reference: reference, title: title, coverURL: coverURL,
             category: category, uploader: uploader, pageCount: pageCount, rating: rating,
-            listTags: listTags, postedAt: postedAt, sourceTitles: titles)
+            listTags: listTags, postedAt: postedAt, sourceTitles: titles, webtoonTagged: webtoonTagged)
     }
 }

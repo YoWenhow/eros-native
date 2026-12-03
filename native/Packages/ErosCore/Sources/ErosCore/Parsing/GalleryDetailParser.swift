@@ -50,21 +50,33 @@ public struct GalleryDetailParser: Sendable {
             formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0)
             formatter.dateFormat = "yyyy-MM-dd HH:mm"; formatter.isLenient = false
             let sourceTitles = GallerySourceTitles(gn: gn, gj: gj)
+            let hasTagList = try doc.select("#taglist").first() != nil
             let summary = try GallerySummary(reference: reference, title: title,
                 coverURL: policy.mediaURL(cover, base: response.finalURL),
                 category: HTMLParsing.text(doc.select("#gdc > div").first()),
-                uploader: HTMLParsing.text(doc.select("#gdn > a").first()), pageCount: count, rating: rating, listTags: tags.isEmpty ? nil : tags, postedAt: metadata["Posted:"].flatMap { formatter.date(from: $0) }, sourceTitles: sourceTitles)
+                uploader: HTMLParsing.text(doc.select("#gdn > a").first()), pageCount: count, rating: rating, listTags: tags.isEmpty ? nil : tags, postedAt: metadata["Posted:"].flatMap { formatter.date(from: $0) }, sourceTitles: sourceTitles,
+                webtoonTagged: hasTagList ? WebtoonTag.matches(tags) : nil)
             let pageNumbers = try doc.select("table.ptt td").array().compactMap { cell -> Int? in
                 guard let text = try HTMLParsing.text(cell), let number = Int(text), number > 0 else { return nil }
                 return number
             }
             let pageCount = try pageNumbers.max().map { try NonnegativeCount($0) }
+            let interaction = try? GalleryInteractionParser().snapshot(doc)
+            let ratingPreparation = interaction.flatMap { snapshot -> GalleryRatingPreparation? in
+                guard !snapshot.ratingSteps.isEmpty,
+                      let request = try? GalleryRequest(reference: reference, scope: response.scope),
+                      let api = try? CommentWriteParser().api(doc, request: request) else { return nil }
+                // This short reuse window is local policy; a rejection still
+                // requires a new explicit user action to submit again.
+                return GalleryRatingPreparation(snapshot: snapshot, request: request, api: api,
+                    expiresAt: ContinuousClock.now.advanced(by: .seconds(60)))
+            }
             return GalleryDetail(summary: summary, tags: tags, thumbnailPageCount: pageCount,
                 availability: metadata["Visible:"] == "Yes" ? .available : .unknown,
                 sourceTitles: sourceTitles,
                 comments: try? GalleryCommentsParser().parse(html: String(decoding: response.body, as: UTF8.self),baseURL:response.finalURL),
-                interaction: try? GalleryInteractionParser().snapshot(response,request:GalleryRequest(reference:reference,scope:response.scope)),
-                infoMetadata: try Self.infoMetadata(doc, table: metadata))
+                interaction: interaction, infoMetadata: try Self.infoMetadata(doc, table: metadata),
+                ratingPreparation: ratingPreparation)
         }
     }
 

@@ -18,7 +18,7 @@ public enum AppLogLevel: String, CaseIterable, Encodable, Sendable {
 }
 
 public enum AppLogEvent: String, Sendable {
-    case applicationLaunched, applicationForeground, applicationBackground
+    case applicationLaunched, applicationForeground, applicationBackground, businessOperation
     case httpResponse, httpFailure
     case libraryOpened, libraryOpenFailed, preferencesApplyFailed, imageCacheCleared, imageCacheClearFailed
     case libraryRefreshControlRetired, libraryRefreshRowShift
@@ -36,6 +36,8 @@ public enum AppLogEvent: String, Sendable {
             "app"
         case .httpResponse, .httpFailure:
             "network"
+        case .businessOperation:
+            "operation"
         case .libraryOpened, .libraryOpenFailed, .preferencesApplyFailed, .imageCacheCleared, .imageCacheClearFailed:
             "storage"
         case .libraryRefreshControlRetired, .libraryRefreshRowShift:
@@ -74,7 +76,7 @@ public enum AppLogEvent: String, Sendable {
 public enum AppLogField: String, Sendable {
     case address, attempt, status, milliseconds, transportCode, pageIndex, phase, failureKind, method
     case fromPull, stoppedShort, offset, exposed
-    case expectedCount, observedCount
+    case expectedCount, observedCount, area, outcome, code
 }
 
 /// Shape information safe for the reader log. It carries no site content or identifiers.
@@ -97,6 +99,7 @@ public enum AppLogValue: Encodable, Sendable {
     case flag(Bool)
     case label(StaticString)
     case address(ReaderAddressFacts)
+    case code(AppDiagnosticCode)
 
     public func encode(to encoder: any Encoder) throws {
         var value = encoder.singleValueContainer()
@@ -106,6 +109,7 @@ public enum AppLogValue: Encodable, Sendable {
         case .flag(let flag): try value.encode(flag)
         case .label(let label): try value.encode(String(describing: label))
         case .address(let address): try value.encode(address)
+        case .code(let code): try value.encode(code.value)
         }
     }
 }

@@ -16,9 +16,12 @@ public struct ArchiveQuoteParser: Sendable {
     public func parse(_ response: HTTPResponse, request: GalleryRequest, now: Date) throws -> [ArchiveOffer] {
         let doc=try HTMLParsing.document(response,context:RequestContext(scope:request.scope,queryID:response.requestID),policy:policy)
         try validate(response.finalURL,request:request)
-        var result:[ArchiveOffer]=[]
+        var result: [ArchiveOffer] = []
+        var recognizedDisabledOption = false
         for form in try doc.select("#db form").array() {
-            guard let control=try form.select("button[name=dlcheck], input[name=dlcheck]").first() else { continue }
+            let controls = try form.select("button[name=dlcheck], input[name=dlcheck]").array()
+            guard let control = controls.first else { continue }
+            guard controls.count == 1 else { throw AppError.parseMismatch }
             let label=try control.attr("value")
             let variant:DownloadVariant
             switch label {
@@ -26,7 +29,12 @@ public struct ArchiveQuoteParser: Sendable {
             case "Download Resample Archive": variant = .display
             default: throw AppError.parseMismatch
             }
-            guard !control.hasAttr("disabled"),try form.attr("method").lowercased()=="post",
+            if control.hasAttr("disabled") {
+                // A disabled archive control can have no price, size or POST action.
+                recognizedDisabledOption = true
+                continue
+            }
+            guard try form.attr("method").lowercased()=="post",
                   !result.contains(where:{$0.variant==variant}),let parent=form.parent() else { throw AppError.parseMismatch }
             let raw=try form.attr("action")
             let action=try policy.siteURL(raw.isEmpty ? response.finalURL.absoluteString : raw,base:response.finalURL,site:request.scope.storage.site)
@@ -51,7 +59,7 @@ public struct ArchiveQuoteParser: Sendable {
                 expiresAt:now.addingTimeInterval(60)) // Conservative client display window, not a server TTL claim.
             result.append(ArchiveOffer(quote:quote,action:action,fields:fields,priceLabel:priceLabel))
         }
-        guard !result.isEmpty else { throw AppError.parseMismatch }
+        guard !result.isEmpty || recognizedDisabledOption else { throw AppError.parseMismatch }
         return result
     }
     public static func price(_ label: String) -> ArchivePrice {

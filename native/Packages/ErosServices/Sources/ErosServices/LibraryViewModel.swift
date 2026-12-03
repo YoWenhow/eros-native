@@ -85,8 +85,13 @@ public final class LibraryViewModel {
             refreshError = nil; paginationNeedsRefresh = false
             appendUnique(page.items); lastPageKeys = Set(page.items.map(\.reference.key)); next = page.next; pagesLoaded = 1
             totalCount = page.totalCount ?? (page.next == nil && page.previous == nil ? .exact(items.count) : nil)
-        } catch is CancellationError {} catch AppError.cancelled {} catch {
-            guard revision == ticket else { return }
+            AppLog.shared.scheduleOperation(area: "browseSearch", phase: keepRows ? "refresh" : "load",
+                outcome: .succeeded, request: requested.queryID)
+        } catch {
+            let outcome = AppOperationOutcome.ended(with: error)
+            AppLog.shared.scheduleOperation(area: "browseSearch", phase: keepRows ? "refresh" : "load",
+                outcome: revision == ticket ? outcome : .cancelled, request: requested.queryID)
+            guard !(error is CancellationError), error as? AppError != .cancelled, revision == ticket else { return }
             if keepRows { refreshError = error as? AppError ?? .parseMismatch }
             else { initialError = error as? AppError ?? .parseMismatch }
         }
@@ -112,7 +117,14 @@ public final class LibraryViewModel {
                 if let count = page.totalCount { totalCount = count }
                 if next == nil && totalCount == nil { totalCount = .exact(items.count) }
             }
-        } catch is CancellationError {} catch AppError.cancelled {} catch {
+            if paginationError != nil {
+                AppLog.shared.scheduleOperation(area: "browseSearch", phase: "paginate",
+                    outcome: .recovered(AppDiagnosticCode("PAGINATION_LOOP")), request: context.queryID)
+            }
+        } catch {
+            AppLog.shared.scheduleOperation(area: "browseSearch", phase: "paginate",
+                outcome: revision == ticket ? .ended(with: error) : .cancelled, request: context.queryID)
+            guard !(error is CancellationError), error as? AppError != .cancelled else { return }
             if revision == ticket { paginationError = error as? AppError ?? .parseMismatch }
             // Failed cursors are not consumed; retry requests the same cursor.
         }

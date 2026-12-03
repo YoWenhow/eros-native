@@ -26,7 +26,7 @@ struct LocalFavoritesView: View {
             .map(\.summary.reference.key))
         let visibleItems = results.filter { showHidden || !hiddenKeys.contains($0.summary.reference.key) }
         let rowStatuses = galleryDownloads.rowStatuses(scope: model.scope)
-        List {
+        GalleryCollectionList(source: titleQuery) { presentation, viewport in
             LocalRuleListHeader(account: model.scope.storage.accountID, hidden: hiddenKeys.count, showHidden: $showHidden)
             if galleryDownloads.isUnavailable(scope: model.scope) {
                 GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).background(NativeMainScrollAnchor())
@@ -35,20 +35,42 @@ struct LocalFavoritesView: View {
                 Text("本地收藏读取或保存失败，请重试。").foregroundStyle(.secondary).background(NativeMainScrollAnchor())
                 Button("重试") { Task { await model.load() } }
             }
-            ForEach(visibleItems, id: \.summary.reference.key) { item in
-                let status = rowStatuses[item.summary.reference.key.galleryID]
-                let source = DetailTransitionSource(item: .gallery(item.summary.reference.key), namespace: detailNamespace)
-                Button {
-                    let reference = item.summary.reference.onSite(model.scope.storage.site)
-                    openGallery(GalleryDetailRoute(reference: reference, scope: model.scope, source: source, summary: item.summary))
-                } label: {
-                    CompactGalleryRow(summary: item.summary, previews: previews, scope: model.scope, downloadStatus: status, detailSource: source)
-                        .modifier(GalleryListRowStyle(showsSeparator: item.summary.reference.key != visibleItems.last?.summary.reference.key))
-                }.buttonStyle(.plain).galleryDownloadAccessibility(status).background(NativeMainScrollAnchor())
-                .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
+            if case let .mosaic(style, columns) = presentation, !visibleItems.isEmpty {
+                GalleryMosaicLayout(style: style, columns: columns) {
+                    ForEach(visibleItems, id: \.summary.reference.key) { item in
+                        let key = item.summary.reference.key
+                        let source = DetailTransitionSource(item: .gallery(key), namespace: detailNamespace)
+                        GalleryMosaicTile(summary: item.summary, scope: model.scope, previews: previews, style: style,
+                            source: source, downloadStatus: rowStatuses[key.galleryID],
+                            openDetail: { showDetail(item.summary, source: source) }) {
+                            Button("移除本地收藏", systemImage: "trash", role: .destructive) { remove(item.summary) }
+                        }
+                        .accessibilityAction(named: "移除本地收藏") { remove(item.summary) }
+                        .disabled(model.pending.contains(key.galleryID))
+                        .background(GalleryFeedScrollAnchor(viewport: viewport, key: item.summary.reference.key, presentation: presentation))
+                    }
+                }
+                .background(NativeMainScrollAnchor())
+                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
-                .swipeActions { Button("移除本地收藏", role: .destructive) { Task { await model.set(item.summary, saved: false) } } }
-                .disabled(model.pending.contains(item.summary.reference.key.galleryID))
+                .id(GalleryCollectionRowID.artwork)
+            } else {
+                ForEach(visibleItems, id: \.summary.reference.key) { item in
+                    let status = rowStatuses[item.summary.reference.key.galleryID]
+                    let source = DetailTransitionSource(item: .gallery(item.summary.reference.key), namespace: detailNamespace)
+                    Button {
+                        showDetail(item.summary, source: source)
+                    } label: {
+                        CompactGalleryRow(summary: item.summary, previews: previews, scope: model.scope, downloadStatus: status, detailSource: source)
+                            .modifier(GalleryListRowStyle(showsSeparator: item.summary.reference.key != visibleItems.last?.summary.reference.key))
+                    }.buttonStyle(.plain).galleryDownloadAccessibility(status).background(NativeMainScrollAnchor())
+                    .background(GalleryFeedScrollAnchor(viewport: viewport, key: item.summary.reference.key, presentation: .list))
+                    .id(item.summary.reference.key)
+                    .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                    .swipeActions { Button("移除本地收藏", role: .destructive) { remove(item.summary) } }
+                    .disabled(model.pending.contains(item.summary.reference.key.galleryID))
+                }
             }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -74,5 +96,14 @@ struct LocalFavoritesView: View {
         }
         .onChange(of: phase) { _, value in if value == .active { Task { await model.load() } } }
         .nativeTabPage(nonScrolling: !model.loading && results.isEmpty && model.error == nil)
+    }
+
+    private func showDetail(_ summary: GallerySummary, source: DetailTransitionSource) {
+        let reference = summary.reference.onSite(model.scope.storage.site)
+        openGallery(GalleryDetailRoute(reference: reference, scope: model.scope, source: source, summary: summary))
+    }
+
+    private func remove(_ summary: GallerySummary) {
+        Task { await model.set(summary, saved: false) }
     }
 }

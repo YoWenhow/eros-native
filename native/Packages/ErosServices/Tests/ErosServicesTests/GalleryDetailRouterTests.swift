@@ -88,7 +88,7 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
         return (scope, reference, MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated)))
     }
 
-    func testClipboardGalleryHostsUseTheCurrentIdentityAndExistingDetailRouter() async throws {
+    func testActiveGalleryHostsUseTheCurrentIdentityAndExistingDetailRouter() async throws {
         for (activeSite, prefersEH) in [(Site.eh, false), (.ex, false), (.ex, true)] {
             let (scope, reference, sessions) = try makeInput(activeSite)
             let eh = RoutedDetailRepository(), ex = RoutedDetailRepository()
@@ -100,7 +100,7 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
             }
             for host in ["e-hentai.org", "exhentai.org"] {
                 let target = try ExternalLinkParser.parse("https://\(host)/g/41/0a1234b567/")
-                let request = try await resolver.resolveClipboardDetail(target, scope: scope, preferredEH: {
+                let request = try await resolver.resolveActiveDetail(target, scope: scope, preferredEH: {
                     XCTFail("Gallery links require no image read lease")
                     return nil
                 }, sourceSite: { _ in
@@ -120,7 +120,7 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
         }
     }
 
-    func testClipboardImageUsesPreferredThenCurrentThenUntriedSourceWithGalleryToken() async throws {
+    func testActiveImageUsesPreferredThenCurrentThenUntriedSourceWithGalleryToken() async throws {
         let html = "<a href='/g/41/0a1234b567/'>Gallery</a>"
         let cases: [(Site, String, Bool, [Site: Result<String, AppError>], [Site])] = [
             (.eh, "e-hentai.org", false, [.eh: .success(html)], [.eh]),
@@ -136,7 +136,7 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
             let transport = ClipboardImageTransport(responses)
             let resolver = ExternalLinkResolver(client: HTTPClient(transport: transport), sessions: sessions)
             let target = try ExternalLinkParser.parse("https://\(host)/s/012345abcd/41-3")
-            let request = try await resolver.resolveClipboardDetail(target, scope: scope, preferredEH: {
+            let request = try await resolver.resolveActiveDetail(target, scope: scope, preferredEH: {
                 preferred ? try clipboardSource(site: .eh, origin: scope, transport: transport) : nil
             }, sourceSite: { site in
                 try clipboardSource(site: site, origin: scope, transport: transport)
@@ -152,13 +152,13 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
         }
     }
 
-    func testClipboardImageRejectsUnprovenSourceAndDoesNotSwitchOnServerFailure() async throws {
+    func testActiveImageRejectsUnprovenSourceAndDoesNotSwitchOnServerFailure() async throws {
         let (scope, _, sessions) = try makeInput(.ex)
         let target = try ExternalLinkParser.parse("https://e-hentai.org/s/012345abcd/41-3")
         let transport = ClipboardImageTransport([.eh: .failure(.httpStatus(503))])
         let resolver = ExternalLinkResolver(client: HTTPClient(transport: transport), sessions: sessions)
         do {
-            _ = try await resolver.resolveClipboardDetail(target, scope: scope, preferredEH: {
+            _ = try await resolver.resolveActiveDetail(target, scope: scope, preferredEH: {
                 try clipboardSource(site: .eh, origin: scope, transport: transport)
             }, sourceSite: { _ in
                 XCTFail("No extra authorization on transient transport failures")
@@ -172,7 +172,7 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
         let missing = ClipboardImageTransport([.eh: .success("<a href='/g/42/0a1234b567/'>Wrong gallery</a>")])
         let fallback = ExternalLinkResolver(client: HTTPClient(transport: missing), sessions: sessions)
         do {
-            _ = try await fallback.resolveClipboardDetail(target, scope: scope, preferredEH: {
+            _ = try await fallback.resolveActiveDetail(target, scope: scope, preferredEH: {
                 try clipboardSource(site: .eh, origin: scope, transport: missing)
             }, sourceSite: { _ in
                 XCTFail("The source site must not be probed again")
@@ -184,14 +184,14 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
         XCTAssertEqual(fallbackAttempts.map { $0.scope.storage.site }, [.eh, .ex])
     }
 
-    func testClipboardGalleryRejectsOfflineScopeAndImageRejectsALeaseForAnotherOwner() async throws {
+    func testActiveGalleryRejectsOfflineScopeAndImageRejectsALeaseForAnotherOwner() async throws {
         let (scope, _, sessions) = try makeInput(.ex)
         let (other, _, _) = try makeInput(.eh)
         let transport = ClipboardImageTransport()
         let resolver = ExternalLinkResolver(client: HTTPClient(transport: transport), sessions: sessions)
         do {
             let image = try ExternalLinkParser.parse("https://e-hentai.org/s/012345abcd/41-3")
-            _ = try await resolver.resolveClipboardDetail(image, scope: scope, preferredEH: {
+            _ = try await resolver.resolveActiveDetail(image, scope: scope, preferredEH: {
                 try clipboardSource(site: .eh, origin: other, transport: transport)
             }, sourceSite: { _ in nil })
             XCTFail("A foreign owner's read lease must be rejected")
@@ -200,11 +200,33 @@ private func preferredTestSource(_ request: GalleryRequest, repository: any Gall
         await sessions.update(SessionState(scope: scope, authentication: .needsVerification, permitsNetwork: false))
         do {
             let gallery = try ExternalLinkParser.parse("https://e-hentai.org/g/41/0a1234b567/")
-            _ = try await resolver.resolveClipboardDetail(gallery, scope: scope, preferredEH: { nil }, sourceSite: { _ in nil })
+            _ = try await resolver.resolveActiveDetail(gallery, scope: scope, preferredEH: { nil }, sourceSite: { _ in nil })
             XCTFail("An offline session must not produce a network detail")
         } catch AppError.authenticationRequired {}
         let requests = await transport.requests
         XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testFallbackImageDoesNotSendFromAnOfflineReadLease() async throws {
+        let (origin, _, sessions) = try makeInput(.eh)
+        let fallback = SessionScope(storage: StorageScope(accountID: origin.storage.accountID, site: .ex), generation: 2)
+        let fallbackSessions = MutableSessionProvider(SessionState(scope: fallback,
+            authentication: .needsVerification, permitsNetwork: false))
+        let transport = ClipboardImageTransport([.eh: .failure(.notFound)])
+        let client = HTTPClient(transport: transport)
+        let resolver = ExternalLinkResolver(client: client, sessions: sessions)
+        let target = try ExternalLinkParser.parse("https://exhentai.org/s/012345abcd/41-3")
+
+        do {
+            _ = try await resolver.resolveActiveDetail(target, scope: origin, preferredEH: { nil }, sourceSite: { site in
+                XCTAssertEqual(site, .ex)
+                return ExternalLinkResolver.ReadSource(resolver: ExternalLinkResolver(client: client, sessions: fallbackSessions),
+                    scope: fallback)
+            })
+            XCTFail("A read lease without network access must not send the fallback request")
+        } catch AppError.authenticationRequired {}
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map { $0.scope.storage.site }, [.eh])
     }
 
     func testEHPreferredForDetailsAndPreviewsWhilePresentationUsesEX() async throws {

@@ -2,12 +2,12 @@ import SwiftUI
 import ErosCore
 
 enum ReaderRoute: Hashable {
-    case online(GalleryReference, PageIndex?, SessionScope)
+    case online(GalleryReference, PageIndex?, SessionScope, webtoonHint: Bool? = nil)
     case download(UUID, PageIndex?, SessionScope)
 
     var scope: SessionScope {
         switch self {
-        case .online(_, _, let scope), .download(_, _, let scope): scope
+        case .online(_, _, let scope, _), .download(_, _, let scope): scope
         }
     }
 }
@@ -35,16 +35,17 @@ struct ReaderPresentationView: View {
 
     @ViewBuilder var body: some View {
         switch route {
-        case let .online(reference, index, scope):
+        case let .online(reference, index, scope, webtoonHint):
             if model.canRequestNetwork, (context?.scope ?? model.state?.scope) == scope,
                let services = context?.services ?? model.services,
                let pipeline = context?.pipeline ?? model.readerPipeline {
                 let previews = context?.previews ?? model.previews
                 if let index {
                     OnlineReaderView(services: services, pipeline: pipeline, previews: previews, reference: reference,
-                        index: index, scope: scope, downloads: context == nil ? model.downloads : nil)
+                        index: index, scope: scope, downloads: context == nil ? model.downloads : nil, webtoonHint: webtoonHint)
                 } else {
-                    OnlineResumeView(services: services, pipeline: pipeline, previews: previews, reference: reference, scope: scope)
+                    OnlineResumeView(services: services, pipeline: pipeline, previews: previews, reference: reference, scope: scope,
+                        webtoonHint: webtoonHint)
                 }
             } else {
                 unavailable

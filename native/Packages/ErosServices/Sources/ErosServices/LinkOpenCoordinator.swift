@@ -10,11 +10,12 @@ import Observation
     @discardableResult public func start(resolve:@escaping @MainActor () async throws -> Value,
         current:@escaping @MainActor () -> Bool,commit:@escaping @MainActor (Value) -> Void,
         failed:@escaping @MainActor (any Error) -> Void) -> Bool {
-        guard !busy else{return false}
+        guard !busy, current() else { return false }
         let id=UUID();request=id;busy=true
         work=Task {
             defer {if request==id {busy=false;work=nil;request=nil}}
             do {
+                guard request == id, current(), !Task.isCancelled else { return }
                 let value=try await resolve()
                 try Task.checkCancellation()
                 guard request==id,current() else{return}

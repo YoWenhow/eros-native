@@ -61,22 +61,44 @@ struct RemoteFavoritesView: View {
             (showHidden || !lastPageHidden)
         let visibleItems = items.filter { showHidden || !hidden.contains($0.reference.key) }
         let rowStatuses = galleryDownloads.rowStatuses(scope: model.scope)
-        List {
+        GalleryCollectionList(source: selection, didAppear: {
+            guard refreshAfterChild else { return }
+            refreshAfterChild = false
+            returnRefresh = ReturnRefresh(selection: selection)
+        }) { presentation, viewport in
             LocalRuleListHeader(account: model.scope.storage.accountID, hidden: hidden.count, showHidden: $showHidden)
             if galleryDownloads.isUnavailable(scope: model.scope) {
                 GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).background(NativeMainScrollAnchor())
             }
-            ForEach(visibleItems, id: \.reference.key) { item in
-                let status = rowStatuses[item.reference.key.galleryID]
-                let source = DetailTransitionSource(item: .gallery(item.reference.key), namespace: detailNamespace)
-                Button {
-                    openGallery(GalleryDetailRoute(reference: item.reference, scope: model.scope, source: source, summary: item))
-                } label: {
-                    CompactGalleryRow(summary: item, previews: previews, scope: model.scope, downloadStatus: status, detailSource: source)
-                        .modifier(GalleryListRowStyle(showsSeparator: item.reference.key != visibleItems.last?.reference.key))
-                }.buttonStyle(.plain).galleryDownloadAccessibility(status).background(NativeMainScrollAnchor())
+            if case let .mosaic(style, columns) = presentation, !visibleItems.isEmpty {
+                GalleryMosaicLayout(style: style, columns: columns) {
+                    ForEach(visibleItems, id: \.reference.key) { item in
+                        let source = DetailTransitionSource(item: .gallery(item.reference.key), namespace: detailNamespace)
+                        GalleryMosaicTile(summary: item, scope: model.scope, previews: previews, style: style,
+                            source: source, downloadStatus: rowStatuses[item.reference.key.galleryID],
+                            openDetail: { showDetail(item, source: source, viewport: viewport, presentation: presentation) }) {}
+                        .background(GalleryFeedScrollAnchor(viewport: viewport, key: item.reference.key, presentation: presentation))
+                    }
+                }
+                .background(NativeMainScrollAnchor())
                 .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                .id(GalleryCollectionRowID.artwork)
+            } else {
+                ForEach(visibleItems, id: \.reference.key) { item in
+                    let status = rowStatuses[item.reference.key.galleryID]
+                    let source = DetailTransitionSource(item: .gallery(item.reference.key), namespace: detailNamespace)
+                    Button {
+                        showDetail(item, source: source, viewport: viewport, presentation: presentation)
+                    } label: {
+                        CompactGalleryRow(summary: item, previews: previews, scope: model.scope, downloadStatus: status, detailSource: source)
+                            .modifier(GalleryListRowStyle(showsSeparator: item.reference.key != visibleItems.last?.reference.key))
+                    }.buttonStyle(.plain).galleryDownloadAccessibility(status).background(NativeMainScrollAnchor())
+                    .background(GalleryFeedScrollAnchor(viewport: viewport, key: item.reference.key, presentation: .list))
+                    .id(item.reference.key)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                }
             }
             if isCurrent, error != nil || page.pages > 0 && (!items.isEmpty || model.next != nil) {
                 paginationFooter(page: page, lastPageHidden: lastPageHidden)
@@ -121,13 +143,6 @@ struct RemoteFavoritesView: View {
             guard !refreshAfterChild else { return }
             await model.loadOnAppearance(group: selection.group, titleQuery: selection.titleQuery)
         }
-        .background {
-            FavoritesReturnAppearance {
-                guard refreshAfterChild else { return }
-                refreshAfterChild = false
-                returnRefresh = ReturnRefresh(selection: selection)
-            }.frame(width: 0, height: 0)
-        }
         .task(id: returnRefresh) {
             guard let request = returnRefresh, request.selection == selection else { return }
             await model.loadOnAppearance(group: selection.group, titleQuery: selection.titleQuery, refreshAfterChild: true)
@@ -161,6 +176,12 @@ struct RemoteFavoritesView: View {
             await model.loadMoreIfCurrent(queryID: page.query, afterPage: page.pages)
         }
         .nativeTabPage(nonScrolling: !initialLoading && items.isEmpty && error == nil && model.next == nil)
+    }
+
+    private func showDetail(_ summary: GallerySummary, source: DetailTransitionSource,
+                            viewport: GalleryFeedViewport, presentation: GalleryFeedPresentation) {
+        openGallery(GalleryDetailRoute(reference: summary.reference, scope: model.scope, source: source, summary: summary,
+            prepareNavigation: { viewport.prepareDetailReturn(in: presentation) }))
     }
 
     private func scheduleNextPage(_ page: PageLoadID) {
@@ -319,27 +340,6 @@ struct RemoteFavoriteEditorView: View {
                 guard await model.save(edit), !Task.isCancelled else { return }
                 if case .add = edit { dismiss() } else { syncDraft() }
             }
-        }
-    }
-}
-
-/// didAppear is delivered after a completed native return, and is not delivered
-/// to the source when an interactive return is cancelled.
-private struct FavoritesReturnAppearance: UIViewControllerRepresentable {
-    let appeared: @MainActor () -> Void
-    func makeUIViewController(context: Context) -> Controller { Controller(appeared: appeared) }
-    func updateUIViewController(_ controller: Controller, context: Context) { controller.appeared = appeared }
-    @MainActor final class Controller: UIViewController {
-        var appeared: @MainActor () -> Void
-        init(appeared: @escaping @MainActor () -> Void) {
-            self.appeared = appeared
-            super.init(nibName: nil, bundle: nil)
-        }
-        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-        override func loadView() { view = UIView(); view.isUserInteractionEnabled = false }
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            appeared()
         }
     }
 }

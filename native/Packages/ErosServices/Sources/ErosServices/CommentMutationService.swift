@@ -31,6 +31,36 @@ public actor CommentMutationService {
         guard let page=detail.comments else { throw AppError.parseMismatch };return page
     }
     public func perform(_ mutation: CommentMutation) async throws -> CommentMutationResult {
+        let phase: StaticString = switch mutation.action { case .post: "post"; case .vote: "vote" }
+        do {
+            let result = try await performMutation(mutation)
+            let outcome: AppOperationOutcome = switch result.draft.state {
+            case .confirmed: .succeeded
+            case .draft: .cancelled
+            case .submitting, .unknown: .unknown(.init("COMMENT_WRITE_UNCONFIRMED"))
+            case .rejected:
+                switch result.draft.reason {
+                case .permission: .failed(.init("COMMENT_WRITE_DENIED"))
+                case .unavailable: .failed(.init("COMMENT_WRITE_UNAVAILABLE"))
+                case .unconfirmed: .failed(.init("COMMENT_DRAFT_STORE_FAILED"))
+                case .cancelled: .cancelled
+                case .rejected, nil: .failed(.init("COMMENT_WRITE_REJECTED"))
+                }
+            }
+            AppLog.shared.scheduleOperation(area: "comments", phase: phase, outcome: outcome)
+            return result
+        } catch {
+            let outcome: AppOperationOutcome = switch error {
+            case CommentMutationError.pending: .failed(.init("COMMENT_WRITE_BUSY"))
+            case CommentMutationError.unavailable: .failed(.init("COMMENT_WRITE_UNAVAILABLE"))
+            default: .ended(with: error)
+            }
+            AppLog.shared.scheduleOperation(area: "comments", phase: phase, outcome: outcome)
+            throw error
+        }
+    }
+
+    private func performMutation(_ mutation: CommentMutation) async throws -> CommentMutationResult {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         let request=mutation.request

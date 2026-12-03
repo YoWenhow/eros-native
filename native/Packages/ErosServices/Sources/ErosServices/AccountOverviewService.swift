@@ -26,23 +26,33 @@ public actor AccountOverviewService {
     }
 
     public func quota(scope: SessionScope) async throws -> AccountQuotaStatus {
+        try await report("readQuota") { try await readQuota(scope: scope) }
+    }
+
+    private func readQuota(scope: SessionScope) async throws -> AccountQuotaStatus {
         let response = try await read(AccountOverviewEndpoint.quota, scope: scope)
         return AccountQuotaStatus(quota: try parser.quota(response),
                                   resetUnconfirmed: try hasUnconfirmedReset(scope.storage.accountID))
     }
 
     public func assets(scope: SessionScope) async throws -> AccountAssets {
-        async let gp = read(AccountOverviewEndpoint.gp, scope: scope)
-        async let hath = read(AccountOverviewEndpoint.hath, scope: scope)
-        return try await parser.assets(gp: gp, hath: hath)
+        try await report("readAssets") {
+            async let gp = read(AccountOverviewEndpoint.gp, scope: scope)
+            async let hath = read(AccountOverviewEndpoint.hath, scope: scope)
+            return try await parser.assets(gp: gp, hath: hath)
+        }
     }
 
     public func resetQuota(scope: SessionScope, confirmedCost: Int) async throws -> ImageQuota {
+        try await report("resetQuota") { try await performReset(scope: scope, confirmedCost: confirmedCost) }
+    }
+
+    private func performReset(scope: SessionScope, confirmedCost: Int) async throws -> ImageQuota {
         let owner = scope.storage.accountID
         guard resetting.insert(owner).inserted else { throw QuotaResetError.busy }
         defer { resetting.remove(owner) }
         guard try !hasUnconfirmedReset(owner) else { throw QuotaResetError.unconfirmed }
-        let before = try await quota(scope: scope).quota
+        let before = try await readQuota(scope: scope).quota
         guard before.used > 0, before.resetCostGP == confirmedCost else { throw QuotaResetError.quoteChanged }
         let request = HTTPRequest(id: UUID(), scope: scope, url: AccountOverviewEndpoint.quota, method: .post,
             headers: ["Accept": "text/html", "Content-Type": "application/x-www-form-urlencoded",
@@ -69,10 +79,29 @@ public actor AccountOverviewService {
     }
 
     public func acknowledgeUnconfirmedReset(scope: SessionScope) async throws {
-        try await check(scope)
-        let owner = scope.storage.accountID
-        guard !resetting.contains(owner) else { throw QuotaResetError.busy }
-        if try hasUnconfirmedReset(owner) { try FileManager.default.removeItem(at: file(for: owner)) }
+        try await report("acknowledgeQuotaReset") {
+            try await check(scope)
+            let owner = scope.storage.accountID
+            guard !resetting.contains(owner) else { throw QuotaResetError.busy }
+            if try hasUnconfirmedReset(owner) { try FileManager.default.removeItem(at: file(for: owner)) }
+        }
+    }
+
+    private func report<Value: Sendable>(_ phase: StaticString, operation: () async throws -> Value) async throws -> Value {
+        do {
+            let value = try await operation()
+            AppLog.shared.scheduleOperation(area: "account", phase: phase, outcome: .succeeded)
+            return value
+        } catch {
+            let outcome: AppOperationOutcome = switch error {
+            case QuotaResetError.busy: .failed(.init("QUOTA_RESET_BUSY"))
+            case QuotaResetError.quoteChanged: .failed(.init("QUOTA_RESET_QUOTE_CHANGED"))
+            case QuotaResetError.unconfirmed: .unknown(.init("QUOTA_RESET_UNCONFIRMED"))
+            default: .ended(with: error)
+            }
+            AppLog.shared.scheduleOperation(area: "account", phase: phase, outcome: outcome)
+            throw error
+        }
     }
 
     private func hasUnconfirmedReset(_ owner: AccountID) throws -> Bool {

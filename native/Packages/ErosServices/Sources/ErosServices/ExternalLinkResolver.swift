@@ -25,8 +25,9 @@ public struct ExternalLinkResolver: Sendable {
         try await resolve(target, scope: scope, retryReads: true)
     }
 
-    /// Clipboard links supply a reference for the active detail route and its permissions.
-    public func resolveClipboardDetail(
+    /// Open a detail with the active site's identity. A different host may
+    /// prove which gallery an image belongs to without supplying the detail's permissions.
+    public func resolveActiveDetail(
         _ target: ExternalLinkTarget, scope: SessionScope,
         preferredEH: @Sendable () async throws -> ReadSource?,
         sourceSite: @Sendable (Site) async throws -> ReadSource?
@@ -40,7 +41,7 @@ public struct ExternalLinkResolver: Sendable {
         case .image(_, _, _, let url):
             guard try ExternalLinkParser.parse(url.absoluteString) == target else { throw AppError.accessDenied }
             let preferred = scope.storage.site == .ex ? try await preferredEH() : nil
-            reference = try await resolveClipboardImage(url, source: target.site, scope: scope,
+            reference = try await resolveActiveImage(url, source: target.site, scope: scope,
                                                         preferred: preferred, sourceSite: sourceSite)
         }
         try await guarder.checkNetwork(scope)
@@ -48,7 +49,7 @@ public struct ExternalLinkResolver: Sendable {
         return try GalleryRequest(reference: GalleryReference(key: key, token: reference.token), scope: scope)
     }
 
-    private func resolveClipboardImage(
+    private func resolveActiveImage(
         _ url: URL, source site: Site, scope: SessionScope, preferred: ReadSource?,
         sourceSite: @Sendable (Site) async throws -> ReadSource?
     ) async throws -> GalleryReference {
@@ -95,15 +96,17 @@ public struct ExternalLinkResolver: Sendable {
 
     private func resolve(_ target: ExternalLinkTarget, scope: SessionScope, retryReads: Bool) async throws -> (GalleryReference, PageIndex?) {
         let guarder = SessionGuard(provider: sessions)
-        try await guarder.check(scope)
         guard target.site == scope.storage.site else { throw AppError.scopeMismatch }
         switch target {
-        case .gallery(let reference): return (reference, nil)
+        case .gallery(let reference):
+            try await guarder.check(scope)
+            return (reference, nil)
         case .image(_, _, let index, let url):
+            try await guarder.checkNetwork(scope)
             guard try ExternalLinkParser.parse(url.absoluteString) == target else { throw AppError.accessDenied }
             let request = HTTPRequest(id: UUID(), scope: scope, url: url, method: .get, headers: ["Accept": "text/html"])
             let response = try await client.send(request, expecting: .html, allowsRetries: retryReads)
-            try await guarder.check(scope)
+            try await guarder.checkNetwork(scope)
             return (try ExternalLinkParser.gallery(from: response, target: target), index)
         }
     }

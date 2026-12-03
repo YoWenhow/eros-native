@@ -7,7 +7,16 @@ import ErosCore
 public protocol TranslationDataFetcher: Sendable {
     func fetch(_ url:URL, maximumBytes:Int) async throws -> Data
 }
-private struct PublicDataResponse: Sendable { let status:Int; let headers:[String:String]; let body:Data; let url:URL }
+struct PublicDataResponse: Sendable {
+    let status: Int
+    let headers: [String: String]
+    let body: Data
+    let url: URL
+
+    func header(_ name: String) -> String? {
+        headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+}
 
 /// Public GitHub data only. Ephemeral requests never use application cookies or credentials.
 public struct TranslationHTTPFetcher: TranslationDataFetcher {
@@ -27,13 +36,12 @@ public struct TranslationHTTPFetcher: TranslationDataFetcher {
         guard Self.permits(url), (1...TranslationManifest.maximumByteCount).contains(maximumBytes) else { throw AppError.invalidInput }
         var current=url
         for hop in 0...3 {
-            let receiver=PublicDataReceiver(request:current,maximumBytes:maximumBytes,configuration:configuration)
-            let response=try await withTaskCancellationHandler {
-                try Task.checkCancellation(); return try await receiver.run()
-            } onCancel: { receiver.cancel() }
+            let response = try await PublicDataReceiver.get(request: current, maximumBytes: maximumBytes,
+                configuration: configuration,
+                headers: ["Accept": "application/json, text/plain, application/octet-stream", "User-Agent": "ErosNative-TagTranslation"])
             if [301,302,303,307,308].contains(response.status) {
                 guard url.host=="github.com", hop<3,
-                      let location=response.headers.first(where:{$0.key.lowercased()=="location"})?.value,
+                      let location=response.header("location"),
                       let next=URL(string:location,relativeTo:current)?.absoluteURL, Self.permits(next,redirect:true) else { throw AppError.accessDenied }
                 current=next; continue
             }
@@ -44,11 +52,12 @@ public struct TranslationHTTPFetcher: TranslationDataFetcher {
     }
 }
 
-private final class PublicDataReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class PublicDataReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let request: URL
     private let maximumBytes: Int
     private let configuration: URLSessionConfiguration
+    private let headers: [String: String]
     private var body = Data()
     private var response: HTTPURLResponse?
     private var task: URLSessionDataTask?
@@ -56,27 +65,37 @@ private final class PublicDataReceiver: NSObject, URLSessionDataDelegate, @unche
     private var continuation: CheckedContinuation<PublicDataResponse, any Error>?
     private var finished = false
     private var cancelled = false
-    init(request: URL, maximumBytes: Int, configuration: URLSessionConfiguration) {
+    private init(request: URL, maximumBytes: Int, configuration: URLSessionConfiguration, headers: [String: String]) {
         self.request = request; self.maximumBytes = maximumBytes; self.configuration = configuration
+        self.headers = headers
     }
-    func run() async throws -> PublicDataResponse {
+    static func get(request: URL, maximumBytes: Int, configuration: URLSessionConfiguration,
+                    headers: [String: String]) async throws -> PublicDataResponse {
+        let receiver = PublicDataReceiver(request: request, maximumBytes: maximumBytes,
+                                          configuration: configuration, headers: headers)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await receiver.run()
+        } onCancel: { receiver.cancel() }
+    }
+    private func run() async throws -> PublicDataResponse {
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if cancelled { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
             self.continuation = continuation
             let config = configuration.copy() as! URLSessionConfiguration
             config.httpCookieStorage = nil; config.httpShouldSetCookies = false
-            config.urlCredentialStorage = nil; config.urlCache = nil
+            config.urlCredentialStorage = nil; config.urlCache = nil; config.httpAdditionalHeaders = nil
             config.timeoutIntervalForRequest = 20; config.timeoutIntervalForResource = 45
             let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
             var wire = URLRequest(url: request, timeoutInterval: 20)
-            wire.allHTTPHeaderFields = ["Accept":"application/json, text/plain, application/octet-stream", "User-Agent":"ErosNative-TagTranslation"]; wire.httpShouldHandleCookies = false
+            wire.httpMethod = "GET"; wire.allHTTPHeaderFields = headers; wire.httpShouldHandleCookies = false
             let task = session.dataTask(with: wire)
             self.session = session; self.task = task
             lock.unlock(); task.resume()
         }
     }
-    func cancel() {
+    private func cancel() {
         lock.lock(); cancelled = true; lock.unlock()
         finish(.failure(CancellationError()))
     }

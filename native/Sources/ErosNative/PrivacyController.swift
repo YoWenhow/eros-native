@@ -1,5 +1,6 @@
 import SwiftUI
 import LocalAuthentication
+import ErosCore
 import UIKit
 
 @MainActor final class PrivacyController: ObservableObject {
@@ -24,8 +25,10 @@ import UIKit
         shield = window
         refresh()
     }
-    func updateAppearance(_ scheme: ColorScheme?) {
-        shield?.overrideUserInterfaceStyle = scheme.map { $0 == .dark ? .dark : .light } ?? .unspecified
+    func updateAppearance(_ style: UIUserInterfaceStyle) {
+        if let shield, shield.overrideUserInterfaceStyle != style {
+            shield.overrideUserInterfaceStyle = style
+        }
     }
     func phase(_ phase: ScenePhase) {
         active = phase == .active
@@ -90,22 +93,46 @@ private struct PrivacyShield: View {
         }
     }
 }
-struct PrivacyWindowBridge: UIViewRepresentable {
-    @ObservedObject private var preferences = PreferencesStore.shared
-    final class Anchor: UIView {
-        var scheme: ColorScheme?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if let scene = window?.windowScene {
-                PrivacyController.shared.attach(scene)
-                PrivacyController.shared.updateAppearance(scheme)
-            }
+struct NativeWindowAppearanceBridge: UIViewRepresentable {
+    let theme: AppTheme
+
+    private var style: UIUserInterfaceStyle {
+        switch theme {
+        case .system: .unspecified
+        case .light: .light
+        case .dark: .dark
         }
     }
-    func makeUIView(context: Context) -> Anchor { let view = Anchor(); view.scheme = preferences.colorScheme; return view }
-    func updateUIView(_ view: Anchor, context: Context) {
-        view.scheme = preferences.colorScheme
-        PrivacyController.shared.updateAppearance(view.scheme)
+
+    final class Anchor: UIView {
+        var style: UIUserInterfaceStyle = .unspecified
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            applyAppearance()
+        }
+
+        func applyAppearance() {
+            guard let window, let scene = window.windowScene else { return }
+            // Update the existing window so its UIKit containers and presentations
+            // inherit the same traits without rebuilding their navigation state.
+            if window.overrideUserInterfaceStyle != style {
+                window.overrideUserInterfaceStyle = style
+            }
+            PrivacyController.shared.attach(scene)
+            PrivacyController.shared.updateAppearance(style)
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.style = style
+        return anchor
+    }
+
+    func updateUIView(_ anchor: Anchor, context: Context) {
+        anchor.style = style
+        anchor.applyAppearance()
     }
 }
 struct PrivacySettingsView: View {

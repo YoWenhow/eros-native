@@ -17,13 +17,21 @@ struct GalleryInteractionSheet: View {
     @State private var original=""
     @State private var resolving=false
     @Environment(\.dismiss) private var dismiss
-    let onReadback: (GalleryDetail,Bool) -> Void
-    init(destination: Destination, request: GalleryRequest, services: AppContainer, snapshot: GalleryInteractionSnapshot?,
-         onReadback: @escaping (GalleryDetail, Bool) -> Void) {
+    let onReadback: (GalleryInteractionReadback) -> Void
+    let onRating: (GalleryRatingUpdate) -> Void
+    let onRatingRead: (GalleryInteractionReadback) -> Void
+
+    init(destination: Destination, request: GalleryRequest, services: AppContainer, detail: GalleryDetail?,
+         ratingSnapshot: GalleryInteractionSnapshot?, ratingPreparation: GalleryRatingPreparation?,
+         onReadback: @escaping (GalleryInteractionReadback) -> Void,
+         onRating: @escaping (GalleryRatingUpdate) -> Void, onRatingRead: @escaping (GalleryInteractionReadback) -> Void) {
         self.destination = destination
         _model = State(initialValue: GalleryInteractionModel(request: request, service: services.galleryInteractions,
-            sessions: services.sessions, snapshot: snapshot))
+            sessions: services.sessions, snapshot: destination == .rating ? ratingSnapshot : detail?.interaction,
+            ratingPreparation: ratingPreparation, startsWithRating: destination == .rating))
         self.onReadback = onReadback
+        self.onRating = onRating
+        self.onRatingRead = onRatingRead
     }
     private var tag:TagMutation? { try? TagMutation(namespace:namespace,original:original,direction:1) }
     var body:some View {
@@ -42,7 +50,11 @@ struct GalleryInteractionSheet: View {
             .navigationTitle(destination.rawValue).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button(model.busy ? "结束等待" : "关闭") { if model.busy { model.cancel() } else { dismiss() } } }
-                ToolbarItem(placement:.confirmationAction) { Button("刷新") { Task { await model.refresh() } }.disabled(model.busy || !model.loaded) }
+                if destination == .tags {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("刷新") { Task { await model.refresh() } }.disabled(model.busy || !model.loaded)
+                    }
+                }
             }
             .task {
                 await model.load()
@@ -53,10 +65,15 @@ struct GalleryInteractionSheet: View {
                     case .tag(let value): namespace=value.namespace;original=value.original }
                 }
             }
-            .onChange(of:model.readback) { _,value in if let value { onReadback(value,model.metadataSaveFailed) } }
-            .onChange(of:model.metadataSaveFailed) { _,_ in if let value=model.readback { onReadback(value,model.metadataSaveFailed) } }
+            .onChange(of: model.readback) { _, value in
+                if let value {
+                    if destination == .rating || model.resolvesRating { onRatingRead(value) }
+                    else { onReadback(value) }
+                }
+            }
+            .onChange(of: model.ratingUpdate) { _, value in if let value { onRating(value) } }
             .onDisappear { model.cancel() }
-            .alert("请先核对网站上的实际结果", isPresented: $resolving) {
+            .alert(model.resolvesRating ? "确认评分结果" : "请先核对网站上的实际结果", isPresented: $resolving) {
                 Button("确认操作已成功") { Task { await model.resolve(success:true) } }
                 Button("确认未成功") { Task { await model.resolve(success:false) } }
                 Button("继续核对",role:.cancel) {}
@@ -66,16 +83,25 @@ struct GalleryInteractionSheet: View {
     private var verification:some View {
         Section("待确认操作") {
             if let record=model.record { Text(verbatim:record.action.summary) }
-            Button("刷新数据并核对") { Task { await model.refresh() } }.disabled(model.busy)
-            if let url=model.websiteURL { Link("在网站核对",destination:url) }
+            if model.resolvesRating {
+                Button("读取当前评分") { Task { await model.refresh() } }.disabled(model.busy)
+            } else {
+                Button("刷新数据并核对") { Task { await model.refresh() } }.disabled(model.busy)
+                if let url = model.websiteURL { Link("在网站核对", destination: url) }
+            }
             Button("我已核对操作结果") { resolving=true }.disabled(!model.checked || model.busy)
         }
     }
     private var ratingSection:some View {
         Section {
-            if let average=model.snapshot?.averageRating { Text(String(format:"网站平均分：%.2f",average)) }
-            if let value=model.snapshot?.personalRating { Text(String(format:"我的评分：%.1f 星",value)) }
-            else { Text(model.snapshot?.hasPersonalRating == false ? "尚未评分" : "个人评分暂未识别").foregroundStyle(.secondary) }
+            if let value = model.snapshot?.personalRating {
+                Label(String(format: "已评分 · 我的评分 %.1f 星", value), systemImage: "star.fill")
+            } else if model.snapshot?.hasPersonalRating == true {
+                Label("已评分", systemImage: "star.fill")
+            } else {
+                Text(model.snapshot?.hasPersonalRating == false ? "尚未评分" : "个人评分暂未识别").foregroundStyle(.secondary)
+            }
+            if let average = model.snapshot?.averageRating { Text(String(format: "网站平均分：%.2f", average)) }
             if let steps=model.snapshot?.ratingSteps,!steps.isEmpty {
                 Picker("选择评分",selection:$rating) {
                     Label("请选择", systemImage: "nosign").tag(0)
@@ -86,7 +112,16 @@ struct GalleryInteractionSheet: View {
                 Button("提交评分") {
                     if let value=try? RatingMutation(steps:rating) { Task { await model.perform(.rating(value)) } }
                 }.disabled(!model.canSubmit || !steps.contains(rating))
-            } else { Text("当前页面未提供评分权限。").foregroundStyle(.secondary) }
+            } else if model.loaded, model.snapshot == nil, !model.unresolved {
+                Button("重新读取评分") {
+                    Task {
+                        await model.loadRating()
+                        if let value = model.snapshot?.personalRating { rating = Int(value * 2) }
+                    }
+                }.disabled(model.busy)
+            } else if model.snapshot != nil {
+                Text("当前页面未提供评分权限。").foregroundStyle(.secondary)
+            }
         }
     }
     private var tagSection:some View {

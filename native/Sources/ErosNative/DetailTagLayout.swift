@@ -63,4 +63,5 @@ enum TagNamespaceColor {
     }
     // An adaptive gray fill gives the Flutter palette similar separation on the flat grouped surface.
     static let tagBackground = Color(uiColor: .tertiarySystemFill)
+    static let tagShape = RoundedRectangle(cornerRadius: 8)
 }

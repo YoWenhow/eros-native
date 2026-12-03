@@ -1,6 +1,10 @@
 import Foundation
 
 public enum AppTheme: String, Codable, CaseIterable, Sendable { case system, light, dark }
+public enum GalleryListLayout: String, Codable, CaseIterable, Sendable {
+    case list, grid, waterfall
+}
+
 public struct AppPreferences: Codable, Equatable, Sendable {
     public static let readerPrefetchPageRange = 0...5
     public static let downloadGalleryRange = 1...3
@@ -9,7 +13,11 @@ public struct AppPreferences: Codable, Equatable, Sendable {
 
     public var theme: AppTheme = .system
     public var galleryTitleStyle: GalleryTitleStyle = .japanese
+    public var galleryListLayout: GalleryListLayout = .list
+    public var showsGalleryTags = true
+    public var detectsWebtoon = false
     public var prefer120Hz = false
+    public var keepsScreenAwake = false
     public var showsGallerySubtitle = true
     public var rightToLeft = false
     public var vertical = false
@@ -29,13 +37,17 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         case theme, rightToLeft, vertical, cacheMiB, downloadConcurrency, readerLayout, tagTranslationDisplay
         case readerPrefetchPages, galleryTitleStyle, showsGallerySubtitle, updatesTagTranslationOnLaunch
         case downloadPagesPerGallery, archiveDownloadConcurrency, archiveDownloadThreads
-        case readsClipboard, quickWebsiteFavorite, prefer120Hz
+        case readsClipboard, quickWebsiteFavorite, prefer120Hz, galleryListLayout, showsGalleryTags, keepsScreenAwake, detectsWebtoon
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         theme = try c.decode(AppTheme.self, forKey: .theme)
         galleryTitleStyle = try c.decodeIfPresent(GalleryTitleStyle.self, forKey: .galleryTitleStyle) ?? .japanese
+        galleryListLayout = try c.decodeIfPresent(GalleryListLayout.self, forKey: .galleryListLayout) ?? .list
         prefer120Hz = try c.decodeIfPresent(Bool.self, forKey: .prefer120Hz) ?? false
+        keepsScreenAwake = try c.decodeIfPresent(Bool.self, forKey: .keepsScreenAwake) ?? false
+        showsGalleryTags = try c.decodeIfPresent(Bool.self, forKey: .showsGalleryTags) ?? true
+        detectsWebtoon = try c.decodeIfPresent(Bool.self, forKey: .detectsWebtoon) ?? false
         showsGallerySubtitle = try c.decodeIfPresent(Bool.self, forKey: .showsGallerySubtitle) ?? true
         rightToLeft = try c.decode(Bool.self, forKey: .rightToLeft)
         vertical = try c.decode(Bool.self, forKey: .vertical)

@@ -168,18 +168,26 @@ extension SQLiteDatabase: DownloadLibraryStore {
             expectedMetadataRevision: expectedMetadataRevision, account: account)
     }
 
-    /// Apply titles and tags together to the captured job. A title-only fill leaves the tag revision intact.
+    /// Apply title and tag metadata together to the captured job.
     public func updateMetadata(jobID: UUID, metadata: DownloadLibraryMetadata?,
                                titleUpdate: (reference: GalleryReference, titles: GallerySourceTitles)?,
+                               webtoonUpdate: (reference: GalleryReference, present: Bool)? = nil,
                                expectedMetadataRevision: DownloadLibraryRevision, account: AccountID) throws {
         try Task.checkCancellation()
         try connection.transaction {
             guard try memberRevision(jobID: jobID, column: "metadataRevision", account: account) == expectedMetadataRevision.value else { throw DownloadLibraryError.conflict }
-            if let titleUpdate {
+            if let reference = titleUpdate?.reference ?? webtoonUpdate?.reference {
                 guard let item = try downloadLibraryItem(jobID: jobID, account: account) else { throw DownloadLibraryError.jobNotFound }
-                guard item.summary.reference == titleUpdate.reference else { throw DownloadLibraryError.conflict }
-                let scope = StorageScope(accountID: account, site: titleUpdate.reference.key.site)
-                try fillGallerySourceTitles(titleUpdate.titles, reference: titleUpdate.reference, scope: scope)
+                guard item.summary.reference == reference,
+                      webtoonUpdate?.reference == nil || webtoonUpdate?.reference == reference
+                else { throw DownloadLibraryError.conflict }
+                let scope = StorageScope(accountID: account, site: reference.key.site)
+                if let titleUpdate {
+                    try fillGallerySourceTitles(titleUpdate.titles, reference: reference, scope: scope)
+                }
+                if let webtoonUpdate {
+                    try updateGalleryWebtoonTag(webtoonUpdate.present, reference: reference, scope: scope)
+                }
             }
             if let metadata {
                 try connection.execute("UPDATE download_library_items SET metadataState=?,artistsPayload=?,groupsPayload=?,metadataSite=?,metadataFetchedAtMs=?,metadataRevision=? WHERE account=? AND jobID=?", [.text(metadata.state.rawValue), try tagsBlob(metadata.artists, unknown: metadata.state == .unknown), try tagsBlob(metadata.groups, unknown: metadata.state == .unknown), metadata.sourceSite.map { .text($0.rawValue) } ?? .null, metadata.fetchedAt.map { .integer($0.value) } ?? .null, .integer(try nextRevision(expectedMetadataRevision.value)), owner(account), .text(jobID.uuidString)])

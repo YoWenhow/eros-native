@@ -161,7 +161,7 @@ private struct SearchContentView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let presentQuickSearch {
-                    Button("快速搜索", systemImage: "magnifyingglass") {
+                    Button("快速搜索", systemImage: "sparkle.magnifyingglass") {
                         finishEditing()
                         presentQuickSearch(scope)
                     }

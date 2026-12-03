@@ -1,3 +1,4 @@
+import Foundation
 import ErosCore
 
 public struct GalleryDetailReadSource: Sendable {
@@ -29,6 +30,18 @@ public actor GalleryDetailRouter {
     }
 
     func load(_ original: GalleryDetailReadSource) async throws -> RoutedGalleryDetail {
+        let operation = UUID()
+        do {
+            let detail = try await loadRouted(original, logID: operation)
+            AppLog.shared.scheduleOperation(area: "detail", phase: "load", outcome: .succeeded, request: operation)
+            return detail
+        } catch {
+            AppLog.shared.scheduleOperation(area: "detail", phase: "load", outcome: .ended(with: error), request: operation)
+            throw error
+        }
+    }
+
+    private func loadRouted(_ original: GalleryDetailReadSource, logID: UUID) async throws -> RoutedGalleryDetail {
         let request = original.request
         try await sessions.checkNetwork(request.scope)
         if exOnlyScope != request.scope {
@@ -58,6 +71,8 @@ public actor GalleryDetailRouter {
                     }
                 default: throw error
                 }
+                AppLog.shared.scheduleOperation(area: "detail", phase: "readFallback",
+                    outcome: .recovered(AppDiagnosticCode.from(error)), request: logID)
             }
             try await sessions.checkNetwork(request.scope)
             let fallback: GalleryDetail
@@ -96,7 +111,8 @@ public actor GalleryDetailRouter {
         let original = detail.summary
         let summary = try GallerySummary(reference: reference, title: original.title, coverURL: original.coverURL,
             category: original.category, uploader: original.uploader, pageCount: original.pageCount, rating: original.rating,
-            listTags: original.listTags, postedAt: original.postedAt, sourceTitles: original.sourceTitles)
+            listTags: original.listTags, postedAt: original.postedAt, sourceTitles: original.sourceTitles,
+            webtoonTagged: original.webtoonTagged)
         return GalleryDetail(summary: summary, originalTitle: detail.originalTitle, translatedTitle: detail.translatedTitle,
             tags: detail.tags, thumbnailPageCount: detail.thumbnailPageCount, availability: detail.availability,
             sourceTitles: detail.sourceTitles, infoMetadata: detail.infoMetadata)

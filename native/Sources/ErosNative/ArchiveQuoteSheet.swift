@@ -182,7 +182,8 @@ struct ArchiveQuoteSheet: View {
             // deletion. Keep its invalid selection visible until the user chooses.
             let fresh=try await ArchiveQuoteService(client:services.client,sessions:services.sessions).read(request)
             try Task.checkCancellation()
-            offers=fresh
+            offers = fresh
+            if fresh.isEmpty { message = "当前没有可购买的归档档位。" }
         } catch is CancellationError {}
         catch AppError.cancelled {}
         catch AppError.staleSession { message="会话已变化，请关闭后重新打开。" }
@@ -200,7 +201,9 @@ struct ArchiveQuoteSheet: View {
             operations[offer.variant]=operation
             if operation.state == .waiting { message="创建请求已提交，服务器仍在准备；稍后可核对状态。" }
         } catch ArchiveContractError.quoteChanged {
-            await load(); message="报价已变化，请按新价格重新确认。"
+            await load()
+            if message == nil { message = "原报价已失效或发生变化，请核对当前档位。" }
+
         } catch ArchiveContractError.expired {
             await load(); message="报价已过期，请按新价格重新确认。"
         } catch ArchiveContractError.pollNotDue { message="服务器仍在准备，请稍后重试。" }

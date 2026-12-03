@@ -33,6 +33,42 @@ struct ArchiveQuoteParserTests {
         #expect(offers[0].quote.sizeLabel=="50.83 MiB")
         #expect(offers[0].fields["dltype"]?.value=="org")
     }
+    @Test func onlyOriginalAvailableWithMissingOrDisabledResample() throws {
+        let resample = """
+        <div><div>Download Cost: <strong>269 GP</strong></div>
+        <form method="post" action="https://ex.example.invalid/archiver.php?gid=42&amp;token=synthetic">
+        <input type="hidden" name="dltype" value="res"><div><input type="submit" name="dlcheck" value="Download Resample Archive"></div></form>
+        <p>Estimated Size: <strong>12.80 MiB</strong></p></div>
+        """
+        let disabled = """
+        <div><form><input type="submit" disabled name="dlcheck" value="Download Resample Archive"></form></div>
+        """
+        #expect(html.contains(resample))
+        for replacement in ["", disabled] {
+            let result = try parse(html.replacingOccurrences(of: resample, with: replacement))
+            #expect(result.map(\.variant) == [.original])
+            #expect(result.first?.quote.price == .amount(1066, currency: "GP"))
+            #expect(result.first?.quote.sizeLabel == "50.83 MiB")
+        }
+        let malformedEnabled = disabled.replacingOccurrences(of: " disabled", with: "")
+        #expect(throws: AppError.parseMismatch) {
+            _ = try parse(html.replacingOccurrences(of: resample, with: malformedEnabled))
+        }
+    }
+
+    @Test func explicitlyUnavailableArchiveOptionsHaveNoOffer() throws {
+        let unavailable = """
+        <html><body><div id="db">
+        <form><input type="submit" disabled name="dlcheck" value="Download Original Archive"></form>
+        <form><input type="submit" disabled name="dlcheck" value="Download Resample Archive"></form>
+        </div></body></html>
+        """
+        #expect(try parse(unavailable).isEmpty)
+        #expect(throws: AppError.parseMismatch) {
+            _ = try parse(unavailable.replacingOccurrences(of: " disabled", with: ""))
+        }
+    }
+
     @Test func missingChangedAndDuplicateTypeCannotAuthorize() throws {
         for mutation in [html.replacingOccurrences(of:"value=\"org\"",with:"value=\"unexpected\""),
                          html.replacingOccurrences(of:"value=\"org\"",with:""),

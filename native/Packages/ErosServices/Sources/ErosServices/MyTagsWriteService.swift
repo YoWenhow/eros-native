@@ -54,6 +54,34 @@ public actor MyTagsWriteService {
         return MyTagsReadResult(snapshot:value.snapshot,cacheSaveFailed:failed)
     }
     public func perform(batchID:UUID,stepID:UUID,scope:SessionScope) async throws->MyTagsWriteResult {
+        do {
+            let result = try await performTagEdit(batchID: batchID, stepID: stepID, scope: scope)
+            let step = result.batch.steps.first { $0.id == stepID }
+            let outcome: AppOperationOutcome = switch step?.state {
+            case .confirmed where result.cacheSaveFailed: .recovered(.init("MY_TAGS_CACHE_WRITE_FAILED"))
+            case .confirmed: .succeeded
+            case .draft, .cancelled: .cancelled
+            case .submitting, .unknown, nil: .unknown(.init("MY_TAGS_WRITE_UNCONFIRMED"))
+            case .conflict where step?.reason == .alreadyPresent: .failed(.init("MY_TAGS_ALREADY_PRESENT"))
+            case .conflict: .failed(.init("MY_TAGS_EDIT_CONFLICT"))
+            case .rejected where step?.reason == .unavailable: .failed(.init("MY_TAGS_WRITE_UNAVAILABLE"))
+            case .rejected where step?.reason == .unconfirmed: .failed(.init("MY_TAGS_RECORD_WRITE_FAILED"))
+            case .rejected: .failed(.init("MY_TAGS_WRITE_REFUSED"))
+            }
+            AppLog.shared.scheduleOperation(area: "myTags", phase: "editTag", outcome: outcome)
+            return result
+        } catch {
+            AppLog.shared.scheduleOperation(area: "myTags", phase: "editTag", outcome: Self.failedWrite(error))
+            throw error
+        }
+    }
+
+    private static func failedWrite(_ error: any Error) -> AppOperationOutcome {
+        if error as? CommentMutationError == .pending { return .failed(.init("MY_TAGS_WRITE_BUSY")) }
+        return .ended(with: error)
+    }
+
+    private func performTagEdit(batchID: UUID, stepID: UUID, scope: SessionScope) async throws -> MyTagsWriteResult {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         guard pending.insert(scope.storage.accountID).inserted else { throw CommentMutationError.pending };defer { pending.remove(scope.storage.accountID) }
@@ -152,6 +180,33 @@ public actor MyTagsWriteService {
     }
 
     func changeTagSet(
+        _ requestedAction: MyTagsTagSetAction, in snapshot: MyTagsSnapshot, scope: SessionScope
+    ) async throws -> MyTagsTagSetWriteResult {
+        let phase: StaticString = switch requestedAction {
+        case .create: "createTagSet"
+        case .rename: "renameTagSet"
+        case .setEnabled: "setTagSetEnabled"
+        }
+        do {
+            let result = try await performTagSetChange(requestedAction, in: snapshot, scope: scope)
+            let outcome: AppOperationOutcome = switch result.status {
+            case .confirmed where result.readback?.cacheSaveFailed == true: .recovered(.init("MY_TAGS_CACHE_WRITE_FAILED"))
+            case .confirmed: .succeeded
+            case .unknown: .unknown(.init("MY_TAG_SET_WRITE_UNCONFIRMED"))
+            case .rejected(.collectionLimit): .failed(.init("MY_TAG_SET_LIMIT"))
+            case .rejected(.invalidName): .failed(.init("MY_TAG_SET_INVALID_NAME"))
+            case .rejected(.createUnavailable), .rejected(.actionUnavailable): .failed(.init("MY_TAG_SET_ACTION_UNAVAILABLE"))
+            case .rejected(nil): .failed(.init("MY_TAG_SET_WRITE_REFUSED"))
+            }
+            AppLog.shared.scheduleOperation(area: "myTags", phase: phase, outcome: outcome)
+            return result
+        } catch {
+            AppLog.shared.scheduleOperation(area: "myTags", phase: phase, outcome: Self.failedWrite(error))
+            throw error
+        }
+    }
+
+    private func performTagSetChange(
         _ requestedAction: MyTagsTagSetAction, in snapshot: MyTagsSnapshot, scope: SessionScope
     ) async throws -> MyTagsTagSetWriteResult {
         try storageLease?.admit()

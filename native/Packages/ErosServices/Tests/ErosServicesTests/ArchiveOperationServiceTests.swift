@@ -27,23 +27,29 @@ private actor F20CreateWire: HTTPTransport {
     enum Result: Sendable { case locator, unknown, transportFailure }
     let result: Result
     let changePriceAfterFirstRead: Bool
+    let disableOfferAfterFirstRead: Bool
     let postGate: F20PostGate?
     private var quoteReads = 0
     private var posts = 0
 
-    init(result: Result = .locator, changePriceAfterFirstRead: Bool = false, postGate: F20PostGate? = nil) {
-        self.result = result; self.changePriceAfterFirstRead = changePriceAfterFirstRead; self.postGate = postGate
+    init(result: Result = .locator, changePriceAfterFirstRead: Bool = false, postGate: F20PostGate? = nil,
+         disableOfferAfterFirstRead: Bool = false) {
+        self.result = result
+        self.changePriceAfterFirstRead = changePriceAfterFirstRead
+        self.postGate = postGate
+        self.disableOfferAfterFirstRead = disableOfferAfterFirstRead
     }
     func send(request: HTTPRequest) async throws -> HTTPResponse {
         let body: String
         if request.method == .get {
             quoteReads += 1
             let amount = changePriceAfterFirstRead && quoteReads > 1 ? 25 : 23
+            let disabled = disableOfferAfterFirstRead && quoteReads > 1 ? " disabled" : ""
             let action = request.url.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
             body = """
             <html><body><div id='db'><div><div>Download Cost: <strong>\(amount) GP</strong></div>
             <form method='post' action='\(action)'><input type='hidden' name='dltype' value='org'>
-            <div><input type='submit' name='dlcheck' value='Download Original Archive'></div></form>
+            <div><input type='submit' name='dlcheck' value='Download Original Archive'\(disabled)></div></form>
             <p>Estimated Size: <strong>1 MiB</strong></p></div></div></body></html>
             """
         } else {
@@ -220,6 +226,28 @@ struct ArchiveOperationServiceTests {
         let result = try await operationService.create(confirmed: updated, request: request())
         #expect(result.state == .ready)
         #expect(await wire.counts().1 == 1)
+    }
+
+    @Test func disabledArchiveAtConfirmationDoesNotStartACreate() async throws {
+        let wire = F20CreateWire(disableOfferAfterFirstRead: true)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let url = storeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try ArchiveOperationStore(url: url)
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let request = try request()
+        let original = try #require(await reader.read(request).first)
+        let operationService = service(store: store, wire: wire, peer: F20Peer(ready: true), sessions: sessions)
+
+        await #expect(throws: ArchiveContractError.quoteChanged) {
+            _ = try await operationService.create(confirmed: original, request: request)
+        }
+        let counts = await wire.counts()
+        #expect(counts.0 == 2 && counts.1 == 0)
+        let key = DownloadContentKey(account: scope.storage.accountID, gallery: request.reference.key.galleryID,
+            sourceKind: .archive, variant: .original)
+        #expect(try await store.operation(key: key) == nil)
+        try await store.checkpointAndClose()
     }
 
     @Test func unknownCreateResultSurvivesRestartWithoutRepost() async throws {

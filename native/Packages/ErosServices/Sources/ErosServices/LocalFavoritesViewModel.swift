@@ -23,8 +23,14 @@ import ErosPersistence
             try await sessions.check(scope)
             let result = try await database.accountFavorites(scope.storage.accountID)
             try await sessions.check(scope)
-            if ticket == revision { items = result }
-        } catch is CancellationError {} catch {
+            if ticket == revision {
+                items = result
+                AppLog.shared.scheduleOperation(area: "favorites", phase: "loadLocal", outcome: .succeeded, request: ticket)
+            }
+        } catch {
+            AppLog.shared.scheduleOperation(area: "favorites", phase: "loadLocal",
+                outcome: ticket == revision ? .ended(with: error) : .cancelled, request: ticket)
+            guard !(error is CancellationError) else { return }
             if ticket == revision { self.error = error as? AppError ?? .unsupportedContent; if self.error == .staleSession { items = [] } }
         }
     }
@@ -41,8 +47,10 @@ import ErosPersistence
                 try await database.removeAccountFavorite(galleryID: id, account: scope.storage.accountID)
             }
             try await sessions.check(scope)
+            AppLog.shared.scheduleOperation(area: "favorites", phase: saved ? "addLocal" : "removeLocal", outcome: .succeeded)
             await load()
         } catch {
+            AppLog.shared.scheduleOperation(area: "favorites", phase: saved ? "addLocal" : "removeLocal", outcome: .ended(with: error))
             self.error = error as? AppError ?? .unsupportedContent
             if self.error == .staleSession { items = [] }
         }
