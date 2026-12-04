@@ -138,16 +138,16 @@ struct DownloadSettingsView: View {
             Section {
                 Picker("并行下载画廊数", selection: $preferences.value.downloadConcurrency) {
                     ForEach(AppPreferences.downloadGalleryRange, id: \.self) { Label("\($0)", systemImage: "number").tag($0) }
-                }.pickerStyle(.menu).background(NativeMainScrollAnchor())
+                }.background(NativeMainScrollAnchor())
                 Picker("每个画廊同时下载图片数", selection: $preferences.value.downloadPagesPerGallery) {
                     ForEach(AppPreferences.downloadPageRange, id: \.self) { Label("\($0) 页", systemImage: "rectangle.stack").tag($0) }
-                }.pickerStyle(.menu)
+                }
                 Picker("并行归档下载数", selection: $preferences.value.archiveDownloadConcurrency) {
                     ForEach(AppPreferences.downloadGalleryRange, id: \.self) { Label("\($0)", systemImage: "number").tag($0) }
-                }.pickerStyle(.menu)
+                }
                 Picker("每个归档下载线程数", selection: $preferences.value.archiveDownloadThreads) {
                     ForEach(AppPreferences.archiveDownloadThreadRange, id: \.self) { Label("\($0)", systemImage: "number").tag($0) }
-                }.pickerStyle(.menu)
+                }
             } footer: {
                 Text("逐页下载设置在换页时生效。归档设置用于后续派工，所有归档合计最多 10 个线程，线程不足时排队。")
             }

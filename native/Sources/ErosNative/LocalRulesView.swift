@@ -103,14 +103,8 @@ struct LocalRulesSettingsView: View {
     @State private var deleting: LocalDisplayRule?
     var body: some View {
         List {
-            Section {
-                Text("同账号 EH/EX 共用。任一启用规则精确命中即隐藏，缺少元数据的条目保留显示。列表标签可能不完整，缺失标签视为未知。").background(NativeMainScrollAnchor())
-                    .font(.footnote).foregroundStyle(.secondary)
-                Text("本地展示规则与网站高级筛选独立。下载列表默认显示所有任务，可在列表中单独启用规则。").background(NativeMainScrollAnchor())
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
             if let error = catalog.errors[account] {
-                Text(error).foregroundStyle(.red)
+                Text(error).foregroundStyle(.red).background(NativeMainScrollAnchor())
                 Button("刷新规则") { Task { await catalog.load(account, force: true) } }
             }
             ForEach(catalog.rules(account)) { rule in
@@ -127,10 +121,11 @@ struct LocalRulesSettingsView: View {
                         }
                     })).labelsHidden()
                 }.disabled(catalog.busy.contains(account))
+                    .background(NativeMainScrollAnchor())
                     .swipeActions { Button("删除", role: .destructive) { deleting = rule } }
             }
             if catalog.snapshots[account] != nil && catalog.rules(account).isEmpty {
-                Text("暂无本地屏蔽规则").foregroundStyle(.secondary)
+                Text("暂无本地屏蔽规则").foregroundStyle(.secondary).background(NativeMainScrollAnchor())
             }
         }.navigationTitle("本地屏蔽规则").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) {
@@ -179,10 +174,6 @@ private struct LocalRuleEditor: View {
                     }
                 }
                 TextField("网站原文", text: $value).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Text(kind == .category ? "填写网站类别原文，例如 Manga 或 Doujinshi。" :
-                     kind == .language ? "填写语言标签原文，例如 chinese 或 english。" :
-                     kind == .uploader ? "填写上传者用户名原文。" : "填写标签原文，例如 arknights。")
-                    .font(.footnote).foregroundStyle(.secondary)
                 Toggle("启用", isOn: $enabled)
                 if let error { Text(error).foregroundStyle(.red) }
                 if let message = catalog.errors[account] {

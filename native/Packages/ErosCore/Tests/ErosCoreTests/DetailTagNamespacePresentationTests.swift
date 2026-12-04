@@ -20,7 +20,7 @@ struct DetailTagNamespacePresentationTests {
             }
         } else {
             let key = try TagTranslationKey(namespace: namespace, original: "sample tag")
-            #expect(TagTranslationPresentation.searchTerms(for: key) == namespace + ":sample tag")
+            #expect(TagTranslationPresentation.searchTerms(for: key) == namespace + ":\"sample tag$\"")
         }
     }
 

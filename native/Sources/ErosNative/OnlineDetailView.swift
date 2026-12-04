@@ -694,24 +694,21 @@ struct OnlinePreview: View {
     }
     var body: some View {
         let renderedImage = (validated || showsCachedBitmap && failure == nil) ? bitmap.value : nil
-        let renderedSize = onBitmapSize == nil ? nil : renderedImage?.cgImage.flatMap {
+        let renderedSize = mosaicArtwork == nil && onBitmapSize == nil ? nil : renderedImage?.cgImage.flatMap {
             try? PixelSize(width: $0.width, height: $0.height)
         }
         GeometryReader { geometry in
             Group {
-                if let image = renderedImage {
-                    if let mosaicArtwork {
-                        mosaicArtwork.image(image, in: geometry.size)
-                    } else {
-                        Image(uiImage: image).resizable().scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                if let mosaicArtwork {
+                    mosaicArtwork.content(image: renderedImage, pixelSize: renderedSize, in: geometry.size) {
+                        placeholderContent
                     }
-                } else if let placeholder {
-                    Image(uiImage: placeholder).resizable().scaledToFit()
+                } else if let image = renderedImage {
+                    Image(uiImage: image).resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 4))
-                } else if let failure { VStack { Image(systemName: "photo.badge.exclamationmark"); Text(failure).font(.caption2).multilineTextAlignment(.center) }.foregroundStyle(.secondary) }
-                else if url == nil { Image(systemName: "photo").foregroundStyle(.secondary) }
-                else { ProgressView() }
+                } else {
+                    placeholderContent
+                }
             }.frame(width: geometry.size.width, height: geometry.size.height)
         }
         .clipped()
@@ -754,6 +751,23 @@ struct OnlinePreview: View {
                     AppLog.shared.scheduleOperation(area: "reader", phase: "preview", outcome: .failed(code))
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var placeholderContent: some View {
+        if let placeholder {
+            Image(uiImage: placeholder).resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+        } else if let failure {
+            VStack {
+                Image(systemName: "photo.badge.exclamationmark")
+                Text(failure).font(.caption2).multilineTextAlignment(.center)
+            }
+            .foregroundStyle(.secondary)
+        } else if url == nil {
+            Image(systemName: "photo").foregroundStyle(.secondary)
+        } else {
+            ProgressView()
         }
     }
 }

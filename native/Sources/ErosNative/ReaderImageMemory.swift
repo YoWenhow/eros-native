@@ -50,7 +50,9 @@ import ErosServices
     func restoreCached(_ page: PageIndex, using loader: ReaderViewModel, waitForOfflinePrefetch: Bool) async -> UIImage? {
         if waitForOfflinePrefetch && loader.isOffline { await prefetch.waitForPrefetch(of: page) }
         guard !Task.isCancelled, let entry = cached(page.value, continuous: false) else { return nil }
-        return await loader.restoreDecoded(index: page, digest: entry.digest) ? entry.image : nil
+        guard await loader.restoreDecoded(index: page, digest: entry.digest) else { return nil }
+        await restoreBlockPreview(entry.image, loader: loader)
+        return entry.image
     }
 
     func load(_ page: PageIndex, using loader: ReaderViewModel, continuous: Bool, retry: Bool = false) async -> UIImage? {
@@ -61,11 +63,23 @@ import ErosServices
             if loader.isOffline { await prefetch.waitForPrefetch(of: page) }
             guard !Task.isCancelled else { return nil }
             if let cached = cached(page.value, continuous: continuous) {
-                return await loader.restoreDecoded(index: page, digest: cached.digest) ? cached.image : nil
+                guard await loader.restoreDecoded(index: page, digest: cached.digest) else { return nil }
+                await restoreBlockPreview(cached.image, loader: loader)
+                return cached.image
             }
         }
-        return await loader.loadDecoded(index: page, retry: retry) { data in
+        let image = await loader.loadDecoded(index: page, retry: retry) { data in
             try await ReaderImageDecoder.decode(data, continuous: continuous)
+        }
+        if let image { await restoreBlockPreview(image, loader: loader) }
+        return image
+    }
+
+    private func restoreBlockPreview(_ image: UIImage, loader: ReaderViewModel) async {
+        guard !Task.isCancelled, !PrivacyController.shared.locked, !PrivacyController.shared.busy,
+              !PrivacyController.shared.profileTransitioning else { return }
+        if await loader.restoreBlockedImagePreview(makePreview: { try await ReaderImageDecoder.imageBlockPreview(image) }) {
+            ImageBlockCatalog.shared.previewChanged()
         }
     }
 

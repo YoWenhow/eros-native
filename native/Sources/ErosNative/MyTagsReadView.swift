@@ -33,6 +33,7 @@ struct MyTagsReadView: View {
     @ObservedObject private var catalog = TranslationSettingsModel.shared
     @ObservedObject private var preferences = PreferencesStore.shared
     @State private var translations: [TagTranslationKey: TagTranslationEntry] = [:]
+    @ScaledMetric(relativeTo: .body) private var statusIconWidth: CGFloat = 24
 
     init(services: AppContainer, scope: SessionScope) {
         self.services = services
@@ -208,7 +209,8 @@ struct MyTagsReadView: View {
     }
 
     private func row(_ entry: MyTagsEntry, snapshot: MyTagsSnapshot) -> some View {
-        HStack(spacing: 12) {
+        let status = tagStatus(for: entry)
+        return HStack(spacing: 12) {
             Button {
                 if selecting {
                     toggleSelection(entry.id)
@@ -222,6 +224,11 @@ struct MyTagsReadView: View {
                             .foregroundStyle(Color.accentColor)
                             .accessibilityHidden(true)
                     }
+                    Image(systemName: status.symbol)
+                        .font(.body)
+                        .foregroundStyle(status.color)
+                        .frame(width: statusIconWidth)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: entry.canonicalName).font(.subheadline)
                         if let localized = translatedName(entry) {
@@ -234,6 +241,7 @@ struct MyTagsReadView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(status.label)
             .accessibilityAddTraits(selecting && selected.contains(entry.id) ? .isSelected : [])
 
             if !selecting {
@@ -246,6 +254,15 @@ struct MyTagsReadView: View {
                 }.buttonStyle(.borderless)
             }
         }.disabled(model.loading)
+    }
+
+    private func tagStatus(for entry: MyTagsEntry) -> (symbol: String, color: Color, label: Text) {
+        switch (entry.hidden, entry.watched) {
+        case (true?, _): ("nosign", .red, Text("已隐藏"))
+        case (_, true?): ("eye", .accentColor, Text("已关注"))
+        case (false?, false?): ("circle.fill", .secondary, Text("未设置关注或隐藏"))
+        default: ("circle.fill", .secondary, Text("关注和隐藏状态未知"))
+        }
     }
 
     private func editTags(_ mode: MyTagsEditorMode, snapshot: MyTagsSnapshot, entries: [MyTagsEntry]) {

@@ -4,6 +4,8 @@ import ErosPersistence
 
 /// Hashing executes serially on this actor, never on the UI actor.
 public actor ImageBlockService {
+    public static let maximumPreviewBytes = ImageBlockStore.maximumPreviewBytes
+
     private let url: URL
     private let storageLease: StorageLease?
     private var store: ImageBlockStore?
@@ -61,6 +63,16 @@ public actor ImageBlockService {
     }
     public func add(digest: String, owner: AccountID, note: String? = nil) async throws -> BlockImageEntry {
         try await storage().insert(BlockImageEntry(owner: owner, digest: digest, note: note))
+    }
+    public func hasPreview(_ entry: BlockImageEntry, owner: AccountID) async throws -> Bool {
+        try await storage().hasPreview(entry, owner: owner)
+    }
+    public func preview(_ entry: BlockImageEntry, owner: AccountID) async throws -> Data? {
+        try await storage().preview(entry, owner: owner)
+    }
+    @discardableResult
+    public func savePreview(_ data: Data, for entry: BlockImageEntry, owner: AccountID) async throws -> Bool {
+        try await storage().savePreview(data, for: entry, owner: owner)
     }
     public func remove(_ entry: BlockImageEntry, owner: AccountID) async throws {
         try await storage().remove(entry, owner: owner)

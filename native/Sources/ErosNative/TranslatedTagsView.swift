@@ -47,13 +47,18 @@ struct TranslatedTagGroupView:View {
         let key=try? TagTranslationKey(namespace:group.namespace ?? "misc",original:original)
         let entry=key.flatMap{snapshot?.entries[$0]}
         let label=TagTranslationPresentation.text(original:original,translated:entry?.localizedText,mode:preferences.value.tagTranslationDisplay)
-        let searchTag = {
-            if let key { openDetailSearch(TagTranslationPresentation.searchTerms(for: key), scope) }
-        }
+        let terms = key.flatMap(TagTranslationPresentation.searchTerms(for:))
         let showInfo = {
             if let entry { info = TagInfoSelection(entry: entry) }
             else if let fallback = try? TagTranslationEntry(namespace: group.namespace ?? "misc", original: original, localizedText: original) {
                 info = TagInfoSelection(entry: fallback)
+            }
+        }
+        let searchTag = {
+            if let terms {
+                openDetailSearch(terms, scope)
+            } else {
+                showInfo()
             }
         }
         Text(verbatim:label).font(.system(size:tagFontSize)).fixedSize(horizontal:false,vertical:true)
@@ -66,7 +71,8 @@ struct TranslatedTagGroupView:View {
                 case .second: searchTag()
                 }
             })
-            .accessibilityAddTraits(.isButton).accessibilityLabel("搜索标签："+label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(Text(verbatim: terms == nil ? label : "搜索标签：" + label))
             .accessibilityAction { searchTag() }
             .accessibilityAction(named:"标签说明") { showInfo() }
 
@@ -81,7 +87,9 @@ private struct TagTranslationInfoView:View {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     Text(verbatim:entry.localizedText).font(.title2.bold())
-                    Text(verbatim:TagTranslationPresentation.searchTerms(for:entry.key)).font(.subheadline)
+                    let source = TagTranslationPresentation.searchTerms(for: entry.key)
+                        ?? (entry.key.namespace + ":" + entry.key.original)
+                    Text(verbatim: source).font(.subheadline)
                     Text(verbatim:entry.description ?? "暂无说明").fixedSize(horizontal:false,vertical:true)
                     if let base=URL(string:"https://ehwiki.org/wiki/") { Link("网站标签定义",destination:base.appendingPathComponent(entry.key.original)) }
 

@@ -133,27 +133,49 @@ private extension ExternalLinkResolver.ReadSource {
     }
 }
 
-struct LinkOpeningFeedback:View {
-    let model:NativeLinkOpeningModel
-    var body:some View {
+struct LinkOpeningFeedback: View {
+    let model: NativeLinkOpeningModel
+
+    var body: some View {
         if model.busy || model.message != nil {
-            VStack(alignment:.leading,spacing:8) {
-                if model.busy {
-                    HStack {ProgressView();Text("正在打开链接…");Spacer();Button("取消"){model.cancel()}}
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 12) {
+                    if model.busy {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityHidden(true)
+                            Text("正在打开链接…")
+                                .font(.subheadline)
+                        }
+                        .frame(minHeight: 44, alignment: .leading)
+                    } else if let message = model.message {
+                        Label(message, systemImage: "exclamationmark.circle")
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 10)
+                    }
+                    Spacer(minLength: 0)
+                    Button(model.busy ? "取消" : "关闭", systemImage: "xmark", action: model.cancel)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
+                        .tint(.primary)
+                        .controlSize(.large)
                 }
-                if let message=model.message {Text(message).font(.footnote).foregroundStyle(.secondary)}
-                if !model.busy {
-                    ViewThatFits(in:.horizontal) {
-                        HStack {recoveryButtons}.fixedSize(horizontal:true,vertical:false)
-                        VStack(alignment:.leading,spacing:8) {recoveryButtons}
-                    }.font(.footnote)
+                if model.canRetry {
+                    Button("重试", systemImage: "arrow.clockwise", action: model.retry)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
                 }
-            }.padding().background(.regularMaterial).buttonStyle(.borderless)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .accessibleGlass(in: RoundedRectangle(cornerRadius: 24), interactive: false)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .contain)
         }
-    }
-    @ViewBuilder private var recoveryButtons:some View {
-        if model.canRetry {Button("重试"){model.retry()}}
-        Button("关闭"){model.cancel()}
     }
 }
 private struct OpenGalleryLinkKey:EnvironmentKey {

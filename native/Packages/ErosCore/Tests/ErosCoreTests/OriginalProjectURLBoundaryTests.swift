@@ -22,6 +22,57 @@ struct OriginalProjectURLBoundaryTests {
         #expect(try ClipboardLinkCandidates.parse(text).map(\.url.absoluteString) == [gallery])
     }
 
+    @Test
+    func relativeAndBareImagePagesInCommentsOpenNativeGalleryRoutes() throws {
+        let base = try #require(URL(string: "https://exhentai.org/g/42/012345abcd/"))
+        let relativePath = "/s/abcdef0123/43-2"
+        let bareLink = "https://exhentai.org/s/012345abcd/44-3"
+        let html = """
+            <div id="cdiv"><div class="c1"><div class="c6" id="comment_42">
+            <a href="\(relativePath)"><strong>第 2 页</strong></a><br>也可以看\(bareLink)后文。
+            </div></div></div>
+            """
+        let item = try #require(GalleryCommentsParser().parse(html: html, baseURL: base).items.first)
+        let runs = CommentBodyPresentation.segments(for: item)
+        let relativeURL = try #require(URL(string: relativePath, relativeTo: base)?.absoluteURL)
+        let bareURL = try #require(URL(string: bareLink))
+        let relativeTarget = ExternalLinkTarget.image(site: .ex, galleryID: try GalleryID(43),
+            index: try PageIndex(1), url: relativeURL)
+        let bareTarget = ExternalLinkTarget.image(site: .ex, galleryID: try GalleryID(44),
+            index: try PageIndex(2), url: bareURL)
+
+        #expect(runs.compactMap(\.target).map(CommentLinkPolicy.action) == [.gallery(relativeTarget), .gallery(bareTarget)])
+        #expect(runs.map(\.text).joined() == item.body)
+    }
+
+    @Test
+    func imageResponseResolvesAPaginatedGalleryBackLink() throws {
+        let imageURL = try #require(URL(string: "https://e-hentai.org/s/abcdef0123/1234-49"))
+        let imageTarget = try ExternalLinkParser.parse(imageURL.absoluteString)
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        let galleryPath = "/g/1234/012345abcd/"
+        let bare = try #require(URL(string: galleryPath, relativeTo: imageURL)?.absoluteURL)
+        let paginated = try #require(URL(string: galleryPath + "?p=1", relativeTo: imageURL)?.absoluteURL)
+        guard case .gallery(let expected) = try ExternalLinkParser.parse(bare.absoluteString) else {
+            Issue.record("Expected a canonical gallery reference")
+            return
+        }
+        func response(links: [String]) throws -> HTTPResponse {
+            let html = links.map { "<a href='\($0)'>Back to Gallery</a>" }.joined()
+            return try HTTPResponse(requestID: UUID(), scope: scope, status: 200,
+                headers: ["Content-Type": "text/html"], body: Data(html.utf8), finalURL: imageURL)
+        }
+
+        #expect(try ExternalLinkParser.gallery(from: response(links: [paginated.absoluteString]), target: imageTarget) == expected)
+        #expect(try ExternalLinkParser.gallery(from: response(links: [galleryPath, galleryPath + "?p=1"]), target: imageTarget) == expected)
+        #expect(throws: AppError.accessDenied) { try ExternalLinkParser.parse(paginated.absoluteString) }
+        for suffix in ["?p=1&amp;act=delete", "?p=1&amp;p=2", "?p=-1", "?p=1#fragment", "?%70=1"] {
+            #expect(throws: AppError.parseMismatch) {
+                try ExternalLinkParser.gallery(from: response(links: [galleryPath + suffix]), target: imageTarget)
+            }
+        }
+    }
+
     @Test(arguments: ["\n", "\r\n", "<br>", ""])
     func externalURLDoesNotTakeChineseAfterIt(separator: String) throws {
         let item = try parse(external + separator + "好玩的，当然要和朋友分享")

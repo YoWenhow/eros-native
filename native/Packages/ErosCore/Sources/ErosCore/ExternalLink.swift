@@ -47,7 +47,14 @@ public enum ExternalLinkParser {
         for anchor in try document.select("a[href]").array() {
             let href = try anchor.attr("href")
             guard let url = URL(string: href, relativeTo: response.finalURL)?.absoluteURL,
-                  let candidate = try? parse(url.absoluteString), case .gallery(let reference) = candidate,
+                  var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { continue }
+            // A picture page can link back to a specific gallery thumbnail page.
+            if let query = parts.percentEncodedQuery {
+                guard query.range(of: #"^p=[0-9]+$"#, options: .regularExpression) != nil else { continue }
+                parts.percentEncodedQuery = nil
+            }
+            guard let galleryURL = parts.url,
+                  let candidate = try? parse(galleryURL.absoluteString), case .gallery(let reference) = candidate,
                   reference.key.site == site, reference.key.galleryID == gid else { continue }
             matches.insert(reference)
         }

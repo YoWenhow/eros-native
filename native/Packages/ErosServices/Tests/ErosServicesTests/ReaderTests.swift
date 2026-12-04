@@ -183,6 +183,16 @@ private actor ProgressSessionGate: SessionProvider {
         await child.prepare()
         let restored = await child.restoreDecoded(index: page, digest: digest)
         XCTAssertTrue(restored); XCTAssertEqual(child.blockedImage, rule); XCTAssertNil(child.error)
+        let savedPreview = try XCTUnwrap(decoded)
+        let backfilled = await child.restoreBlockedImagePreview { savedPreview }
+        XCTAssertTrue(backfilled)
+        let preview = try await service.preview(rule, owner: scope.storage.accountID)
+        XCTAssertEqual(preview, savedPreview)
+        let duplicate = await child.restoreBlockedImagePreview {
+            XCTFail("Already saved preview was encoded again")
+            return savedPreview
+        }
+        XCTAssertFalse(duplicate)
         await child.displayed(index: page)
         let progress = try await database.progress(galleryID: reference().key.galleryID, scope: scope.storage)
         XCTAssertEqual(progress?.index, page)

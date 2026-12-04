@@ -140,9 +140,7 @@ struct PrivacySettingsView: View {
     var body: some View {
         Form {
             Toggle("后台预览遮罩", isOn: Binding(get: { controller.maskEnabled }, set: controller.setMask)).background(NativeMainScrollAnchor())
-            Text("关闭后，多任务预览可能显示当前内容。应用锁开启时仍会遮挡。").font(.footnote)
             Toggle("应用锁", isOn: Binding(get: { controller.lockEnabled }, set: controller.changeLock)).disabled(controller.busy)
-            Text("使用 Face ID 或设备密码。冷启动及进入后台后锁定；短暂的系统弹窗不重新锁定。取消认证后可手动重试。").font(.footnote)
             if let message = controller.message { Text(message).foregroundStyle(.secondary) }
         }.navigationTitle("隐私与应用锁").navigationBarTitleDisplayMode(.inline)
         .nativeTabPage()

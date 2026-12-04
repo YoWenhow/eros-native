@@ -47,6 +47,57 @@ final class ImageBlockServiceTests: XCTestCase, @unchecked Sendable {
         let removed = try await reopened.match(digest: digest, owner: owner)
         XCTAssertNil(removed)
     }
+
+    func testPreviewSurvivesReopenAndCannotAttachToForeignOrReplacedRule() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("rules.sqlite")
+        let service = ImageBlockService(url: url)
+        let owner = AccountID(UUID()), other = AccountID(UUID())
+        let digest = try await service.digest(Data("synthetic matching source".utf8))
+        let rule = try await service.add(digest: digest, owner: owner, note: "legacy rule")
+        let otherRule = try await service.add(digest: digest, owner: other)
+        let missing = try await service.preview(rule, owner: owner)
+        XCTAssertNil(missing)
+        do {
+            _ = try await service.savePreview(Data(repeating: 0, count: ImageBlockService.maximumPreviewBytes + 1), for: rule, owner: owner)
+            XCTFail("Oversized preview accepted")
+        } catch AppError.unsupportedContent {}
+        let preview = Data("synthetic encoded preview".utf8)
+        do {
+            _ = try await service.savePreview(preview, for: rule, owner: other)
+            XCTFail("Cross-owner preview accepted")
+        } catch AppError.scopeMismatch {}
+        let saved = try await service.savePreview(preview, for: rule, owner: owner)
+        XCTAssertTrue(saved)
+        let ownerDirectory = root.appendingPathComponent("LocalPreviews-v1").appendingPathComponent(owner.value.uuidString)
+        let orphan = ownerDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        try preview.write(to: orphan)
+        let reopened = ImageBlockService(url: url)
+        let entries = try await reopened.entries(owner: owner)
+        XCTAssertEqual(entries, [rule])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        let restored = try await reopened.preview(rule, owner: owner)
+        XCTAssertEqual(restored, preview)
+        let foreignPreview = try await reopened.preview(otherRule, owner: other)
+        XCTAssertNil(foreignPreview)
+        do {
+            _ = try await reopened.preview(rule, owner: other)
+            XCTFail("Foreign preview exposed")
+        } catch AppError.scopeMismatch {}
+        let overwrite = try await service.savePreview(Data("other".utf8), for: rule, owner: owner)
+        XCTAssertFalse(overwrite)
+
+        try await reopened.remove(rule, owner: owner)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ownerDirectory.path), [])
+        let replacement = try await service.add(digest: digest, owner: owner)
+        XCTAssertNotEqual(replacement.id, rule.id)
+        let stale = try await service.savePreview(preview, for: rule, owner: owner)
+        XCTAssertFalse(stale)
+        let replacedPreview = try await reopened.preview(replacement, owner: owner)
+        XCTAssertNil(replacedPreview)
+    }
+
 }
 
 struct ReaderThumbnailBlockStateTests {

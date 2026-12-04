@@ -69,4 +69,26 @@ struct GalleryMosaicGeometryTests {
         ]) == nil)
         #expect(GalleryLanguageBadge.code(for: []) == nil)
     }
+
+    @Test func taggedWebtoonKeepsThePlaceholderRatioAfterItsSizeIsKnown() throws {
+        let cover = try PixelSize(width: 400, height: 640)
+        for style: GalleryMosaicStyle in [.grid, .waterfall] {
+            #expect(GalleryMosaicGeometry.coverAspectRatio(nil, style: style, isTaggedWebtoon: true) == 0.75)
+            #expect(GalleryMosaicGeometry.coverAspectRatio(cover, style: style, isTaggedWebtoon: true) == 0.75)
+        }
+        #expect(GalleryMosaicGeometry.usesWebtoonCoverSlot(cover, isTaggedWebtoon: true))
+        #expect(!GalleryMosaicGeometry.usesWebtoonCoverSlot(cover, isTaggedWebtoon: false))
+        #expect(GalleryMosaicGeometry.coverAspectRatio(cover, style: .waterfall, isTaggedWebtoon: false) == 0.625)
+    }
+
+    @Test func veryTallCoverWithoutTagKeepsItsEdgesWithinTheFixedSlot() throws {
+        let cover = try PixelSize(width: 20, height: 640)
+        #expect(!GalleryMosaicGeometry.usesWebtoonCoverSlot(nil, isTaggedWebtoon: false))
+        #expect(GalleryMosaicGeometry.usesWebtoonCoverSlot(cover, isTaggedWebtoon: false))
+        let ratio = GalleryMosaicGeometry.coverAspectRatio(cover, style: .waterfall, isTaggedWebtoon: false)
+        #expect(ratio == 0.75)
+        let slot = CGSize(width: 120, height: 120 / ratio)
+        #expect(slot.height == 160)
+        #expect(GalleryMosaicGeometry.fittedImageSize(cover, within: slot) == CGSize(width: 5, height: 160))
+    }
 }

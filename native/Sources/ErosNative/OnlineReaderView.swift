@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ImageIO
+import UniformTypeIdentifiers
 import ErosCore
 import ErosServices
 import ErosPersistence
@@ -20,8 +21,12 @@ struct OnlineReaderView: View {
     @ObservedObject private var imageBlocks = ImageBlockCatalog.shared
     @State private var showBlockEditor = false
     @State private var blockNote = ""
-    @State private var blockTarget: ReaderViewModel?
-    @State private var blockTargetDigest: String?
+    private struct BlockTarget {
+        let loader: ReaderViewModel
+        let digest: String
+        let image: UIImage?
+    }
+    @State private var blockTarget: BlockTarget?
     @State private var blockError: String?
     private var activeImageLoader: ReaderViewModel? {
         if doublePage || model.mode == .vertical {
@@ -210,13 +215,27 @@ struct OnlineReaderView: View {
         .alert("屏蔽相同图片文件", isPresented: $showBlockEditor) {
             TextField("备注（可选）", text: $blockNote)
             Button("屏蔽") {
-                guard let loader = blockTarget, let digest = blockTargetDigest else { return }
+                guard let target = blockTarget else { return }
+                let note = blockNote
+                let source = sourceRevision
+                blockTarget = nil
                 Task {
-                    do { _ = try await loader.blockCurrentImage(note: blockNote, expectedDigest: digest); imageBlocks.changed() }
-                    catch { blockError = "规则未能保存，请确认当前页已加载后重试。" }
+                    let preview: Data?
+                    if let image = target.image {
+                        preview = try? await ReaderImageDecoder.imageBlockPreview(image)
+                    } else {
+                        preview = nil
+                    }
+                    guard viewportActive, sourceRevision == source else { return }
+                    do {
+                        _ = try await target.loader.blockCurrentImage(note: note, expectedDigest: target.digest, preview: preview)
+                        imageBlocks.changed()
+                    } catch {
+                        blockError = "规则未能保存，请确认当前页已加载后重试。"
+                    }
                 }
             }
-            Button("取消", role: .cancel) {}
+            Button("取消", role: .cancel) { blockTarget = nil }
         } message: { Text("按文件 SHA-256 精确匹配，同一图片重新编码后可能具有不同摘要。") }
         .alert("图像屏蔽", isPresented: Binding(get: { blockError != nil }, set: { if !$0 { blockError = nil } })) {
             Button("好") { blockError = nil }
@@ -480,9 +499,10 @@ struct OnlineReaderView: View {
                 }
             }
             Button("屏蔽相同文件…", systemImage: "hand.raised") {
+                guard let loader = activeImageLoader, let digest = loader.contentDigest else { return }
                 autoAdvance.pause(.modeChanged)
-                blockTarget = activeImageLoader
-                blockTargetDigest = activeImageLoader?.contentDigest
+                let bitmap = loader === model ? image : memory.displayedImage(at: selected, continuous: model.mode == .vertical)
+                blockTarget = BlockTarget(loader: loader, digest: digest, image: bitmap)
                 blockNote = ""
                 showBlockEditor = true
             }.disabled(activeImageLoader?.contentDigest == nil)
@@ -690,6 +710,9 @@ actor ReaderImageDecoder {
     static func thumbnail(_ data: Data) async throws -> UIImage {
         try await worker.decodeImage(data, pixels: 30_000, maximumEdge: 256)
     }
+    static func imageBlockPreview(_ image: UIImage) async throws -> Data {
+        try await worker.encodeBlockPreview(image)
+    }
     static func pngData(_ image: UIImage) async throws -> Data {
         try await worker.encodePNG(image)
     }
@@ -698,6 +721,36 @@ actor ReaderImageDecoder {
         guard let data = image.pngData() else { throw AppError.unsupportedContent }
         try Task.checkCancellation()
         return data
+    }
+    private func encodeBlockPreview(_ image: UIImage) throws -> Data {
+        try Task.checkCancellation()
+        guard let bitmap = image.cgImage else { throw AppError.unsupportedContent }
+        let scale = min(1, 1600 / Double(max(bitmap.width, bitmap.height)))
+        let width = max(1, Int(Double(bitmap.width) * scale))
+        let height = max(1, Int(Double(bitmap.height) * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw AppError.unsupportedContent
+        }
+        let bounds = CGRect(x: 0, y: 0, width: Double(width), height: Double(height))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(bounds)
+        context.interpolationQuality = .high
+        context.draw(bitmap, in: bounds)
+        guard let scaled = context.makeImage() else { throw AppError.unsupportedContent }
+        for quality in [0.78, 0.45] {
+            try Task.checkCancellation()
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(output as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
+                break
+            }
+            CGImageDestinationAddImage(destination, scaled, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            if CGImageDestinationFinalize(destination), output.length <= ImageBlockService.maximumPreviewBytes {
+                try Task.checkCancellation()
+                return output as Data
+            }
+        }
+        throw AppError.unsupportedContent
     }
     private func decodeImage(_ data: Data, pixels: Double, maximumEdge: Int = 8192) throws -> UIImage {
             try Task.checkCancellation()

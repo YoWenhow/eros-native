@@ -83,6 +83,21 @@ public struct GalleryMosaicGeometry: Equatable, Sendable {
         }
         return CGSize(width: bounds.width, height: bounds.width / aspect)
     }
+
+    public static func usesWebtoonCoverSlot(_ image: PixelSize?, isTaggedWebtoon: Bool) -> Bool {
+        // Collection responses can omit the canonical tag. Use the decoded
+        // aspect ratio to recognize exceptionally tall covers in that case.
+        isTaggedWebtoon || imageAspectRatio(image) < 0.5
+    }
+
+    public static func coverAspectRatio(
+        _ image: PixelSize?, style: GalleryMosaicStyle, isTaggedWebtoon: Bool
+    ) -> CGFloat {
+        if style == .grid || usesWebtoonCoverSlot(image, isTaggedWebtoon: isTaggedWebtoon) {
+            return placeholderAspectRatio
+        }
+        return imageAspectRatio(image)
+    }
 }
 
 public enum GalleryLanguageBadge {

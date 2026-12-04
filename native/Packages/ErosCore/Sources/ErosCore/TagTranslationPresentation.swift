@@ -8,8 +8,10 @@ public enum TagTranslationPresentation {
         guard mode != .original, let translated, !translated.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, translated != original else { return original }
         return mode == .translated ? translated : translated + "（" + original + "）"
     }
-    /// Search and download sort keys never use the localized label.
-    public static func searchTerms(for key:TagTranslationKey) -> String { key.namespace + ":" + key.original }
+    /// Uses the exact tag syntax shared by search suggestions.
+    public static func searchTerms(for key: TagTranslationKey) -> String? {
+        SearchAssistance.formula(key)
+    }
     public static func categoryKey(_ category:String) -> TagTranslationKey? {
         let map=["Doujinshi":"doujinshi","Manga":"manga","Artist CG":"artistcg","Game CG":"gamecg","Non-H":"non-h","Image Set":"imageset","Western":"western","Cosplay":"cosplay","Misc":"misc","Asian Porn":"asianporn","Private":"private"]
         guard let canonical=map[category] else { return nil }

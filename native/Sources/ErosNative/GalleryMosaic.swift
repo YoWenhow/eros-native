@@ -144,11 +144,10 @@ struct GalleryMosaicTile<Menu: View>: View {
 
     private var language: String? { GalleryLanguageBadge.code(for: summary.listTags ?? []) }
     private var pages: Int? { summary.pageCount?.value }
-    private var ratio: CGFloat {
-        guard style == .waterfall else { return GalleryMosaicGeometry.placeholderAspectRatio }
-        let size = measuredCover?.key == previewKey ? measuredCover?.size : initialSize
-        return GalleryMosaicGeometry.imageAspectRatio(size)
+    private var knownCoverSize: PixelSize? {
+        measuredCover?.key == previewKey ? measuredCover?.size : initialSize
     }
+    private var isTaggedWebtoon: Bool { summary.knownWebtoon == true }
 
     var body: some View {
         GalleryTitleView(summary: summary, scope: scope, loadsMissingTitles: loadsMissingTitles && visible,
@@ -224,12 +223,16 @@ struct GalleryMosaicTile<Menu: View>: View {
     }
 
     private var cover: some View {
-        Color.clear.aspectRatio(ratio, contentMode: .fit)
+        let ratio = GalleryMosaicGeometry.coverAspectRatio(
+            knownCoverSize, style: style, isTaggedWebtoon: isTaggedWebtoon
+        )
+        return Color.clear.aspectRatio(ratio, contentMode: .fit)
             .overlay {
                 OnlinePreview(url: summary.coverURL, loader: previews, scope: scope,
                               deferUntilVisible: true, showsCachedBitmap: true,
                               mosaicArtwork: GalleryMosaicArtwork(category: summary.category, language: language,
-                                  pageCount: style == .grid ? pages : nil, source: source),
+                                  pageCount: style == .grid ? pages : nil, source: source,
+                                  knownSize: knownCoverSize, isTaggedWebtoon: isTaggedWebtoon),
                               onBitmapSize: rememberCover)
                     .id(previewKey)
             }
@@ -256,20 +259,52 @@ struct GalleryMosaicArtwork {
     let language: String?
     let pageCount: Int?
     let source: DetailTransitionSource?
+    let knownSize: PixelSize?
+    let isTaggedWebtoon: Bool
 
-    @ViewBuilder func image(_ image: UIImage, in bounds: CGSize) -> some View {
-        if let pixels = image.cgImage.flatMap({ try? PixelSize(width: $0.width, height: $0.height) }) {
-            let size = GalleryMosaicGeometry.fittedImageSize(pixels, within: bounds)
-            let artwork = Image(uiImage: image).resizable()
-                .frame(width: size.width, height: size.height)
-                .overlay {
-                    GalleryMosaicCornerBadges(category: category, language: language, pageCount: pageCount, size: size)
+    @ViewBuilder func content<Placeholder: View>(
+        image: UIImage?,
+        pixelSize: PixelSize?,
+        in bounds: CGSize,
+        @ViewBuilder placeholder: () -> Placeholder
+    ) -> some View {
+        let availableSize = pixelSize ?? knownSize
+        let size = availableSize.map {
+            GalleryMosaicGeometry.fittedImageSize($0, within: bounds)
+        } ?? bounds
+        let artwork = ZStack {
+            if let image {
+                if pixelSize != nil {
+                    Image(uiImage: image).resizable()
+                        .frame(width: size.width, height: size.height)
+                        .overlay {
+                            GalleryMosaicCornerBadges(category: category, language: language, pageCount: pageCount, size: size)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else {
+                // Keep the existing placeholder layout even when the source
+                // footprint uses a previously measured image aspect ratio.
+                placeholder().frame(width: bounds.width, height: bounds.height)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+
+        Group {
+            // The source stays mounted while the bitmap loads, fails, or is evicted.
             if let source {
                 GalleryCoverSource(source: source) { artwork }
             } else {
                 artwork
+            }
+        }
+        .background {
+            if size.width < bounds.width,
+               GalleryMosaicGeometry.usesWebtoonCoverSlot(availableSize, isTaggedWebtoon: isTaggedWebtoon) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: bounds.width, height: bounds.height)
+                    .allowsHitTesting(false)
             }
         }
     }

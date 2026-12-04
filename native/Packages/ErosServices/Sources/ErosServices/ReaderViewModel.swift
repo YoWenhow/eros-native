@@ -283,13 +283,42 @@ public final class ReaderViewModel {
         guard let progress = captureDisplayedProgress(index: index, fraction: fraction) else { return }
         await displayed(progress)
     }
-    public func blockCurrentImage(note: String? = nil, expectedDigest: String? = nil) async throws -> BlockImageEntry {
+    public func blockCurrentImage(note: String? = nil, expectedDigest: String? = nil, preview: Data? = nil) async throws -> BlockImageEntry {
         try await sessions.check(document.scope)
         guard let imageBlocks, decodedIndex == index, let digest = contentDigest else { throw AppError.invalidInput }
         guard expectedDigest == nil || expectedDigest == digest else { throw AppError.invalidInput }
-        let entry = try await imageBlocks.add(digest: digest, owner: document.scope.storage.accountID, note: note)
+        let owner = document.scope.storage.accountID
+        let entry = try await imageBlocks.add(digest: digest, owner: owner, note: note)
+        if let preview {
+            try await sessions.check(document.scope)
+            _ = try? await imageBlocks.savePreview(preview, for: entry, owner: owner)
+        }
         try await sessions.check(document.scope)
         return entry
+    }
+
+    /// Older rules contain only a digest. Seeing the same decoded bytes again
+    /// is the only time the reader can safely supply a missing preview.
+    public func restoreBlockedImagePreview(makePreview: @MainActor () async throws -> Data) async -> Bool {
+        guard let imageBlocks, let entry = blockedImage, contentDigest == entry.digest,
+              decodedIndex == index else { return false }
+        let ticket = revision
+        do {
+            try await sessions.check(document.scope)
+            let owner = document.scope.storage.accountID
+            guard try await imageBlocks.hasPreview(entry, owner: owner) == false else { return false }
+            try Task.checkCancellation()
+            guard revision == ticket else { return false }
+            let data = try await makePreview()
+            try await sessions.check(document.scope)
+            try Task.checkCancellation()
+            guard revision == ticket, blockedImage?.id == entry.id else { return false }
+            return try await imageBlocks.savePreview(data, for: entry, owner: owner)
+        } catch {
+            // A preview is optional. Failure must not change the page mask or
+            // change an already confirmed rule into a reader error.
+            return false
+        }
     }
     public func activeImageBlockDigests() async throws -> Set<String> {
         try await sessions.check(document.scope)

@@ -23,6 +23,13 @@ public final class DisplayDownloadActivity: Sendable {
 
     /// Each worker or restored background task owns its own lease.
     public func occupy(_ ticket: BackgroundTransferTicket, galleryID: GalleryID) -> UUID {
+        let (lease, revoke) = reserve(ticket, galleryID: galleryID)
+        revoke()
+        return lease
+    }
+
+    /// Reserve under the caller's lock, then notify the retired prefetches after unlocking.
+    public func reserve(_ ticket: BackgroundTransferTicket, galleryID: GalleryID) -> (UUID, @Sendable () -> Void) {
         let page = Page(account: ticket.storage.accountID, galleryID: galleryID, index: ticket.index)
         let lease = UUID()
         let revocations = state.withLock { state in
@@ -31,8 +38,7 @@ public final class DisplayDownloadActivity: Sendable {
             for id in revoked.keys { state.prefetches.removeValue(forKey: id) }
             return revoked.values.map(\.revoke)
         }
-        for revoke in revocations { revoke() }
-        return lease
+        return (lease, { for revoke in revocations { revoke() } })
     }
 
     public func release(_ lease: UUID) {

@@ -41,13 +41,14 @@ final class TagTranslationPresentationTests:XCTestCase {
             }
         }
     }
-    func testSearchAlwaysUsesOriginalNamespaceAndTag() throws {
-        let key=try TagTranslationKey(namespace:"artist",original:"some artist")
-        for mode in TagTranslationDisplayMode.allCases {
-            _ = TagTranslationPresentation.text(original:key.original,translated:"作者",mode:mode)
-            XCTAssertEqual(TagTranslationPresentation.searchTerms(for:key),"artist:some artist")
-        }
-        XCTAssertEqual(TagTranslationPresentation.searchTerms(for:try TagTranslationKey(namespace:"group",original:"some artist")),"group:some artist")
+    func testSearchUsesExactFormulaWithOriginalNamespaceAndTag() throws {
+        let artist = try TagTranslationKey(namespace: "artist", original: "hotaru")
+        let group = try TagTranslationKey(namespace: "group", original: "some group")
+        let unsafeTag = try TagTranslationKey(namespace: "artist", original: #"some"artist"#)
+
+        XCTAssertEqual(TagTranslationPresentation.searchTerms(for: artist), #"artist:"hotaru$""#)
+        XCTAssertEqual(TagTranslationPresentation.searchTerms(for: group), #"group:"some group$""#)
+        XCTAssertNil(TagTranslationPresentation.searchTerms(for: unsafeTag))
     }
     func testCategoryMappingDoesNotGuessUnknownCategories() {
         XCTAssertEqual(TagTranslationPresentation.categoryKey("Artist CG")?.original,"artistcg")
