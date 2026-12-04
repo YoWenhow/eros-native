@@ -13,6 +13,16 @@
       "versions": [
         {
           "version": "0.40",
+          "buildVersion": "330",
+          "date": "2026-12-04T16:30:00Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build330/ErosNative-0.40-Build330-unsigned.ipa",
+          "size": 32629087,
+          "minOSVersion": "27.0",
+          "sha256": "022082b663d33725a85fdc3924485ca618f0ce3989aa4d92f654be9726ad10f7",
+          "localizedDescription": "## 更新内容\n\n- 精确图像屏蔽新增缩略图和大图预览。旧规则再次匹配到原图时会补上预览。\n- 条漫封面固定高度并填补两侧留白。网格与瀑布流的详情进退更稳定。\n- 「我的标签」新增状态图标，点按详情标签可按精确语法搜索。\n- 修复评论图片页链接的画廊跳转。剪贴板打开链接时使用原生进度与重试提示。\n- 下载编辑改用原位完成勾，设置页布局简化，后台下载交接更稳定。"
+        },
+        {
+          "version": "0.40",
           "buildVersion": "304",
           "date": "2026-12-03T18:16:54Z",
           "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build304/ErosNative-0.40-Build304-unsigned.ipa",
@@ -45,7 +55,20 @@
           "NSFaceIDUsageDescription": "启用应用锁后，用于解锁本机的 Eros Native。",
           "NSPhotoLibraryAddUsageDescription": "仅在你点击保存当前页时，将该图片添加到相册。"
         }
-      }
+      },
+      "subtitle": "Eros FE 的 iPhone 原生客户端",
+      "category": "entertainment",
+      "version": "0.40",
+      "versionDate": "2026-12-04T16:30:00Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build330/ErosNative-0.40-Build330-unsigned.ipa",
+      "size": 32629087,
+      "versionDescription": "## 更新内容\n\n- 精确图像屏蔽新增缩略图和大图预览。旧规则再次匹配到原图时会补上预览。\n- 条漫封面固定高度并填补两侧留白。网格与瀑布流的详情进退更稳定。\n- 「我的标签」新增状态图标，点按详情标签可按精确语法搜索。\n- 修复评论图片页链接的画廊跳转。剪贴板打开链接时使用原生进度与重试提示。\n- 下载编辑改用原位完成勾，设置页布局简化，后台下载交接更稳定。"
     }
+  ],
+  "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",
+  "subtitle": "Eros FE 的 iPhone 原生客户端",
+  "description": "面向 iPhone 的 Eros FE 原生客户端，支持画廊浏览、搜索、阅读、收藏及下载。",
+  "featuredApps": [
+    "org.erosnative.app"
   ]
 }
