@@ -64,6 +64,17 @@ public enum GalleryTitleAPI {
         return try GalleryTitleMetadataParser.parse(reply.body, requested: references)
     }
 
+    public static func loadPageMetadata(_ references: [GalleryReference], scope: SessionScope,
+                                        client: HTTPClient, includeTitles: Bool, includeTags: Bool) async throws
+        -> (titles: [GalleryReference: GallerySourceTitles], unavailable: Set<GalleryReference>,
+            tags: [GalleryReference: [TagGroup]]) {
+        let reply = try await fetch(references, scope: scope, client: client,
+                                    namespace: includeTags ? 1 : nil, retryRateLimits: false)
+        let result = includeTitles ? try GalleryTitleMetadataParser.pageTitles(reply.body, requested: references) : (titles: [:], unavailable: [])
+        let tags = includeTags ? try GalleryTitleMetadataParser.completeTags(reply.body, requested: references) : [:]
+        return (result.titles, result.unavailable, tags)
+    }
+
     public static func unavailableSummary(_ reference: GalleryReference, scope: SessionScope,
                                           client: HTTPClient) async throws -> GallerySummary? {
         let reply = try await fetch([reference], scope: scope, client: client, namespace: 1)
@@ -72,7 +83,7 @@ public enum GalleryTitleAPI {
     }
 
     private static func fetch(_ references: [GalleryReference], scope: SessionScope, client: HTTPClient,
-                              namespace: Int?) async throws -> HTTPResponse {
+                              namespace: Int?, retryRateLimits: Bool = true) async throws -> HTTPResponse {
         let policy = client.classifier.policy
         guard policy.allowGalleryTitleReads else { throw AppError.accessDenied }
         for reference in references { try reference.validate(scope: scope) }
@@ -80,6 +91,6 @@ public enum GalleryTitleAPI {
         let request = HTTPRequest(id: UUID(), scope: scope, url: endpoint(for: scope, parsing: policy.parsing),
             method: .post, headers: ["Accept": "application/json", "Content-Type": "application/json"],
             body: try JSONEncoder().encode(payload))
-        return try await client.send(request, expecting: .galleryTitlesJSON)
+        return try await client.send(request, expecting: .galleryTitlesJSON, retryRateLimits: retryRateLimits)
     }
 }

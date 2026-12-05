@@ -12,11 +12,13 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public static let archiveDownloadThreadRange = 1...10
 
     public var theme: AppTheme = .system
+    public var appAccent: AppAccentColor = .preset(.systemBlue)
     public var galleryTitleStyle: GalleryTitleStyle = .japanese
     public var galleryListLayout: GalleryListLayout = .list
     public var showsGalleryTags = true
     public var detectsWebtoon = false
     public var prefer120Hz = false
+    public var automaticallyLoadsNextPage = true
     public var keepsScreenAwake = false
     public var showsGallerySubtitle = true
     public var rightToLeft = false
@@ -34,17 +36,19 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public private(set) var readerPrefetchPages = 2
     public init() {}
     private enum CodingKeys: String, CodingKey {
-        case theme, rightToLeft, vertical, cacheMiB, downloadConcurrency, readerLayout, tagTranslationDisplay
+        case theme, appAccent, rightToLeft, vertical, cacheMiB, downloadConcurrency, readerLayout, tagTranslationDisplay
         case readerPrefetchPages, galleryTitleStyle, showsGallerySubtitle, updatesTagTranslationOnLaunch
-        case downloadPagesPerGallery, archiveDownloadConcurrency, archiveDownloadThreads
+        case downloadPagesPerGallery, archiveDownloadConcurrency, archiveDownloadThreads, automaticallyLoadsNextPage
         case readsClipboard, quickWebsiteFavorite, prefer120Hz, galleryListLayout, showsGalleryTags, keepsScreenAwake, detectsWebtoon
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         theme = try c.decode(AppTheme.self, forKey: .theme)
+        appAccent = (try? c.decode(AppAccentColor.self, forKey: .appAccent)) ?? .preset(.systemBlue)
         galleryTitleStyle = try c.decodeIfPresent(GalleryTitleStyle.self, forKey: .galleryTitleStyle) ?? .japanese
         galleryListLayout = try c.decodeIfPresent(GalleryListLayout.self, forKey: .galleryListLayout) ?? .list
         prefer120Hz = try c.decodeIfPresent(Bool.self, forKey: .prefer120Hz) ?? false
+        automaticallyLoadsNextPage = try c.decodeIfPresent(Bool.self, forKey: .automaticallyLoadsNextPage) ?? true
         keepsScreenAwake = try c.decodeIfPresent(Bool.self, forKey: .keepsScreenAwake) ?? false
         showsGalleryTags = try c.decodeIfPresent(Bool.self, forKey: .showsGalleryTags) ?? true
         detectsWebtoon = try c.decodeIfPresent(Bool.self, forKey: .detectsWebtoon) ?? false

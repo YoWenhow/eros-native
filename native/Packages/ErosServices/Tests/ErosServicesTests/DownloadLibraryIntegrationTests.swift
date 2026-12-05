@@ -93,14 +93,57 @@ private extension SQLiteDatabase {
         let metrics = await db.d13Metrics()
         XCTAssertEqual(Set(reopened.items.map(\.jobID)), expected.union([completed.job.id]))
         XCTAssertEqual(reopened.counts[.unfinished], 9)
-        XCTAssertEqual(metrics["sqlStatements"], 5)
+        XCTAssertEqual(metrics["sqlStatements"], 4)
+        XCTAssertEqual(repository.preparedSnapshot(target: .unfinished, scope: scope)?.items, reopened.items)
 
         try await db.saveDownload(completed)
+        XCTAssertNil(repository.preparedSnapshot(target: .unfinished, scope: scope))
         let finished = try await repository.load(target: .unfinished, scope: scope)
         let finalOverview = try await db.downloadFolderOverview(account: owner)
         XCTAssertEqual(Set(finished.items.map(\.jobID)), expected)
         XCTAssertEqual(finished.counts, finalOverview.counts)
         XCTAssertEqual(finished.counts[.unfinished], 8)
+    }
+
+    func testPreparedFolderSnapshotsTrackExactScopeTargetAndDatabaseRevision() async throws {
+        let owner = scope.storage.accountID
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let repository = DownloadLibraryRepository(database: db, sessions: sessions)
+        let firstFolder = try await db.createFolder(name: DownloadFolderName("Alpha"), account: owner)
+        let secondFolder = try await db.createFolder(name: DownloadFolderName("Beta"), account: owner)
+        let firstTarget = DownloadLibraryTarget.folder(firstFolder.id)
+        let secondTarget = DownloadLibraryTarget.folder(secondFolder.id)
+        let empty = try await repository.load(target: secondTarget, scope: scope)
+        XCTAssertTrue(empty.items.isEmpty)
+        XCTAssertEqual(repository.preparedSnapshot(target: secondTarget, scope: scope)?.target, secondTarget)
+
+        let (summary, snapshot) = try proposed(42, scope: scope)
+        _ = try await db.insertDownloadWithLibrary(summary: summary, snapshot: snapshot, destinationFolderID: firstFolder.id)
+        XCTAssertNil(repository.preparedSnapshot(target: secondTarget, scope: scope))
+        let first = try await repository.load(target: firstTarget, scope: scope)
+        let second = try await repository.load(target: secondTarget, scope: scope)
+        XCTAssertEqual(first.items.map(\.jobID), [snapshot.job.id])
+        XCTAssertTrue(second.items.isEmpty)
+        XCTAssertEqual(repository.preparedSnapshot(target: firstTarget, scope: scope)?.items, first.items)
+        XCTAssertEqual(repository.preparedSnapshot(target: secondTarget, scope: scope)?.items, second.items)
+        let other = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: scope.generation)
+        let newGeneration = SessionScope(storage: scope.storage, generation: scope.generation + 1)
+        XCTAssertNil(repository.preparedSnapshot(target: firstTarget, scope: other))
+        XCTAssertNil(repository.preparedSnapshot(target: firstTarget, scope: newGeneration))
+
+        let sort = DownloadSort(field: .artist, direction: .ascending)
+        try await db.saveSort(target: firstTarget, sort: sort, account: owner)
+        XCTAssertNil(repository.preparedSnapshot(target: firstTarget, scope: scope))
+        let sorted = try await repository.load(target: firstTarget, scope: scope)
+        XCTAssertEqual(sorted.sort, sort)
+        XCTAssertEqual(repository.preparedSnapshot(target: firstTarget, scope: scope)?.sort, sort)
+
+        try await db.deleteFolderAndUnfile(id: firstFolder.id, expectedRevision: firstFolder.revision, account: owner)
+        XCTAssertNil(repository.preparedSnapshot(target: firstTarget, scope: scope))
+        let recovered = try await repository.load(target: firstTarget, scope: scope)
+        XCTAssertEqual(recovered.target, .unfiled)
+        XCTAssertEqual(recovered.items.map(\.jobID), [snapshot.job.id])
+        XCTAssertEqual(repository.preparedSnapshot(target: firstTarget, scope: scope)?.target, .unfiled)
     }
 
     private func snapshot(_ original: DownloadSnapshot, withState state: DownloadJobState) throws -> DownloadSnapshot {
@@ -176,6 +219,20 @@ private extension SQLiteDatabase {
             let overview=try await DownloadFolderOverviewReader(database:db,sessions:sessions).load(target:.all,scope:owner,force:true)
             let overviewMetrics=await db.d13Metrics()
             XCTAssertEqual(overview.counts,full.counts);XCTAssertEqual(overviewMetrics["sqlStatements"],2)
+            await db.resetD13Metrics()
+            let folder = try XCTUnwrap(full.folders.first)
+            let folderStart = ContinuousClock.now
+            let scoped = try await repository.load(target: .folder(folder.id), scope: owner, force: true)
+            let folderDuration = folderStart.duration(to: .now)
+            let folderMetrics = await db.d13Metrics()
+            XCTAssertEqual(scoped.items.count, 10)
+            XCTAssertTrue(scoped.items.allSatisfy { $0.folderID == folder.id && $0.owner == owner.storage.accountID })
+            XCTAssertEqual(folderMetrics["pageDecodeAttempts"], 0)
+            let cached = repository.preparedSnapshot(target: .folder(folder.id), scope: owner)
+            XCTAssertEqual(cached?.items, scoped.items)
+            let afterPrepared = await db.d13Metrics()
+            XCTAssertEqual(afterPrepared, folderMetrics)
+            print("P5_10_TARGET account=\(index) folderItems=\(scoped.items.count) sqlStatements=\(folderMetrics["sqlStatements"] ?? -1) scopedMilliseconds=\(milliseconds(folderDuration)) preparedExtraSQL=0")
             let sortStart=ContinuousClock.now
             for field in DownloadSortField.allCases {
                 for direction in DownloadSortDirection.allCases {

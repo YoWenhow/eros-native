@@ -18,6 +18,13 @@ private extension GallerySummary {
 public actor SQLiteDatabase {
     let connection: SQLiteConnection
     let pageSlotsEnabled: Bool
+    private nonisolated let viewRevision: SQLiteViewRevision
+    private nonisolated let snapshotLease: StorageLease?
+
+    public nonisolated var downloadPresentationRevision: UInt64? {
+        guard snapshotLease?.isActive != false else { return nil }
+        return viewRevision.current
+    }
     var galleryDownloadObservers: [UUID: GalleryDownloadObserver] = [:]
     var downloadTitleRevisions: [AccountID: UInt64] = [:]
     private struct ProgressOrderKey: Hashable {
@@ -76,6 +83,8 @@ public actor SQLiteDatabase {
         guard url.isFileURL else { throw AppError.invalidInput }
         connection = try SQLiteConnection(path: url.path, migrations: migrations, snapshotDirectory: snapshotDirectory, storageLease: storageLease)
         pageSlotsEnabled = migrations.last?.version == 4
+        viewRevision = connection.viewRevision
+        snapshotLease = storageLease
         self.libraryNow = libraryNow
         // Recovery only inserts absent rows. Never rewrite existing user metadata.
         try connection.transaction {

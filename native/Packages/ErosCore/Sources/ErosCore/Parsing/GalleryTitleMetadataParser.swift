@@ -19,10 +19,21 @@ public enum GalleryTitleMetadataParser {
     }
 
     public static func parse(_ body: Data, requested: [GalleryReference]) throws -> [GalleryReference: GallerySourceTitles] {
+        try pageTitles(body, requested: requested).titles
+    }
+
+    public static func pageTitles(_ body: Data, requested: [GalleryReference]) throws
+        -> (titles: [GalleryReference: GallerySourceTitles], unavailable: Set<GalleryReference>) {
         let response = try JSONDecoder().decode(Response.self, from: body)
-        let byID = Dictionary(grouping: requested, by: { $0.key.galleryID.value })
+        let byID = Dictionary(grouping: Set(requested), by: { $0.key.galleryID.value })
         var titles: [GalleryReference: GallerySourceTitles] = [:]
+        var unavailable = Set<GalleryReference>()
         for entry in response.gmetadata {
+            if entry.error == "Key missing, or incorrect key provided.",
+               let candidates = byID[entry.gid], candidates.count == 1, let reference = candidates.first,
+               entry.token == nil || entry.token == reference.token.value {
+                unavailable.insert(reference)
+            }
             guard entry.error == nil, let token = entry.token,
                   let reference = byID[entry.gid]?.first(where: { $0.token.value == token }),
                   titles[reference] == nil else { continue }
@@ -31,7 +42,21 @@ public enum GalleryTitleMetadataParser {
             guard original != nil || japanese != nil else { continue }
             titles[reference] = GallerySourceTitles(gn: original, gj: japanese)
         }
-        return titles
+        return (titles, unavailable.subtracting(titles.keys))
+    }
+
+    public static func completeTags(_ body: Data, requested: [GalleryReference]) throws -> [GalleryReference: [TagGroup]] {
+        let entries = try JSONDecoder().decode(SupplementalResponse.self, from: body).gmetadata
+        let byID = Dictionary(grouping: requested, by: { $0.key.galleryID.value })
+        var tags: [GalleryReference: [TagGroup]] = [:]
+        for entry in entries {
+            let identity = entry.identity
+            guard identity.error == nil, let token = identity.token, let groups = entry.tags,
+                  let reference = byID[identity.gid]?.first(where: { $0.token.value == token }),
+                  tags[reference] == nil else { continue }
+            tags[reference] = groups
+        }
+        return tags
     }
 
     /// A removed gallery may still have a read-only summary in the same site's gdata reply.

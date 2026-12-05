@@ -155,7 +155,7 @@ private struct CommentRow: View {
                     if comment.replyPrefix != nil { Button(action:reply) { Label("回复",systemImage:"arrowshape.turn.up.left") }.font(.caption) }
                     if comment.canVoteUp == true { Button { vote(.up) } label: { Image(systemName:(receipt?.vote ?? comment.myVote ?? 0) > 0 ? "hand.thumbsup.fill" : "hand.thumbsup") }.accessibilityLabel("赞") }
                     if comment.canVoteDown == true { Button { vote(.down) } label: { Image(systemName:(receipt?.vote ?? comment.myVote ?? 0) < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }.accessibilityLabel("踩") }
-                }.buttonStyle(.plain).foregroundStyle(.tint).disabled(busy)
+                }.buttonStyle(.plain).foregroundStyle(.tint).appAccentTint().disabled(busy)
             }
             // Character counts cannot predict wrapping at accessibility text sizes.
             // Keep an explicit full-text route for every nonempty comment.

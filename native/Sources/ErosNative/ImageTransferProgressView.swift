@@ -64,14 +64,17 @@ private struct ReaderLoadingTrack: View {
             .clipShape(Capsule())
         }
         .environment(\.layoutDirection, .leftToRight)
+        .appAccentTint()
     }
 }
 
 @MainActor final class ReaderTransferOverlay:UIView {
     private let content:UIView
     init(owner: TransferOwner, loadStartedAt: TimeInterval) {
+        let accent = PreferencesStore.shared.value.appAccent
         content = UIHostingConfiguration {
             ImageTransferProgressView(owner: owner, loadStartedAt: loadStartedAt)
+                .environment(\.appAccent, accent)
         }.margins(.all, 0).makeContentView()
         super.init(frame:.zero)
         isUserInteractionEnabled=false;backgroundColor = .clear

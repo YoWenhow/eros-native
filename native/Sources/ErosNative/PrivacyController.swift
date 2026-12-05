@@ -86,7 +86,7 @@ private struct PrivacyShield: View {
                     ProgressView("正在切换账号…")
                 } else {Text(controller.locked ? "Eros Native 已锁定" : "内容已隐藏").font(.title2)}
                 if controller.locked {
-                    Button(controller.busy ? "正在验证…" : "解锁") { controller.unlock() }.buttonStyle(.borderedProminent).disabled(controller.busy)
+                    Button(controller.busy ? "正在验证…" : "解锁") { controller.unlock() }.buttonStyle(.borderedProminent).appAccentTint().disabled(controller.busy)
                     if let message = controller.message { Text(message).multilineTextAlignment(.center) }
                 }
             }.padding()

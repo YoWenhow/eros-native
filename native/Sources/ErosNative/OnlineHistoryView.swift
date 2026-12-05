@@ -12,10 +12,12 @@ struct OnlineHistoryView: View {
     @State private var history: HistoryViewModel
     @State private var confirmClear = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.galleryTitleNetwork) private var titleNetwork
     init(services: AppContainer, scope: SessionScope, previews: PreviewImageLoader) {
         self.previews = previews
         downloadLibrary = services.downloadLibrary
-        _history = State(initialValue: HistoryViewModel(database: services.database, sessions: services.sessions, scope: scope, repository: services.galleries))
+        _history = State(initialValue: HistoryViewModel(database: services.database, sessions: services.sessions,
+            scope: scope, repository: services.galleries, metadataNetworkAvailable: nil))
     }
     @ObservedObject private var rules = LocalRulesCatalog.shared
     @State private var showHidden = false
@@ -48,7 +50,7 @@ struct OnlineHistoryView: View {
                         GalleryMosaicTile(summary: entry.summary, scope: scope, previews: previews, style: style,
                             source: source, downloadStatus: rowStatuses[entry.id],
                             accessibilityDetails: progressDescription(entry), loadsMissingTitles: false,
-                            openDetail: showDetail, openTitle: resume) {
+                            waitingForExternalTitle: history.isAwaitingMetadata(for: entry), openDetail: showDetail, openTitle: resume) {
                             Button("查看详情", systemImage: "info.circle", action: showDetail)
                             Button("继续阅读", systemImage: "book", action: resume)
                             Button("删除历史", systemImage: "trash", role: .destructive, action: remove)
@@ -72,7 +74,8 @@ struct OnlineHistoryView: View {
                             source: source, summary: entry.summary))
                     }
                     VStack(alignment: .leading, spacing: 5) {
-                        CompactHistoryRow(entry: entry, previews: previews, scope: history.scope,
+                        CompactHistoryRow(entry: entry, waitingForTitle: history.isAwaitingMetadata(for: entry),
+                            previews: previews, scope: history.scope,
                             downloadStatus: rowStatuses[entry.summary.reference.key.galleryID],
                             detailSource: source, openCover: showDetail,
                             openReader: { openReader(.online(entry.summary.reference, nil, scope, webtoonHint: entry.summary.knownWebtoon)) })
@@ -136,6 +139,13 @@ struct OnlineHistoryView: View {
             Button("取消", role: .cancel) {}
         } message: { Text("将清空此账号在 EH 和 EX 的阅读历史与续读进度。") }
         .task { await history.load() }
+        .onChange(of: titleNetwork, initial: true) { _, status in
+            switch status {
+            case .checking: break
+            case .online: history.setMetadataNetworkAvailability(true)
+            case .offline: history.setMetadataNetworkAvailability(false)
+            }
+        }
         .refreshable { await history.load() }
         .onDisappear { history.stopMetadata() }
         .onChange(of: phase) { _, value in if value == .active { Task { await history.load() } } }

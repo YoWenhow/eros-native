@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ImageIO
 import ErosCore
 import ErosNetworking
@@ -42,6 +43,56 @@ enum OnlineRoute: Hashable {
     }
 }
 
+private struct DetailToolbarActions: View {
+    let url: URL
+    let showsTag: Bool
+    let tagEnabled: Bool
+    let onTag: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Match the library's native two-button group and keep the share center fixed as it expands.
+    private let capsuleHeight: CGFloat = 44
+    private let buttonWidth: CGFloat = 50
+    private let buttonSpacing: CGFloat = 6
+    private let symbolSize: CGFloat = 20
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Color.clear
+                .frame(width: showsTag ? buttonWidth * 2 + buttonSpacing : capsuleHeight, height: capsuleHeight)
+                .accessibleGlass(in: Capsule())
+                .padding(.trailing, showsTag ? 0 : (buttonWidth - capsuleHeight) / 2)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: showsTag)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+            HStack(spacing: buttonSpacing) {
+                Button(action: onTag) {
+                    Label("标签", systemImage: "tag")
+                        .labelStyle(.iconOnly)
+                        .frame(width: buttonWidth, height: capsuleHeight)
+                        .contentShape(.rect)
+                }
+                .disabled(!tagEnabled)
+                .opacity(showsTag ? (tagEnabled ? 1 : 0.45) : 0)
+                .animation(!reduceMotion && showsTag ? .easeOut(duration: 0.10).delay(0.08) : nil, value: showsTag)
+                .allowsHitTesting(showsTag && tagEnabled)
+                .accessibilityHidden(!showsTag)
+
+                ShareLink(item: url) {
+                    Label("分享画廊", systemImage: "square.and.arrow.up")
+                        .labelStyle(.iconOnly)
+                        .frame(width: buttonWidth, height: capsuleHeight)
+                        .contentShape(.rect)
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: symbolSize))
+            .imageScale(.medium)
+            .foregroundStyle(.primary)
+        }
+    }
+}
+
 struct OnlineDetailView: View {
     let services: AppContainer
     let previews: PreviewImageLoader
@@ -79,8 +130,18 @@ struct OnlineDetailView: View {
     @State private var prefersListCover = true
     @State private var nearThumbnailEnd = false
     @State private var detailScrolled = false
-    @State private var autoLoadingThumbnails = false
-    @State private var autoThumbnailTask: Task<Void, Never>?
+    @State private var thumbnailPagination = AutomaticPagination()
+    @State private var firstSummaryEntrance: PageEntranceBatch<DetailEntrancePart>?
+    @State private var firstContentEntrance: PageEntranceBatch<DetailEntrancePart>?
+    @State private var hasPresentedSummary = false
+    @State private var hasPresentedContent = false
+    @State private var summaryEntrancePlayer = PageEntrancePlayer()
+    @State private var bodyEntrancePlayer = PageEntrancePlayer()
+    @State private var previewEntrancePlayer = PageEntrancePlayer()
+
+    private enum DetailEntrancePart: Hashable, Sendable {
+        case uploader, subtitle, rating, reading, information, actions, tag(Int), accessNote, previews, footer
+    }
     @ScaledMetric(relativeTo: .footnote) private var footerMessageHeight: CGFloat = 36
     @ScaledMetric(relativeTo: .caption) private var tagFontSize = DetailTagMetrics.fontSize
     @State private var savedPage: PageIndex?
@@ -116,6 +177,19 @@ struct OnlineDetailView: View {
         return summary
     }
 
+    private var canPresentSummary: Bool {
+        !showsBlockedNotice && (model.detail != nil || initialSummary != nil)
+    }
+
+    private var canPresentContent: Bool { model.detail != nil && !showsBlockedNotice }
+    private var showsTagAction: Bool {
+        if model.detail != nil { return canPresentContent }
+        let account = scope.storage.accountID
+        guard model.error == nil, model.unavailableSummary == nil, let summary = initialSummary,
+              summary.reference == reference, rules.snapshots[account] != nil else { return false }
+        return !rules.decision(summary, account: account).hasUnknown
+    }
+
     private var galleryURL: URL? {
         guard let request = try? GalleryRequest(reference: reference, scope: scope) else { return nil }
         return try? EndpointBuilder().detail(request).url
@@ -127,10 +201,11 @@ struct OnlineDetailView: View {
                 LocalRuleDetailNotice(summary: detail.summary, tags: detail.tags, account: scope.storage.accountID,
                     revealed: $temporarilyVisible)
             } else if let summary = model.detail?.summary ?? initialSummary {
+                let detail = hasPresentedContent ? model.detail : nil
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        detailHeader(summary, detail: model.detail)
-                        if let detail = model.detail {
+                        detailHeader(summary, detail: detail)
+                        if let detail {
                             if let error = model.error {
                                 HStack {
                                     Text(detailError(error)).font(.footnote).foregroundStyle(.secondary)
@@ -184,26 +259,42 @@ struct OnlineDetailView: View {
                     onRatingRead: { readback in model.acceptRatingRead(readback, request: request) })
             }
         }
+        .onChange(of: preferences.value.automaticallyLoadsNextPage) { _, enabled in
+            if enabled { loadThumbnailsNearEnd() }
+            else { thumbnailPagination.cancelPending() }
+        }
         .onDisappear {
-            autoThumbnailTask?.cancel()
-            autoThumbnailTask = nil
-            autoLoadingThumbnails = false
+            thumbnailPagination.cancel()
+            summaryEntrancePlayer.discard(firstSummaryEntrance)
+            bodyEntrancePlayer.discard(firstContentEntrance)
+            firstSummaryEntrance = nil
+            firstContentEntrance = nil
+            previewEntrancePlayer.discard(model.thumbnailEntrance)
             cancelWebsiteFavoriteAction()
         }
         .task(id: scope.storage.accountID) { await LocalRulesCatalog.shared.load(scope.storage.accountID) }
         .navigationTitle("画廊详情").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if model.detail != nil, !readOnly, !showsBlockedNotice {
+            if let url = galleryURL {
+                if readOnly {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ShareLink(item: url) {
+                            Label("分享画廊", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        DetailToolbarActions(url: url, showsTag: showsTagAction, tagEnabled: canPresentContent) {
+                            interactionSheet = .tags
+                        }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            } else if canPresentContent && !readOnly {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { interactionSheet = .tags } label: {
                         Label("标签", systemImage: "tag").labelStyle(.iconOnly)
                     }
-                }
-                if let url = galleryURL {
-                    ShareLink(item: url) {
-                        Label("分享画廊", systemImage: "square.and.arrow.up")
-                    }
-                    .labelStyle(.iconOnly)
                 }
             }
         }
@@ -212,6 +303,23 @@ struct OnlineDetailView: View {
             let ticket = retry
             await model.load(reference: reference, scope: scope)
             if !Task.isCancelled && ticket == retry { loadedTicket = ticket }
+        }
+        .onChange(of: model.detail) { _, detail in
+            guard let detail, model.context?.scope == scope, detail.summary.reference == reference else { return }
+            route.detailReadback?(detail)
+        }
+        .onChange(of: canPresentSummary, initial: true) { _, ready in
+            guard ready, !hasPresentedSummary else { return }
+            firstSummaryEntrance = PageEntranceBatch([.uploader, .subtitle, .rating])
+            hasPresentedSummary = true
+        }
+        .onChange(of: canPresentContent, initial: true) { _, ready in
+            guard ready, !hasPresentedContent, let detail = model.detail else { return }
+            let tagParts = preferences.value.showsGalleryTags ? detail.tags.indices.map(DetailEntrancePart.tag) : []
+            let accessNote: [DetailEntrancePart] = readOnly ? [.accessNote] : []
+            firstContentEntrance = PageEntranceBatch(
+                [.reading, .information, .actions] + tagParts + accessNote + [.previews, .footer], staggerLimit: 6)
+            hasPresentedContent = true
         }
         .task(id: activeRatingContext) {
             guard let context = activeRatingContext else { return }
@@ -331,26 +439,35 @@ struct OnlineDetailView: View {
                         Text(verbatim: titles.primary).font(.subheadline).foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
-                    if let uploader = summary.uploader { Text(uploader).font(.caption).foregroundStyle(.secondary) }
+                    if hasPresentedSummary, let uploader = summary.uploader {
+                        Text(uploader).font(.caption).foregroundStyle(.secondary)
+                            .detailSectionEntrance(firstSummaryEntrance?.cue(for: .uploader), player: summaryEntrancePlayer)
+                    }
                     Spacer(minLength: 8)
                     if let detail {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 6) { favoriteButtons(detail); readButton }
                             VStack(alignment: .trailing, spacing: 8) { HStack { favoriteButtons(detail) }; readButton }
                         }.frame(maxWidth: .infinity, alignment: .trailing)
+                            .detailSectionEntrance(firstContentEntrance?.cue(for: .reading), player: bodyEntrancePlayer)
                     }
                 }.frame(minHeight: 156, alignment: .topLeading).frame(maxWidth: .infinity, alignment: .leading)
             }
             websiteFavoriteFeedback
-            if let secondary = titles.secondary {
+            if hasPresentedSummary, let secondary = titles.secondary {
                 Text(verbatim: secondary).font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .detailSectionEntrance(firstSummaryEntrance?.cue(for: .subtitle), player: summaryEntrancePlayer)
             }
             if let detail {
                 let information = GalleryInformation(detail: detail, url: galleryURL)
                 GalleryInfoBar(information: information) { selectedInformation = information }
+                    .detailSectionEntrance(firstContentEntrance?.cue(for: .information), player: bodyEntrancePlayer)
             }
-            ratingRow(summary)
+            if hasPresentedSummary {
+                ratingRow(summary)
+                    .detailSectionEntrance(firstSummaryEntrance?.cue(for: .rating), player: summaryEntrancePlayer)
+            }
         }.padding(10)
     }
 
@@ -416,6 +533,7 @@ struct OnlineDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.plain)
         .foregroundStyle(.tint)
+        .appAccentTint()
     }
 
     @ViewBuilder private var ratingAndDownloadActions: some View {
@@ -431,7 +549,7 @@ struct OnlineDetailView: View {
                 actionLabel(downloadAppearance.title, icon: downloadAppearance.icon)
             }
             Button { if downloadSheet == nil { downloadSheet = .archiveQuote } } label: {
-                actionLabel("归档下载", icon: "archivebox", badge: archiveDownloadBadge)
+                actionLabel(archiveDownloadStatus.indicator.actionTitle, icon: "archivebox", badge: archiveDownloadBadge)
             }
             .accessibilityLabel(archiveDownloadAccessibility)
         }
@@ -486,6 +604,7 @@ struct OnlineDetailView: View {
                     if let badge {
                         Image(systemName: badge)
                             .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color(uiColor: .systemBlue))
                             .background(Color(uiColor: .systemBackground), in: Circle())
                             .offset(x: 3, y: 2)
                     }
@@ -500,27 +619,37 @@ struct OnlineDetailView: View {
 
     @ViewBuilder private func detailContent(_ detail: GalleryDetail) -> some View {
         detailActions(detail)
+            .detailSectionEntrance(firstContentEntrance?.cue(for: .actions), player: bodyEntrancePlayer)
         if model.metadataSaveFailed { Text("下载标签未能保存，稍后可刷新详情重试。").font(.footnote).foregroundStyle(.secondary) }
         if localFavorites.error != nil { Text("本地收藏保存或读取失败，请重试。").font(.footnote).foregroundStyle(.secondary) }
         if preferences.value.showsGalleryTags {
             VStack(alignment:.leading,spacing:8) {
-                ForEach(Array(detail.tags.enumerated()),id:\.offset) { _,group in TranslatedTagGroupView(group:group,scope:scope) }
+                ForEach(Array(detail.tags.enumerated()), id: \.offset) { index, group in
+                    TranslatedTagGroupView(group: group, scope: scope)
+                        .detailSectionEntrance(firstContentEntrance?.cue(for: .tag(index)), player: bodyEntrancePlayer)
+                }
             }.padding(10)
         }
-        if readOnly { Text("跨站浏览。可在「设置 → 当前账号」切换至此站点，再进行网站操作或下载。").font(.footnote).foregroundStyle(.secondary) }
+        if readOnly {
+            Text("跨站浏览。可在「设置 → 当前账号」切换至此站点，再进行网站操作或下载。")
+                .font(.footnote).foregroundStyle(.secondary)
+                .detailSectionEntrance(firstContentEntrance?.cue(for: .accessNote), player: bodyEntrancePlayer)
+        }
         Text("页面预览").font(.title3.bold())
+            .detailSectionEntrance(firstContentEntrance?.cue(for: .previews), player: bodyEntrancePlayer)
         thumbnailGrid
         thumbnailFooter
+            .detailSectionEntrance(firstContentEntrance?.cue(for: .footer), player: bodyEntrancePlayer)
     }
 
     private func loadThumbnailsNearEnd() {
-        guard detailScrolled, nearThumbnailEnd, !autoLoadingThumbnails,
-              !model.loading, !model.loadingMore, model.next != nil, model.thumbnailError == nil else { return }
-        autoLoadingThumbnails = true
-        autoThumbnailTask = Task {
-            defer { autoLoadingThumbnails = false; autoThumbnailTask = nil }
-            await model.loadMore()
-        }
+        guard detailScrolled, nearThumbnailEnd, !model.loading, !model.loadingMore,
+              let context = model.context, let cursor = model.next, model.thumbnailError == nil else { return }
+        let trigger = PaginationTrigger.automatic(when: {
+            preferences.value.automaticallyLoadsNextPage && detailScrolled && nearThumbnailEnd &&
+                !showsBlockedNotice && model.context == context && model.next == cursor && model.thumbnailError == nil
+        })
+        thumbnailPagination.schedule(trigger) { await model.loadMore(trigger: $0) }
     }
     private var thumbnailFooter: some View {
         VStack(spacing: 8) {
@@ -570,11 +699,14 @@ struct OnlineDetailView: View {
             VStack(spacing: 6) {
                 OnlinePreview(url: item.thumbnailURL, loader: previews, scope: scope,
                     size: item.thumbnailSize, offset: item.horizontalOffset, deferUntilVisible: true,
-                    imagePageURL: item.page.reference.key.site == scope.storage.site ? item.page.pageURL : nil)
+                    imagePageURL: item.page.reference.key.site == scope.storage.site ? item.page.pageURL : nil,
+                    fadesWhenReady: true)
                     .frame(height: 150)
                 Text("第 \(item.page.index.displayNumber) 页").font(.caption).lineLimit(1).frame(height: 20)
+                    .pageEntranceDrawing()
             }.frame(minWidth: 0, maxWidth: .infinity).frame(height: 176)
         }.buttonStyle(.plain)
+            .pageEntrance(model.thumbnailEntrance?.cue(for: item.page.index.value), player: previewEntrancePlayer)
     }
     private var websiteFavoriteActionEnabled: Bool {
         websiteFavoritesAvailable && websiteFavoriteSheet == nil && websiteFavoriteTask == nil && websiteFavorites?.busy == false
@@ -654,11 +786,11 @@ struct OnlineDetailView: View {
         if let savedPage {
             Button { openReader(.online(reference, nil, scope, webtoonHint: readerWebtoonHint)) } label: {
                 Label("继续 \(savedPage.displayNumber)", systemImage: "book.fill")
-            }.buttonStyle(.borderedProminent)
+            }.buttonStyle(.borderedProminent).appAccentTint()
         } else if let first = try? PageIndex(0) {
             Button { openReader(.online(reference, first, scope, webtoonHint: readerWebtoonHint)) } label: {
                 Label("阅读", systemImage: "book.fill")
-            }.buttonStyle(.borderedProminent)
+            }.buttonStyle(.borderedProminent).appAccentTint()
         }
     }
 
@@ -670,6 +802,7 @@ struct OnlinePreview: View {
     let scope: SessionScope
     let deferUntilVisible: Bool
     let showsCachedBitmap: Bool
+    let fadesWhenReady: Bool
     let placeholder: UIImage?
     private let mosaicArtwork: GalleryMosaicArtwork?
     private let onBitmapSize: ((PixelSize) -> Void)?
@@ -682,10 +815,11 @@ struct OnlinePreview: View {
     private struct PreviewTask: Hashable { let key: PreviewBitmapKey; let visible: Bool; let needsBitmap: Bool }
     init(url: URL?, loader: PreviewImageLoader, scope: SessionScope, size: PixelSize? = nil,
          offset: NonnegativeCount? = nil, deferUntilVisible: Bool = false, imagePageURL: URL? = nil,
-         showsCachedBitmap: Bool = false, placeholder: UIImage? = nil,
+         showsCachedBitmap: Bool = false, placeholder: UIImage? = nil, fadesWhenReady: Bool = false,
          mosaicArtwork: GalleryMosaicArtwork? = nil, onBitmapSize: ((PixelSize) -> Void)? = nil) {
         self.url = url; self.loader = loader; self.scope = scope; self.deferUntilVisible = deferUntilVisible
         self.showsCachedBitmap = showsCachedBitmap
+        self.fadesWhenReady = fadesWhenReady
         self.placeholder = placeholder
         self.mosaicArtwork = mosaicArtwork
         self.onBitmapSize = onBitmapSize
@@ -693,23 +827,19 @@ struct OnlinePreview: View {
         bitmap = PreviewBitmaps.shared.memory.entry(for: key)
     }
     var body: some View {
-        let renderedImage = (validated || showsCachedBitmap && failure == nil) ? bitmap.value : nil
+        let mayShowCached = (showsCachedBitmap || fadesWhenReady) && failure == nil
+        let renderedImage = (lastRequest == key && validated || mayShowCached) ? bitmap.value : nil
         let renderedSize = mosaicArtwork == nil && onBitmapSize == nil ? nil : renderedImage?.cgImage.flatMap {
             try? PixelSize(width: $0.width, height: $0.height)
         }
-        GeometryReader { geometry in
-            Group {
-                if let mosaicArtwork {
-                    mosaicArtwork.content(image: renderedImage, pixelSize: renderedSize, in: geometry.size) {
-                        placeholderContent
-                    }
-                } else if let image = renderedImage {
-                    Image(uiImage: image).resizable().scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                } else {
-                    placeholderContent
+        Group {
+            if fadesWhenReady {
+                PreviewImageArrival(key: key, ready: renderedImage != nil, memory: PreviewBitmaps.shared.memory) { opacity in
+                    artwork(renderedImage, size: renderedSize, opacity: opacity)
                 }
-            }.frame(width: geometry.size.width, height: geometry.size.height)
+            } else {
+                artwork(renderedImage, size: renderedSize, opacity: 1)
+            }
         }
         .clipped()
         .onChange(of: renderedSize, initial: true) { _, size in
@@ -751,6 +881,24 @@ struct OnlinePreview: View {
                     AppLog.shared.scheduleOperation(area: "reader", phase: "preview", outcome: .failed(code))
                 }
             }
+        }
+    }
+
+    private func artwork(_ image: UIImage?, size: PixelSize?, opacity: Double) -> some View {
+        GeometryReader { geometry in
+            Group {
+                if let mosaicArtwork {
+                    mosaicArtwork.content(image: image, pixelSize: size, in: geometry.size, opacity: opacity) {
+                        placeholderContent
+                    }
+                } else if let image {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .previewImageOpacity(opacity)
+                        .pageEntranceDrawing()
+                } else {
+                    placeholderContent.pageEntranceDrawing()
+                }
+            }.frame(width: geometry.size.width, height: geometry.size.height)
         }
     }
 

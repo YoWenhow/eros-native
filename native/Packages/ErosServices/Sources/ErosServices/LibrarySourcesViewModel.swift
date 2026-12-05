@@ -15,18 +15,26 @@ public final class LibrarySourcesViewModel {
     private var myTagsRevision:UInt64=0
     private let preferences: LibrarySourcePreferences?
     private let filterPreferences: SearchFilterPreferences?
+    private let hasActiveTagRules: (AccountID) -> Bool
     private let feeds: [LibrarySourceSelection: LibraryViewModel]
     @ObservationIgnored private var stagedFilters: (id: UUID, selection: SearchFilterSelection)?
 
     public init(repository: any GalleryRepository, preferences: LibrarySourcePreferences? = nil,
-                filterPreferences: SearchFilterPreferences? = nil) {
+                filterPreferences: SearchFilterPreferences? = nil,
+                hasActiveTagRules: @escaping (AccountID) -> Bool = { _ in false },
+                galleryTitleStyle: @escaping () -> GalleryTitleStyle = { .original }) {
         self.preferences = preferences
         self.filterPreferences = filterPreferences
+        self.hasActiveTagRules = hasActiveTagRules
         feeds = Dictionary(uniqueKeysWithValues: LibrarySourceSelection.all.map {
-            ($0, LibraryViewModel(repository: repository))
+            ($0, LibraryViewModel(repository: repository, galleryTitleStyle: galleryTitleStyle))
         })
     }
     public var current: LibraryViewModel { state(for: selected) }
+    public var requiresRankingRuleTags: Bool {
+        guard case .toplist = selected, let account = activeScope?.storage.accountID else { return false }
+        return hasActiveTagRules(account)
+    }
     public func state(for source: LibrarySourceSelection) -> LibraryViewModel { feeds[source]! }
 
     /// Only the host session owner calls this; selecting a source cannot activate another scope.
@@ -101,23 +109,29 @@ public final class LibrarySourcesViewModel {
     }
     private func loadValidated(scope: SessionScope) async {
         guard !requiresLogin else { return }
-        await current.loadIfNeeded(scope: scope, query: selected.query(applying: appliedFilters))
+        await current.loadIfNeeded(scope: scope, query: selected.query(applying: appliedFilters),
+                                   requiresRankingRuleTags: requiresRankingRuleTags)
     }
     public func refresh(scope: SessionScope) async throws {
         try validate(scope)
         guard selected != .watched || authenticated else { return }
-        await current.refresh(scope: scope, query: selected.query(applying: appliedFilters), preservingItems: true)
+        await current.refresh(scope: scope, query: selected.query(applying: appliedFilters), preservingItems: true,
+                              requiresRankingRuleTags: requiresRankingRuleTags)
     }
     public func refreshWatchedAfterMyTags(revision:UInt64,scope:SessionScope) async throws {
         try validate(scope);guard revision>myTagsRevision else{return};myTagsRevision=revision
         state(for:.watched).reset()
         if selected == .watched,authenticated {await loadValidated(scope:scope)}
     }
-    public func loadMore(scope: SessionScope) async throws {
+    public func loadMore(scope: SessionScope, trigger: PaginationTrigger = .manual) async throws {
         try validate(scope)
         guard selected != .watched || authenticated else { return }
+        if (requiresRankingRuleTags && !current.loadedRankingRuleTags) || current.needsJapaneseTitles {
+            await loadValidated(scope: scope)
+            return
+        }
         // Consume only a cursor supplied by the current response. Never synthesize page+1.
-        await current.loadMore()
+        await current.loadMore(trigger: trigger)
     }
     private func validate(_ scope: SessionScope) throws {
         guard activeScope == scope else { throw AppError.scopeMismatch }

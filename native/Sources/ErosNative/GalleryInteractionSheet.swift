@@ -47,6 +47,7 @@ struct GalleryInteractionSheet: View {
                 }
                 if model.busy { ProgressView("正在等待网站响应…") }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle(destination.rawValue).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button(model.busy ? "结束等待" : "关闭") { if model.busy { model.cancel() } else { dismiss() } } }
@@ -87,7 +88,7 @@ struct GalleryInteractionSheet: View {
                 Button("读取当前评分") { Task { await model.refresh() } }.disabled(model.busy)
             } else {
                 Button("刷新数据并核对") { Task { await model.refresh() } }.disabled(model.busy)
-                if let url = model.websiteURL { Link("在网站核对", destination: url) }
+                if let url = model.websiteURL { Link("在网站核对", destination: url).appAccentTint() }
             }
             Button("我已核对操作结果") { resolving=true }.disabled(!model.checked || model.busy)
         }

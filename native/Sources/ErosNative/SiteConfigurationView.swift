@@ -104,6 +104,7 @@ private struct SiteConfigurationEditor: View {
                         .disabled(model.busy || model.scope == nil || model.needsReload)
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("站点设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

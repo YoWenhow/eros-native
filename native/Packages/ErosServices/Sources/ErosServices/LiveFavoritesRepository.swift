@@ -4,6 +4,7 @@ import ErosNetworking
 
 public actor LiveFavoritesRepository: RemoteFavoritesRepository {
     private let client: HTTPClient
+    private let titleClient: HTTPClient?
     private let provider: any SessionProvider
     private let builder: EndpointBuilder
     private let parser: FavoritesParser
@@ -11,8 +12,10 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
     private var pending: Set<Key> = []
     private var unconfirmed: Set<Key> = []
     private let storageLease: StorageLease?
-    public init(client: HTTPClient, sessions: any SessionProvider, policy: NetworkPolicy = NetworkPolicy(), storageLease: StorageLease? = nil) {
+    public init(client: HTTPClient, sessions: any SessionProvider, policy: NetworkPolicy = NetworkPolicy(),
+                storageLease: StorageLease? = nil, titleClient: HTTPClient? = nil) {
         self.storageLease = storageLease
+        self.titleClient = titleClient
         self.client = client; provider = sessions; builder = EndpointBuilder(policy: policy); parser = FavoritesParser(policy: policy.parsing)
     }
     private func check(_ scope: SessionScope) async throws {
@@ -33,7 +36,14 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
         return try parser.groups(await response(FavoritesListRequest(groupID: nil, context: context)), context: context)
     }
     public func list(request: FavoritesListRequest) async throws -> PagedResult<GallerySummary> {
-        try parser.list(await response(request), request: request)
+        let page = try parser.list(await response(request), request: request)
+        guard request.prefersJapaneseTitles, !page.items.isEmpty else { return page }
+        guard let titleClient else { throw AppError.unsupportedContent }
+        let scope = request.context.scope
+        let resolved = try await GalleryPageMetadata.resolve(page, activeScope: scope, metadataScope: scope,
+            client: titleClient, sessions: SessionGuard(provider: provider), includeTitles: true)
+        try await check(scope)
+        return resolved
     }
     public func popup(request: GalleryRequest) async throws -> FavoritePopup {
         try await check(request.scope)

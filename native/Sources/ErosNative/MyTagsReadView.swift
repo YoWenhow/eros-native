@@ -221,7 +221,8 @@ struct MyTagsReadView: View {
                 HStack(spacing: 12) {
                     if selecting {
                         Image(systemName: selected.contains(entry.id) ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(.tint)
+                            .appAccentTint()
                             .accessibilityHidden(true)
                     }
                     Image(systemName: status.symbol)

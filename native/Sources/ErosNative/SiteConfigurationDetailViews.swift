@@ -60,6 +60,7 @@ struct SiteFavoriteNames: View {
                 Text("可在此重命名网站收藏夹。")
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .navigationTitle("收藏夹分类")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -74,6 +75,7 @@ struct SiteFavoriteNames: View {
 }
 
 struct SiteExcludedLanguages: View {
+    @Environment(\.appAccent) private var accent
     private typealias Column = SiteConfigurationLanguage.Column
 
     let model: SiteConfigurationViewModel
@@ -117,6 +119,7 @@ struct SiteExcludedLanguages: View {
             }
         }
         .disabled(model.busy)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .navigationTitle("排除语言")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -135,7 +138,7 @@ struct SiteExcludedLanguages: View {
                         binding.wrappedValue.toggle()
                     } label: {
                         Image(systemName: binding.wrappedValue ? "checkmark.square.fill" : "square")
-                            .foregroundStyle(binding.wrappedValue ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(binding.wrappedValue ? accent.resolvedTint : Color.secondary)
                             .font(.title3)
                             .frame(width: columnWidth, height: columnWidth)
                             .contentShape(Rectangle())

@@ -36,7 +36,7 @@ struct AppAboutView: View {
             Section {
                 Link(destination: ApplicationReleaseClient.repository) {
                     Label("GitHub", systemImage: "arrow.up.right")
-                }
+                }.appAccentTint()
                 Button(action: checkForUpdate) {
                     HStack {
                         Label("检查更新", systemImage: "arrow.clockwise")

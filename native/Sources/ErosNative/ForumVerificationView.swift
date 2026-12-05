@@ -102,7 +102,10 @@ struct ForumVerificationView: View {
 
 private struct ForumVerificationWebView: UIViewRepresentable {
     let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
+    func makeUIView(context: Context) -> WKWebView {
+        webView.scrollView.topEdgeEffect.style = .soft
+        return webView
+    }
     func updateUIView(_ view: WKWebView, context: Context) {}
 }
 

@@ -2,6 +2,14 @@
 public struct ArchiveDownloadStatus: Equatable, Sendable {
     public enum Indicator: Equatable, Sendable {
         case idle, active, completed, needsAttention
+
+        public var actionTitle: String {
+            switch self {
+            case .idle, .needsAttention: "归档下载"
+            case .active: "归档中"
+            case .completed: "已归档"
+            }
+        }
     }
 
     public let display: DownloadJobState?

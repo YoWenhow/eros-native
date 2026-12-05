@@ -72,6 +72,7 @@ struct DownloadMetadataRefreshSheet: View {
                     if model.plan?.total == 0 { Text("没有需要处理的项目。").foregroundStyle(.secondary) }
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle(model.refreshKnown ? "重新获取标签" : "补齐未知信息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -23,11 +23,13 @@ struct LocalDownloadCover: View {
     let scope: SessionScope
     private let key: LocalDownloadCoverKey
     private let bitmap: PreviewRenderMemory<LocalDownloadCoverKey, UIImage>.Entry
+    let fadesWhenReady: Bool
 
-    init(item: DownloadLibraryItem, coordinator: DownloadCoordinator, scope: SessionScope) {
+    init(item: DownloadLibraryItem, coordinator: DownloadCoordinator, scope: SessionScope, fadesWhenReady: Bool = false) {
         self.item = item
         self.coordinator = coordinator
         self.scope = scope
+        self.fadesWhenReady = fadesWhenReady
         key = LocalDownloadCoverKey(item: item, coordinator: coordinator, scope: scope)
         bitmap = PreviewBitmaps.shared.downloadCovers.entry(for: key)
     }
@@ -40,18 +42,28 @@ struct LocalDownloadCover: View {
 
     var body: some View {
         let hasPages = item.completedPages.value > 0
+        let image = hasPages ? bitmap.value : nil
         Group {
-            if hasPages, let image = bitmap.value {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            if fadesWhenReady {
+                PreviewImageArrival(key: key, ready: image != nil, memory: PreviewBitmaps.shared.downloadCovers) { opacity in
+                    artwork(image, opacity: opacity)
+                }
             } else {
-                Image(systemName: "photo").foregroundStyle(.secondary)
+                artwork(image, opacity: 1)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .task(id: Request(key: key, hasPages: hasPages, completed: item.state == .completed)) {
             await load(hasPages: hasPages)
+        }
+    }
+
+    @ViewBuilder private func artwork(_ image: UIImage?, opacity: Double) -> some View {
+        if let image {
+            Image(uiImage: image).resizable().scaledToFit().previewImageOpacity(opacity)
+        } else {
+            Image(systemName: "photo").foregroundStyle(.secondary)
         }
     }
 

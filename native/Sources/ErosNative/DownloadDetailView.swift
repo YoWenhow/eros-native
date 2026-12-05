@@ -44,11 +44,11 @@ struct DownloadDetailView: View {
                     HStack(alignment: .top, spacing: 12) {
                         LocalDownloadCover(item: item, coordinator: coordinator, scope: scope)
                             .frame(width: 108, height: 150).accessibilityHidden(true)
-                        GalleryTitleView(summary: item.summary, scope: scope) { Text(verbatim: $0).font(.subheadline) }
+                        GalleryTitleView(summary: item.summary, scope: scope, waitsForJapaneseTitle: false) { Text(verbatim: $0).font(.subheadline) }
                     }.background(NativeMainScrollAnchor())
                 }
             } else if let summary {
-                GalleryTitleView(summary: summary, scope: scope) { Text(verbatim: $0).font(.subheadline) }
+                GalleryTitleView(summary: summary, scope: scope, waitsForJapaneseTitle: false) { Text(verbatim: $0).font(.subheadline) }
                     .background(NativeMainScrollAnchor())
             } else if snapshot != nil {
                 Text("已下载画廊").font(.subheadline).background(NativeMainScrollAnchor())

@@ -13,7 +13,7 @@ final class LibrarySourceSelectionTests: XCTestCase {
         }
         XCTAssertThrowsError(try JSONDecoder().decode(ToplistPeriod.self, from: Data("\"999\"".utf8)))
     }
-    func testLibraryFiltersAndLocalRulesUseTheSameSourcePolicy() throws {
+    func testOnlyBrowseAndWatchedSendAdvancedFilters() throws {
         var draft = SearchFilterDraft()
         draft.excludedCategories = [.artistCG]
         draft.disableTagFilter = true

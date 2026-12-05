@@ -103,6 +103,7 @@ struct GalleryMosaicTile<Menu: View>: View {
     let downloadStatus: GalleryDownloadStatus?
     let accessibilityDetails: String?
     let loadsMissingTitles: Bool
+    let waitingForExternalTitle: Bool
     let openDetail: () -> Void
     let openTitle: (() -> Void)?
     let openResolvedDetail: ((GallerySummary) -> Void)?
@@ -122,7 +123,7 @@ struct GalleryMosaicTile<Menu: View>: View {
     init(summary: GallerySummary, scope: SessionScope, previews: PreviewImageLoader, style: GalleryMosaicStyle,
          source: DetailTransitionSource? = nil, downloadStatus: GalleryDownloadStatus? = nil,
          accessibilityDetails: String? = nil, loadsMissingTitles: Bool = true,
-         openDetail: @escaping () -> Void, openTitle: (() -> Void)? = nil,
+         waitingForExternalTitle: Bool = false, openDetail: @escaping () -> Void, openTitle: (() -> Void)? = nil,
          openResolvedDetail: ((GallerySummary) -> Void)? = nil,
          @ViewBuilder menu: @escaping () -> Menu) {
         self.summary = summary
@@ -133,6 +134,7 @@ struct GalleryMosaicTile<Menu: View>: View {
         self.downloadStatus = downloadStatus
         self.accessibilityDetails = accessibilityDetails
         self.loadsMissingTitles = loadsMissingTitles
+        self.waitingForExternalTitle = waitingForExternalTitle
         self.openDetail = openDetail
         self.openTitle = openTitle
         self.openResolvedDetail = openResolvedDetail
@@ -151,6 +153,7 @@ struct GalleryMosaicTile<Menu: View>: View {
 
     var body: some View {
         GalleryTitleView(summary: summary, scope: scope, loadsMissingTitles: loadsMissingTitles && visible,
+                         waitsForJapaneseTitle: loadsMissingTitles, waitingForExternalTitle: waitingForExternalTitle,
                          titleAndSource: { title, sourceTitles in
             let activateDetail = {
                 if let openResolvedDetail {
@@ -220,6 +223,7 @@ struct GalleryMosaicTile<Menu: View>: View {
             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .pageEntranceDrawing()
     }
 
     private var cover: some View {
@@ -229,7 +233,7 @@ struct GalleryMosaicTile<Menu: View>: View {
         return Color.clear.aspectRatio(ratio, contentMode: .fit)
             .overlay {
                 OnlinePreview(url: summary.coverURL, loader: previews, scope: scope,
-                              deferUntilVisible: true, showsCachedBitmap: true,
+                              deferUntilVisible: true, showsCachedBitmap: true, fadesWhenReady: true,
                               mosaicArtwork: GalleryMosaicArtwork(category: summary.category, language: language,
                                   pageCount: style == .grid ? pages : nil, source: source,
                                   knownSize: knownCoverSize, isTaggedWebtoon: isTaggedWebtoon),
@@ -266,6 +270,7 @@ struct GalleryMosaicArtwork {
         image: UIImage?,
         pixelSize: PixelSize?,
         in bounds: CGSize,
+        opacity: Double,
         @ViewBuilder placeholder: () -> Placeholder
     ) -> some View {
         let availableSize = pixelSize ?? knownSize
@@ -277,6 +282,8 @@ struct GalleryMosaicArtwork {
                 if pixelSize != nil {
                     Image(uiImage: image).resizable()
                         .frame(width: size.width, height: size.height)
+                        .previewImageOpacity(opacity)
+                        .pageEntranceDrawing()
                         .overlay {
                             GalleryMosaicCornerBadges(category: category, language: language, pageCount: pageCount, size: size)
                         }
@@ -285,7 +292,7 @@ struct GalleryMosaicArtwork {
             } else {
                 // Keep the existing placeholder layout even when the source
                 // footprint uses a previously measured image aspect ratio.
-                placeholder().frame(width: bounds.width, height: bounds.height)
+                placeholder().frame(width: bounds.width, height: bounds.height).pageEntranceDrawing()
             }
         }
         .frame(width: size.width, height: size.height)

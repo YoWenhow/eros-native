@@ -125,6 +125,37 @@ struct FavoriteAutomaticPaginationTests {
         #expect(model.pagesLoaded == 2)
     }
 
+    @Test func disabledScrollAndHiddenLoadLeaveTheCurrentCursorForManualLoading() async {
+        let repo = RetryFavorites()
+        let model = RemoteFavoritesViewModel(repository: repo, scope: scope)
+        await model.loadOnAppearance(group: "2")
+        let query = model.queryID
+        var budget = HiddenPageBudget()
+        let disabled = PaginationTrigger.automatic(when: { false }, consumeBudget: {
+            budget.consume(allHidden: true, hasNext: true)
+        })
+        await model.loadMoreIfCurrent(queryID: query, afterPage: 1, trigger: disabled)
+        #expect(await repo.cursors() == [nil])
+        #expect(budget.batches == 0)
+        await model.loadMoreIfCurrent(queryID: query, afterPage: 1)
+        await model.loadMoreIfCurrent(queryID: query, afterPage: 2, trigger: .automatic(when: { true }))
+        #expect(await repo.cursors() == [nil, "A", "B"])
+    }
+
+    @Test func automaticReceiptExcludesDuplicateAndOldSelectionKeys() async throws {
+        let repo = RetryFavorites(allowedGroups: ["2", "3"])
+        await repo.replacePages([nil: .init([42, 43], next: "A"), "A": .init([43, 44, 44, 45], next: "B")])
+        let model = RemoteFavoritesViewModel(repository: repo, scope: scope)
+        await model.loadOnAppearance(group: "2")
+        let query = model.queryID
+        await model.loadMoreIfCurrent(queryID: query, afterPage: 1, trigger: .automatic(when: { true }))
+        let receipt = try #require(model.pageEntrance)
+        #expect(receipt.items.map(\.galleryID.value) == [44, 45])
+        await model.loadOnAppearance(group: "3")
+        await model.loadMoreIfCurrent(queryID: query, afterPage: 1, trigger: .automatic(when: { true }))
+        #expect(model.pageEntrance == nil)
+    }
+
     @Test func repeatedScrollEventsLoadTheCurrentPageOnce() async {
         let repo = RetryFavorites()
         let model = RemoteFavoritesViewModel(repository: repo, scope: scope)

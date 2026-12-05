@@ -22,16 +22,26 @@ public enum DownloadLibraryViewError: String, Sendable { case staleSession, conf
     private let sessions: any SessionProvider
     private let waitForPoll: @Sendable () async throws -> Void
     private var revision=UUID()
-    private var dirty=true
+    private var dirty=false
     private var dirtyRevision=UUID()
     public private(set) var sortSaving=false
     private var operations: [UUID:UUID] = [:]
     private var pollTask: Task<Void,Never>?
     private var activity=UUID()
     public init(repository: any DownloadLibraryReading, controls: any DownloadLibraryControlling,
-                sessions: any SessionProvider, scope: SessionScope,
+                sessions: any SessionProvider, scope: SessionScope, target: DownloadLibraryTarget = .all,
+                initialSnapshot: DownloadLibraryViewSnapshot? = nil,
                 waitForPoll: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for:.seconds(1)) }) {
         self.repository=repository; self.controls=controls; self.sessions=sessions; self.scope=scope; self.waitForPoll=waitForPoll
+        self.target = target
+        if let snapshot = initialSnapshot {
+            self.target = snapshot.target
+            sort = snapshot.sort
+            items = snapshot.items
+            folders = snapshot.folders
+            counts = snapshot.counts
+            hasLoaded = true
+        }
     }
     public func items(matchingTitle fragment: String) -> [DownloadLibraryItem] {
         fragment.isEmpty ? items : items.filter { $0.summary.titleContains(fragment) }

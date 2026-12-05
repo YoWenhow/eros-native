@@ -91,10 +91,12 @@ private struct TagTranslationInfoView:View {
                         ?? (entry.key.namespace + ":" + entry.key.original)
                     Text(verbatim: source).font(.subheadline)
                     Text(verbatim:entry.description ?? "暂无说明").fixedSize(horizontal:false,vertical:true)
-                    if let base=URL(string:"https://ehwiki.org/wiki/") { Link("网站标签定义",destination:base.appendingPathComponent(entry.key.original)) }
+                    if let base=URL(string:"https://ehwiki.org/wiki/") { Link("网站标签定义", destination: base.appendingPathComponent(entry.key.original)).appAccentTint() }
 
                 }.frame(maxWidth:.infinity,alignment:.leading).padding().textSelection(.enabled)
-            }.navigationTitle("标签说明").navigationBarTitleDisplayMode(.inline)
+            }
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .navigationTitle("标签说明").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
         }
     }

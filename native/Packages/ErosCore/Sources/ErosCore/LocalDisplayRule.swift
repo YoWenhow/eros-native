@@ -47,9 +47,23 @@ public struct LocalRuleDecision: Equatable, Sendable {
 }
 
 public enum LocalRuleEvaluator {
-    /// List tags can be truncated. Only a detail response can prove a missing tag does not match.
+    public static func requiresCompleteTags(_ rules: [LocalDisplayRule], account: AccountID) -> Bool {
+        rules.contains { $0.enabled && $0.account == account && ($0.kind == .tag || $0.kind == .language) }
+    }
+
+    public static func hiddenKeys(in items: [GallerySummary], rules: [LocalDisplayRule], account: AccountID,
+                                  completeTags: [GalleryKey: [TagGroup]] = [:]) -> Set<GalleryKey> {
+        let enabled = rules.filter { $0.enabled && $0.account == account }
+        guard !enabled.isEmpty else { return [] }
+        return Set(items.lazy.filter {
+            evaluate($0, rules: enabled, account: account, completeTags: completeTags[$0.reference.key]).hidden
+        }.map(\.reference.key))
+    }
+
+    /// Sparse list tags can prove a match. A complete metadata or detail response can also prove absence.
     public static func evaluate(_ summary: GallerySummary, rules: [LocalDisplayRule], account: AccountID,
                                 completeTags: [TagGroup]? = nil) -> LocalRuleDecision {
+        let resolvedTags = completeTags ?? summary.completeRuleTags
         var hits: [LocalDisplayRule] = []
         var unknown = false
         for rule in rules where rule.enabled && rule.account == account {
@@ -59,12 +73,12 @@ public enum LocalRuleEvaluator {
             case .category: matched = summary.category.map { LocalDisplayRule.normalized($0) == rule.value }
             case .tag, .language:
                 let namespace = rule.kind == .language ? "language" : rule.namespace!
-                let groups = completeTags ?? summary.listTags ?? []
+                let groups = resolvedTags ?? summary.listTags ?? []
                 let hit = groups.contains { group in
                     group.namespace.map(LocalDisplayRule.normalized) == namespace &&
                         group.tags.contains { LocalDisplayRule.normalized($0) == rule.value }
                 }
-                matched = hit ? true : (completeTags == nil ? nil : false)
+                matched = hit ? true : (resolvedTags == nil ? nil : false)
             }
             if matched == true { hits.append(rule) }
             if matched == nil { unknown = true }

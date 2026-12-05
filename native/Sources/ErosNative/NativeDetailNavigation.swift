@@ -31,11 +31,13 @@ struct GalleryDetailRoute: Hashable {
     let download: DownloadLibraryItem?
     let waitsForInitialJapaneseTitle: Bool
     let prepareNavigation: (@MainActor @Sendable () -> Void)?
+    let detailReadback: (@MainActor @Sendable (GalleryDetail) -> Void)?
 
     init(reference: GalleryReference, scope: SessionScope, source: DetailTransitionSource? = nil,
          summary: GallerySummary? = nil, download: DownloadLibraryItem? = nil,
          waitsForInitialJapaneseTitle: Bool = false,
-         prepareNavigation: (@MainActor @Sendable () -> Void)? = nil) {
+         prepareNavigation: (@MainActor @Sendable () -> Void)? = nil,
+         detailReadback: (@MainActor @Sendable (GalleryDetail) -> Void)? = nil) {
         self.reference = reference
         self.scope = scope
         self.source = source
@@ -43,6 +45,7 @@ struct GalleryDetailRoute: Hashable {
         self.download = download
         self.waitsForInitialJapaneseTitle = waitsForInitialJapaneseTitle
         self.prepareNavigation = prepareNavigation
+        self.detailReadback = detailReadback
     }
 
     // The list snapshot is initial display data for this push. It cannot change path identity.

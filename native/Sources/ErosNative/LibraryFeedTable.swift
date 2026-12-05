@@ -20,6 +20,9 @@ import ErosServices
         table?.receive(input, while: eligible)
     }
     func prepareNavigation() { table?.prepareNavigationViewport() }
+    func applyRulesAfterDetailReturn(_ readback: @escaping @MainActor () -> Void) {
+        table?.applyRulesAfterDetailReturn(readback)
+    }
     func restoreNavigationScroll() { table?.connectNavigationScroll(reasserting: true) }
     func cancel() { table?.retire() }
     func cancelObsoleteSource() {
@@ -40,11 +43,13 @@ struct LibraryPaginationRow: Equatable {
 }
 
 struct LibraryFeedRow: Identifiable, Equatable {
-    enum ID: Hashable { case empty, initialError, refreshError, rules, downloadUnavailable, gallery(GalleryKey), mosaic, footer }
+    enum ID: Hashable { case empty, initialError, refreshError, rules, rulesLoading, titlesLoading, downloadUnavailable, gallery(GalleryKey), mosaic, footer }
     enum Value: Equatable {
         case empty
         case error(AppError, busy: Bool)
         case rules(AccountID, hidden: Int, revealed: Bool, error: String?)
+        case rulesLoading
+        case titlesLoading
         case downloadUnavailable
         case gallery(GallerySummary, SessionScope, GalleryDownloadStatus?, showsSeparator: Bool)
         case mosaic([GallerySummary], SessionScope, [GalleryID: GalleryDownloadStatus], GalleryMosaicStyle, columns: Int)
@@ -113,10 +118,11 @@ enum GalleryFeedPresentation: Equatable {
         }
     }
 
-    private func visibleAnchor(in presentation: GalleryFeedPresentation, requiresScroll: Bool) -> VisibleAnchor? {
+    private func visibleAnchor(in presentation: GalleryFeedPresentation, requiresScroll: Bool,
+                               excluding excluded: GalleryKey? = nil) -> VisibleAnchor? {
         markers = markers.filter { $0.value.view != nil }
         var anchor: VisibleAnchor?
-        for (key, marker) in markers where marker.presentation == presentation {
+        for (key, marker) in markers where marker.presentation == presentation && key != excluded {
             guard let view = marker.view, let scroll = scrollView(containing: view) else { continue }
             let inset = scroll.adjustedContentInset
             if requiresScroll && scroll.contentOffset.y <= -inset.top + 1 { continue }
@@ -136,9 +142,9 @@ enum GalleryFeedPresentation: Equatable {
         return anchor
     }
 
-    func prepareDetailReturn(in presentation: GalleryFeedPresentation) {
+    func prepareDetailReturn(in presentation: GalleryFeedPresentation, excluding excluded: GalleryKey? = nil) {
         cancelDetailReturn()
-        guard let anchor = visibleAnchor(in: presentation, requiresScroll: false),
+        guard let anchor = visibleAnchor(in: presentation, requiresScroll: false, excluding: excluded),
               let window = anchor.scroll.window else { return }
         detailReturn = DetailReturn(key: anchor.key, presentation: presentation,
             windowY: anchor.view.convert(anchor.view.bounds, to: window).minY)
@@ -267,6 +273,7 @@ struct GalleryFeedScrollAnchor: UIViewRepresentable {
 
 struct LibraryFeedTable: UIViewControllerRepresentable {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appAccent) private var accent
 
     let actions: LibraryRootListActions
     let safeAreaInsets: EdgeInsets
@@ -286,7 +293,7 @@ struct LibraryFeedTable: UIViewControllerRepresentable {
         LibraryFeedTableController()
     }
     func updateUIViewController(_ controller: LibraryFeedTableController, context: Context) {
-        controller.update(self, environment: context.environment, colorScheme: colorScheme)
+        controller.update(self, environment: context.environment, colorScheme: colorScheme, accent: accent)
     }
     static func dismantleUIViewController(_ controller: LibraryFeedTableController, coordinator: ()) {
         controller.detach()
@@ -296,6 +303,7 @@ struct LibraryFeedTable: UIViewControllerRepresentable {
 @MainActor @Observable
 private final class LibraryFeedAppearance {
     var colorScheme: ColorScheme = .light
+    var accent: AppAccentColor = .preset(.systemBlue)
 }
 
 private struct LibraryFeedHostedRow: View {
@@ -307,6 +315,7 @@ private struct LibraryFeedHostedRow: View {
         // UIHostingConfiguration owns a separate SwiftUI root. Keep its color
         // scheme live even when the row data and its environment snapshot are unchanged.
         content.environment(\.colorScheme, appearance.colorScheme)
+            .environment(\.appAccent, appearance.accent)
             .environment(\.self, environment)
     }
 }
@@ -349,6 +358,8 @@ private struct LibraryFeedHostedRow: View {
     private var navigationViewport: NavigationViewport?
     private var updatingNavigationViewport = false
     private var scheduledViewportRestore: UUID?
+    private var pendingRuleReadback: (@MainActor () -> Void)?
+    private var ruleReadbackScheduled = false
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
@@ -370,7 +381,28 @@ private struct LibraryFeedHostedRow: View {
         super.viewDidAppear(animated)
         if let id = navigationViewport?.id { restoreNavigationViewportIfVisible(id: id) }
         restoreGalleryViewport()
+        scheduleRuleReadback()
     }
+
+    func applyRulesAfterDetailReturn(_ readback: @escaping @MainActor () -> Void) {
+        pendingRuleReadback = readback
+        scheduleRuleReadback()
+    }
+
+    private func scheduleRuleReadback() {
+        guard pendingRuleReadback != nil, !ruleReadbackScheduled else { return }
+        ruleReadbackScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.ruleReadbackScheduled = false
+            guard let readback = self.pendingRuleReadback, self.ownsCurrentSource, self.navigationViewport == nil,
+                  let owner = self.navigationScrollOwner, owner.transitionCoordinator == nil,
+                  owner.navigationController?.topViewController === owner, self.viewIfLoaded?.window != nil else { return }
+            self.pendingRuleReadback = nil
+            readback()
+        }
+    }
+
     func prepareNavigationViewport() {
         guard isAvailable, cycle.phase == .idle, returningControl == nil, !control.isRefreshing else { return }
         // A new accepted push owns a new lease even if an old return is settling.
@@ -405,6 +437,7 @@ private struct LibraryFeedHostedRow: View {
                   owner.navigationController?.topViewController === owner else { return }
             self.maintainNavigationViewport()
             self.navigationViewport = nil
+            self.scheduleRuleReadback()
             #if DEBUG
             NativeUITrace.shared.event("library.viewport.restore", ["top": self.table.adjustedContentInset.top,
                 "y": self.table.contentOffset.y])
@@ -436,6 +469,7 @@ private struct LibraryFeedHostedRow: View {
         ])
         table.contentInsetAdjustmentBehavior = .always
         setContentScrollView(table, for: [.top, .bottom])
+        table.topEdgeEffect.style = .soft
         table.alwaysBounceVertical = true
         table.keyboardDismissMode = .onDrag
         table.backgroundColor = .systemGroupedBackground
@@ -461,7 +495,7 @@ private struct LibraryFeedHostedRow: View {
         control.addTarget(self, action: #selector(pulled), for: .valueChanged)
     }
 
-    func update(_ input: LibraryFeedTable, environment: EnvironmentValues, colorScheme: ColorScheme) {
+    func update(_ input: LibraryFeedTable, environment: EnvironmentValues, colorScheme: ColorScheme, accent: AppAccentColor) {
         loadViewIfNeeded()
         if let previous = self.input, previous.presentation != input.presentation {
             navigationViewport = nil
@@ -471,6 +505,7 @@ private struct LibraryFeedHostedRow: View {
         updateContentSafeArea()
         rowEnvironment = environment
         if rowAppearance.colorScheme != colorScheme { rowAppearance.colorScheme = colorScheme }
+        if rowAppearance.accent != accent { rowAppearance.accent = accent }
         input.actions.attach(self)
         connectNavigationScroll()
         if !input.enabled || !ownsCurrentSource {
@@ -485,6 +520,7 @@ private struct LibraryFeedHostedRow: View {
         connectNavigationScroll()
         maintainNavigationViewport()
         scheduleNavigationViewportRestoration()
+        scheduleRuleReadback()
     }
 
     fileprivate func connectNavigationScroll(reasserting: Bool = false) {
@@ -730,6 +766,7 @@ private struct LibraryFeedHostedRow: View {
     func retire() { cycle.cancel(on: self) }
 
     func detach() {
+        pendingRuleReadback = nil
         input?.actions.detach(self)
         retire()
         input = nil

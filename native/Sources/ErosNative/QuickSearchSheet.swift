@@ -52,6 +52,7 @@ struct QuickSearchSheet: View {
                     }
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("快速搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -180,6 +181,7 @@ private struct QuickSearchEditor: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("新增快速搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

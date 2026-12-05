@@ -187,7 +187,7 @@ private struct ReaderProgressTrack: View {
                     .fill(Color.primary.opacity(0.20))
                     .frame(width: geometry.length, height: 2.5)
                     .overlay(alignment: rightToLeft ? .trailing : .leading) {
-                        Capsule().fill(.tint)
+                        Capsule().fill(.tint).appAccentTint()
                             .frame(width: geometry.length * CGFloat(fraction))
                     }
                     .position(x: proxy.size.width / 2, y: centerY)

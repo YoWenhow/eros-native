@@ -2,9 +2,13 @@ import SwiftUI
 import UIKit
 
 struct ReaderLoadingSweep: UIViewRepresentable {
+    @Environment(\.appAccent) private var accent
+
     func makeUIView(context: Context) -> TrackView { TrackView() }
 
-    func updateUIView(_ view: TrackView, context: Context) {}
+    func updateUIView(_ view: TrackView, context: Context) {
+        view.tintColor = accent.uiColor
+    }
 
     static func dismantleUIView(_ view: TrackView, coordinator: ()) {
         view.stopAnimation()

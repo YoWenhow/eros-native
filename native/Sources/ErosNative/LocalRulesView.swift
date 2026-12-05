@@ -60,6 +60,7 @@ import ErosServices
         defer { if tickets[account] == ticket { busy.remove(account) } }
         do {
             let store = try await store()
+            guard tickets[account] == ticket else { return false }
             try await operation(store)
             let values = try await store.rules(account: account)
             guard tickets[account] == ticket else { return false }
@@ -109,20 +110,28 @@ struct LocalRulesSettingsView: View {
             }
             ForEach(catalog.rules(account)) { rule in
                 HStack {
-                    Button { editing = RuleEditRequest(rule: rule) } label: {
+                    Button {
+                        guard !catalog.busy.contains(account) else { return }
+                        editing = RuleEditRequest(rule: rule)
+                    } label: {
                         Text(rule.explanation).frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(.plain)
                     Toggle("启用规则", isOn: Binding(get: { rule.enabled }, set: { value in
+                        guard value != rule.enabled, !catalog.busy.contains(account) else { return }
                         Task {
-                            if let updated = try? LocalDisplayRule(id: rule.id, account: account, version: rule.version + 1,
-                                createdAt: rule.createdAt, enabled: value, kind: rule.kind, namespace: rule.namespace, value: rule.value) {
-                                _ = await catalog.save(updated, expected: rule.version)
-                            }
+                            guard catalog.rules(account).contains(where: { $0.id == rule.id && $0.version == rule.version }),
+                                  let updated = try? LocalDisplayRule(id: rule.id, account: account, version: rule.version + 1,
+                                    createdAt: rule.createdAt, enabled: value, kind: rule.kind, namespace: rule.namespace, value: rule.value)
+                            else { return }
+                            _ = await catalog.save(updated, expected: rule.version)
                         }
-                    })).labelsHidden()
-                }.disabled(catalog.busy.contains(account))
-                    .background(NativeMainScrollAnchor())
-                    .swipeActions { Button("删除", role: .destructive) { deleting = rule } }
+                    })).labelsHidden().disabled(catalog.busy.contains(account))
+                }
+                .background(NativeMainScrollAnchor())
+                .swipeActions {
+                    Button("删除", role: .destructive) { deleting = rule }
+                        .disabled(catalog.busy.contains(account))
+                }
             }
             if catalog.snapshots[account] != nil && catalog.rules(account).isEmpty {
                 Text("暂无本地屏蔽规则").foregroundStyle(.secondary).background(NativeMainScrollAnchor())
@@ -185,7 +194,9 @@ private struct LocalRuleEditor: View {
                         }
                     }.disabled(catalog.busy.contains(account))
                 }
-            }.navigationTitle(rule == nil ? "新增本地规则" : "编辑本地规则")
+            }
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .navigationTitle(rule == nil ? "新增本地规则" : "编辑本地规则")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { Button("取消") { dismiss() }.disabled(catalog.busy.contains(account)) }

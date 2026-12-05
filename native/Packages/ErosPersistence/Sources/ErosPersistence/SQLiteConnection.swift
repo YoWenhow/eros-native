@@ -1,5 +1,6 @@
 import Foundation
 import CSQLite
+import Synchronization
 import ErosCore
 
 public enum PersistenceError: Error, Equatable, Sendable {
@@ -24,6 +25,22 @@ struct Migration: Sendable {
     }
 }
 
+/// In-memory invalidation for a view read from the owning connection. A
+/// synchronous UI first frame may consult the stamp without touching SQLite.
+final class SQLiteViewRevision: Sendable {
+    private let stamp = Mutex<UInt64?>(0)
+
+    var current: UInt64? {
+        stamp.withLock { value in
+            guard let value, value.isMultiple(of: 2) else { return nil }
+            return value
+        }
+    }
+
+    func advance() { stamp.withLock { $0? &+= 1 } }
+    func invalidate() { stamp.withLock { $0 = nil } }
+}
+
 /// Accessible only from the owning database actor (or isolated temporary-database tests).
 /// The wrapper is Sendable solely to permit actor initialization/deinitialization ownership.
 final class SQLiteConnection: @unchecked Sendable {
@@ -32,6 +49,7 @@ final class SQLiteConnection: @unchecked Sendable {
     private var handle: OpaquePointer?
     private var storageLease: StorageLease?
     private var inTransaction = false
+    let viewRevision = SQLiteViewRevision()
     #if DEBUG
     var diagnosticStatementCount=0
     var diagnosticSingleGalleryReads=0
@@ -60,7 +78,11 @@ final class SQLiteConnection: @unchecked Sendable {
         } catch { close(); throw error }
     }
     deinit { close() }
-    func close() { if let handle { sqlite3_close_v2(handle) }; handle = nil }
+    func close() {
+        viewRevision.invalidate()
+        if let handle { sqlite3_close_v2(handle) }
+        handle = nil
+    }
     private func useDeleteJournal() throws {
         guard let mode = try rows("PRAGMA journal_mode=DELETE").first,
               case .text("delete") = mode[0] else { throw PersistenceError.corruptRecord }
@@ -74,6 +96,7 @@ final class SQLiteConnection: @unchecked Sendable {
         guard checkpoint == SQLITE_OK else { try fail(checkpoint) }
         let closed = sqlite3_close(handle)
         guard closed == SQLITE_OK else { try fail(closed) }
+        viewRevision.invalidate()
         self.handle = nil
     }
     private func fail(_ code: Int32) throws -> Never {
@@ -104,6 +127,9 @@ final class SQLiteConnection: @unchecked Sendable {
             }
             guard code == SQLITE_OK else { try fail(code) }
         }
+        let writes = sqlite3_stmt_readonly(statement) == 0
+        if writes { viewRevision.advance() }
+        defer { if writes { viewRevision.advance() } }
         var result: [[SQLValue]] = []
         while true {
             let step = sqlite3_step(statement)

@@ -83,6 +83,7 @@ struct SearchFilterSheet: View {
             .alert("无法应用筛选", isPresented: $showingError) {
                 Button("好", role: .cancel) {}
             } message: { Text(message ?? "请检查筛选条件。") }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("高级筛选")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

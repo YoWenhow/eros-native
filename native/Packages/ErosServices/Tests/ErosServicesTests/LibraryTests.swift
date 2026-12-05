@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import Testing
 import ErosCore
 import ErosServices
 
@@ -31,6 +32,25 @@ private actor FeedRepository: GalleryRepository {
     func readerPages(request: ReaderPagesRequest) async throws -> PagedResult<ReaderPage> { throw AppError.notFound }
 }
 
+@MainActor struct LibraryPageEntranceTests {
+    @Test func onlyAnAcceptedAutomaticAppendIssuesNewOrderedKeys() async throws {
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        let repository = FeedRepository()
+        let feed = LibraryViewModel(repository: repository)
+        await feed.refresh(scope: scope)
+        #expect(feed.pageEntrance == nil)
+        await feed.loadMore(trigger: .automatic(when: { true }))
+        let receipt = try #require(feed.pageEntrance)
+        #expect(receipt.items.map(\.galleryID.value) == [3])
+        #expect(Set(feed.lastPageKeys.map(\.galleryID.value)) == [2, 3])
+        await feed.loadMore(trigger: .automatic(when: { true }))
+        #expect(feed.next == nil && feed.pageEntrance == nil)
+        await feed.refresh(scope: scope)
+        await feed.loadMore()
+        #expect(feed.pagesLoaded == 2 && feed.pageEntrance == nil)
+    }
+}
+
 @MainActor final class LibraryTests: XCTestCase {
     let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
     func testTotalBelongsToQueryNotLoadedRowsAndResetsOnFailure() async {
@@ -56,6 +76,44 @@ private actor FeedRepository: GalleryRepository {
         XCTAssertEqual(Set(feed.lastPageKeys.map(\.galleryID.value)), [3,4])
         let count = await repo.calls; XCTAssertEqual(count, 3)
     }
+    func testAutomaticPreferenceIsRecheckedAndDoesNotSpendHiddenBudgetWhenOff() async {
+        let repo = FeedRepository()
+        let model = LibraryViewModel(repository: repo)
+        let scheduler = AutomaticPagination()
+        await model.refresh(scope: scope)
+        var enabled = false
+        var budget = HiddenPageBudget()
+        let trigger = PaginationTrigger.automatic(when: { enabled }, consumeBudget: {
+            budget.consume(allHidden: true, hasNext: model.next != nil)
+        })
+
+        XCTAssertNil(scheduler.schedule(trigger) { await model.loadMore(trigger: $0) })
+        enabled = true
+        let queued = scheduler.schedule(trigger) { await model.loadMore(trigger: $0) }
+        XCTAssertNotNil(queued)
+        enabled = false
+        await queued?.value
+        XCTAssertEqual(budget.batches, 0)
+        let stopped = await repo.calls
+        XCTAssertEqual(stopped, 1)
+
+        await model.loadMore()
+        XCTAssertEqual(model.pagesLoaded, 2)
+        XCTAssertEqual(budget.batches, 0)
+        enabled = true
+        await repo.configure(blocked: true)
+        let running = scheduler.schedule(trigger) { await model.loadMore(trigger: $0) }
+        while !(await repo.waiting()) { await Task.yield() }
+        enabled = false
+        scheduler.cancelPending()
+        await repo.release()
+        await running?.value
+        let finished = await repo.calls
+        XCTAssertEqual(finished, 3)
+        XCTAssertEqual(model.pagesLoaded, 3)
+        XCTAssertEqual(budget.batches, 1)
+    }
+
     func testAppendFailureRetriesSameCursorAndKeepsRows() async {
         let repo = FeedRepository()
         let model = LibraryViewModel(repository: repo)

@@ -75,6 +75,7 @@ struct ArchiveQuoteSheet: View {
                     }
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("归档下载").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() }.disabled(busy) }
@@ -116,7 +117,7 @@ struct ArchiveQuoteSheet: View {
                 } else if operation.state == .ready || operation.downloadJobID != nil {
                     downloadAction(operation,variant:offer.variant)
                 } else if [.creationUnknown,.paused,.failed,.cancelled].contains(operation.state) {
-                    Link("在网站核对",destination:offer.action).font(.footnote)
+                    Link("在网站核对", destination: offer.action).font(.footnote).appAccentTint()
                 }
             } else {
                 Button("创建档案") { confirmation = .create(offer) }

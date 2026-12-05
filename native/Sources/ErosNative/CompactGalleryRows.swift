@@ -21,6 +21,7 @@ struct CompactGalleryRow: View {
                 CompactGalleryCover(summary: summary, previews: previews, scope: scope)
             }.frame(width: GalleryListRowStyle.coverWidth, height: 144)
             CompactGalleryInfo(summary: summary, title: title, downloadStatus: downloadStatus)
+                .pageEntranceDrawing()
         }.accessibilityElement(children: .combine).contentShape(Rectangle())
     }
 }
@@ -28,15 +29,21 @@ struct CompactGalleryRow: View {
 /// Separate native controls keep cover navigation independent from continuing a history entry.
 struct CompactHistoryRow: View {
     let entry: HistoryEntry
+    let waitingForTitle: Bool
     let previews: PreviewImageLoader
     let scope: SessionScope
     let downloadStatus: GalleryDownloadStatus?
     let detailSource: DetailTransitionSource
     let openCover: () -> Void
     let openReader: () -> Void
-    @ObservedObject private var preferences = PreferencesStore.shared
     var body: some View {
-        let title = entry.summary.displayTitle(preferred: preferences.value.galleryTitleStyle)
+        GalleryTitleView(summary: entry.summary, scope: scope, loadsMissingTitles: false, waitsForJapaneseTitle: false,
+                         waitingForExternalTitle: waitingForTitle, titleAndSource: { title, _ in
+            row(title: title)
+        })
+    }
+
+    private func row(title: String) -> some View {
         HStack(alignment: .top, spacing: GalleryListRowStyle.spacing) {
             Button(action: openCover) {
                 GalleryCoverSource(source: detailSource) {
@@ -58,7 +65,7 @@ private struct CompactGalleryCover: View {
     let previews: PreviewImageLoader
     let scope: SessionScope
     var body: some View {
-        OnlinePreview(url: summary.coverURL, loader: previews, scope: scope)
+        OnlinePreview(url: summary.coverURL, loader: previews, scope: scope, fadesWhenReady: true)
             .frame(width: GalleryListRowStyle.coverWidth, height: 144).clipped().accessibilityHidden(true).id(scope)
     }
 }
@@ -89,7 +96,7 @@ private struct CompactGalleryInfo: View {
                                     if downloadStatus.isComplete {
                                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                                     } else {
-                                        Image(systemName: "arrow.down.circle").foregroundStyle(.tint)
+                                        Image(systemName: "arrow.down.circle").foregroundStyle(Color(uiColor: .systemBlue))
                                     }
                                 }.accessibilityHidden(true)
                             }
@@ -142,7 +149,7 @@ struct CompactDownloadRow: View {
         HStack(alignment: .top, spacing: GalleryListRowStyle.spacing) {
             Button(action: openCover) {
                 GalleryCoverSource(source: galleryDetailSource) {
-                    LocalDownloadCover(item: item, coordinator: coordinator, scope: scope)
+                    LocalDownloadCover(item: item, coordinator: coordinator, scope: scope, fadesWhenReady: true)
                 }.frame(width: GalleryListRowStyle.coverWidth, height: 150).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -225,7 +232,7 @@ struct CompactDownloadRow: View {
                                     if controlBusy { ProgressView() }
                                     else { Image(systemName:DownloadStateMachine.restartable(item.state) ? "pause.fill" : "play.fill") }
                                 }.frame(width: GalleryListRowStyle.controlWidth, height: 44)
-                            }.buttonStyle(.plain).foregroundStyle(.tint)
+                            }.buttonStyle(.plain).foregroundStyle(.tint).appAccentTint()
                                 .accessibleGlass(in:Circle()).disabled(controlBusy)
                                 .accessibilityLabel(DownloadStateMachine.restartable(item.state) ? "暂停下载" : "继续下载")
                         }

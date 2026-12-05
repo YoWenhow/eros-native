@@ -42,6 +42,7 @@ struct DownloadedVersionList: View {
                 Button { openReader(.download(version.item.jobID, nil, context.scope)) } label: { row(version) }
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .navigationTitle("已下载版本").navigationBarTitleDisplayMode(.inline)
         .task {
             do {

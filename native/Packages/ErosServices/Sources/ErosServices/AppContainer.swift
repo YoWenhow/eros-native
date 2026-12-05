@@ -31,7 +31,8 @@ public struct AppContainer: Sendable {
                 database: SQLiteDatabase, archiveOperations: ArchiveOperationService? = nil,
                 downloadFileHealth: DownloadFileHealthVerifier? = nil, downloadStatusSite: Site? = nil,
                 storage: LibraryStorage? = nil, galleryTitleLookup: GalleryTitleLookup? = nil,
-                availableDownloadSites: (@Sendable (AccountID) async -> Set<Site>)? = nil) {
+                availableDownloadSites: (@Sendable (AccountID) async -> Set<Site>)? = nil,
+                galleryTitleClient: HTTPClient? = nil) {
         self.storage = storage
         self.galleryTitleLookup = galleryTitleLookup
         let support = storage?.layout.applicationSupport ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -63,7 +64,8 @@ public struct AppContainer: Sendable {
         downloadLibrary = DownloadLibraryRepository(database: database, sessions: sessions,
             verifyFileHealth: downloadFileHealth.map { $0.health(of:) }, downloadStatusSite: downloadStatusSite,
             availableSites: availableDownloadSites)
-        remoteFavorites = LiveFavoritesRepository(client: client, sessions: sessions, policy: client.classifier.policy, storageLease: lease)
+        remoteFavorites = LiveFavoritesRepository(client: client, sessions: sessions, policy: client.classifier.policy,
+            storageLease: lease, titleClient: galleryTitleClient)
         history = SQLiteHistoryStore(database: database);favorites = SQLiteLocalFavoritesStore(database: database);downloads = SQLiteDownloadStore(database: database)
     }
     public static func live(layout baseLayout: StorageLayout, sessions: any SessionProvider,
@@ -103,7 +105,7 @@ public struct AppContainer: Sendable {
             client: client, database: database, archiveOperations: archive,
             downloadFileHealth: DownloadFileHealthVerifier(database: database, root: layout.downloads,
                 validate: archiveImageValidator, publicRoot: storage.publicDownloads), storage: storage,
-            galleryTitleLookup: galleryTitles, availableDownloadSites: availableDownloadSites)
+            galleryTitleLookup: galleryTitles, availableDownloadSites: availableDownloadSites, galleryTitleClient: titleClient)
     }
 }
 

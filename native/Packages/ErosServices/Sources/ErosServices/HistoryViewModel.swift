@@ -25,16 +25,21 @@ public struct HistoryEntry: Identifiable, Sendable {
     public private(set) var metadataFailures: Set<GalleryID> = []
     private let repository: (any GalleryRepository)?
     private var metadataActive = false
+    private var mayResolveTitles = false
+    private var metadataNetworkAvailable: Bool?
     private var metadataQueue: [GalleryID] = []
     private var attempted: Set<GalleryID> = []
+    private var completedMetadata: Set<GalleryID> = []
     private var metadataTask: Task<Void, Never>?
 
-    public init(database: SQLiteDatabase, sessions: any SessionProvider, scope: SessionScope, repository: (any GalleryRepository)? = nil) {
+    public init(database: SQLiteDatabase, sessions: any SessionProvider, scope: SessionScope,
+                repository: (any GalleryRepository)? = nil, metadataNetworkAvailable: Bool? = true) {
         self.repository = repository
+        self.metadataNetworkAvailable = metadataNetworkAvailable
         self.database = database; self.sessions = SessionGuard(provider: sessions); self.scope = scope
     }
     public func load() async {
-        stopMetadata(); metadataActive = true; attempted = []; metadataFailures = []
+        stopMetadata()
         let ticket = UUID(); revision = ticket; loading = true; error = nil
         defer { if revision == ticket { loading = false; metadataPass = UUID() } }
         do {
@@ -55,8 +60,15 @@ public struct HistoryEntry: Identifiable, Sendable {
                     unreadableSummary = true
                 }
             }
-            try await sessions.check(scope)
+            let session = try await sessions.provider.current()
+            try Task.checkCancellation()
+            guard session.scope == scope else { throw AppError.staleSession }
             if ticket == revision {
+                metadataActive = repository != nil && session.permitsNetwork && metadataNetworkAvailable != false
+                mayResolveTitles = metadataActive
+                attempted.removeAll()
+                completedMetadata.removeAll()
+                metadataFailures.removeAll()
                 items = result
                 error = unreadableSummary ? .parseMismatch : nil
                 AppLog.shared.scheduleOperation(area: "history", phase: "load",
@@ -68,14 +80,32 @@ public struct HistoryEntry: Identifiable, Sendable {
                 outcome: ticket == revision && !Task.isCancelled ? .ended(with: error) : .cancelled, request: ticket)
             guard !(error is CancellationError) else { return }
             if ticket == revision {
+                mayResolveTitles = false
                 self.error = error as? AppError ?? .unsupportedContent
                 if self.error == .staleSession { items = [] }
             }
         }
     }
+    public func setMetadataNetworkAvailability(_ available: Bool) {
+        guard metadataNetworkAvailable != available else { return }
+        let wasChecking = metadataNetworkAvailable == nil
+        metadataNetworkAvailable = available
+        if !available {
+            mayResolveTitles = false
+            stopMetadata()
+        } else if wasChecking, metadataActive {
+            metadataPass = UUID()
+        }
+    }
+
+    public func isAwaitingMetadata(for entry: HistoryEntry) -> Bool {
+        mayResolveTitles && entry.summary.sourceTitles == nil && entry.progress.scope == scope.storage &&
+            !completedMetadata.contains(entry.id) && !metadataFailures.contains(entry.id)
+    }
+
     /// Only visible rows missing tags or source titles are queued, one at a time; progress is unchanged.
     public func requestMetadata(_ id: GalleryID) {
-        guard metadataActive, repository != nil, !loading, !changing, !attempted.contains(id),
+        guard metadataActive, metadataNetworkAvailable == true, !loading, !changing, !attempted.contains(id),
               let entry = items.first(where: { $0.id == id }), entry.progress.scope == scope.storage,
               entry.summary.listTags == nil || entry.summary.sourceTitles == nil else { return }
         attempted.insert(id); metadataQueue.append(id)
@@ -99,11 +129,11 @@ public struct HistoryEntry: Identifiable, Sendable {
     private func enrich(_ id: GalleryID, pass: UUID) async {
         guard let repository, let entry = items.first(where: { $0.id == id }) else { return }
         do {
-            try await sessions.check(scope)
+            try await sessions.checkNetwork(scope)
             let detail = try await repository.detail(request: GalleryRequest(reference: entry.summary.reference, scope: scope))
-            try await sessions.check(scope)
-            guard pass == metadataPass, let current = items.first(where: { $0.id == id }),
-                  detail.summary.reference.key == current.summary.reference.key else { return }
+            try await sessions.checkNetwork(scope)
+            guard pass == metadataPass, let current = items.first(where: { $0.id == id }) else { return }
+            guard detail.summary.reference.key == current.summary.reference.key else { throw AppError.parseMismatch }
             let old = current.summary, fresh = detail.summary
             // Preserve the historical count: old edition progress must remain valid.
             let summary = try GallerySummary(reference: old.reference, title: fresh.title, coverURL: fresh.coverURL ?? old.coverURL,
@@ -115,14 +145,16 @@ public struct HistoryEntry: Identifiable, Sendable {
             try await sessions.check(scope)
             guard pass == metadataPass, let index = items.firstIndex(where: { $0.id == id }) else { return }
             items[index] = HistoryEntry(summary: summary, progress: items[index].progress)
-        } catch is CancellationError {} catch {
-            if pass == metadataPass && !Task.isCancelled {
-                metadataFailures.insert(id)
-                switch error as? AppError {
-                case .transport, .rateLimited, .quotaExceeded, .authenticationRequired, .staleSession:
-                    metadataQueue = []; metadataActive = false
-                default: break
-                }
+            completedMetadata.insert(id)
+        } catch {
+            guard pass == metadataPass, !Task.isCancelled else { return }
+            metadataFailures.insert(id)
+            switch error as? AppError {
+            case .transport, .rateLimited, .quotaExceeded, .authenticationRequired, .staleSession:
+                mayResolveTitles = false
+                metadataQueue.removeAll()
+                metadataActive = false
+            default: break
             }
         }
     }

@@ -40,7 +40,8 @@ struct CurrentAccountView: View {
                                 Text(verbatim: profile.profileName ?? (account.profileLoading ? "正在读取昵称…" : "昵称暂不可用"))
                                 Spacer()
                                 Image(systemName: "checkmark")
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(.tint)
+                                    .appAccentTint()
                                     .accessibilityLabel("已选中")
                             }
                             Text("EH \(accessLabel(snapshot, site: .eh)) · EX \(accessLabel(snapshot, site: .ex))")

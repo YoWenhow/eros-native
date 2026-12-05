@@ -8,15 +8,20 @@ private actor HistoryTagRepository: GalleryRepository {
     var count = 0
     var fail = false
     var hold = false
+    var japaneseTitle: String? = "豊かな原題"
     var gate: CheckedContinuation<Void,Never>?
-    func configure(fail:Bool = false,hold:Bool = false) { self.fail=fail; self.hold=hold }
+    func configure(fail: Bool = false, hold: Bool = false, japaneseTitle: String? = "豊かな原題") {
+        self.fail = fail
+        self.hold = hold
+        self.japaneseTitle = japaneseTitle
+    }
     func waiting() -> Bool { gate != nil }
     func release() { gate?.resume(); gate=nil }
     func detail(request:GalleryRequest) async throws -> GalleryDetail {
         count += 1
         if hold { await withCheckedContinuation { gate=$0 } }
         if fail { throw AppError.transport(code:-1009) }
-        return try GalleryDetail(summary:GallerySummary(reference:request.reference,title:"Enriched",pageCount:NonnegativeCount(3)),tags:[TagGroup(namespace:"artist",tags:["sample"])],sourceTitles:GallerySourceTitles(gn:"Enriched",gj:"豊かな原題"))
+        return try GalleryDetail(summary:GallerySummary(reference:request.reference,title:"Enriched",pageCount:NonnegativeCount(3)),tags:[TagGroup(namespace:"artist",tags:["sample"])],sourceTitles:GallerySourceTitles(gn:"Enriched",gj:japaneseTitle))
     }
     func list(request:GalleryListRequest) throws -> PagedResult<GallerySummary> { throw AppError.notFound }
     func readerPages(request:ReaderPagesRequest) throws -> PagedResult<ReaderPage> { throw AppError.notFound }
@@ -39,11 +44,13 @@ private actor HistoryTagRepository: GalleryRepository {
         let provider=MutableSessionProvider(SessionState(scope:scope,authentication:.authenticated)), repo=HistoryTagRepository()
         let model=HistoryViewModel(database:db,sessions:provider,scope:scope,repository:repo)
         await model.load(); let old=model.items[0].progress, id=model.items[0].id
+        XCTAssertTrue(model.isAwaitingMetadata(for: model.items[0]))
         model.requestMetadata(id); model.requestMetadata(id)
         for _ in 0..<100 where model.items[0].summary.listTags == nil { try await Task.sleep(for:.milliseconds(5)) }
         XCTAssertEqual(model.items[0].summary.listTags?.first?.tags,["sample"])
         XCTAssertEqual(model.items[0].progress,old); XCTAssertEqual(model.items[0].summary.pageCount?.value,30)
         XCTAssertEqual(model.items[0].displayTitle,"豊かな原題"); XCTAssertEqual(model.items[0].summary.title,"Enriched")
+        XCTAssertFalse(model.isAwaitingMetadata(for: model.items[0]))
         await model.load(); model.requestMetadata(id)
         let count=await repo.count; XCTAssertEqual(count,1)
         XCTAssertEqual(model.items[0].summary.listTags?.first?.tags,["sample"])
@@ -56,18 +63,75 @@ private actor HistoryTagRepository: GalleryRepository {
         let db=try SQLiteDatabase(url:root.appendingPathComponent("db.sqlite"))
         let scope=SessionScope(storage:StorageScope(accountID:AccountID(UUID()),site:.eh),generation:1)
         try await seed(db,scope:scope.storage)
+        try await seed(db,scope:scope.storage,id:43)
         let provider=MutableSessionProvider(SessionState(scope:scope,authentication:.authenticated)), repo=HistoryTagRepository()
         await repo.configure(fail:true)
         let model=HistoryViewModel(database:db,sessions:provider,scope:scope,repository:repo)
         await model.load(); let old=model.items[0], id=old.id
+        XCTAssertTrue(model.items.allSatisfy { model.isAwaitingMetadata(for: $0) })
         model.requestMetadata(id)
+        model.requestMetadata(model.items[1].id)
         for _ in 0..<100 where model.metadataFailures.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
         XCTAssertTrue(model.metadataFailures.contains(id)); XCTAssertEqual(model.items[0].summary,old.summary); XCTAssertEqual(model.items[0].progress,old.progress)
+        XCTAssertTrue(model.items.allSatisfy { !model.isAwaitingMetadata(for: $0) })
         model.requestMetadata(id); let count=await repo.count; XCTAssertEqual(count,1)
         await repo.configure(); await model.load(); model.requestMetadata(id)
         for _ in 0..<100 where model.items[0].summary.listTags == nil { try await Task.sleep(for:.milliseconds(5)) }
         XCTAssertNotNil(model.items[0].summary.listTags); model.stopMetadata(); await db.close()
     }
+    func testOfflineHistoryKeepsSavedTitleUntilReloadThenResolvesMissingJapanese() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = try SQLiteDatabase(url: root.appendingPathComponent("db.sqlite"))
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        try await seed(db, scope: scope.storage)
+        let online = SessionState(scope: scope, authentication: .authenticated)
+        let provider = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated, permitsNetwork: false))
+        let repo = HistoryTagRepository()
+        let model = HistoryViewModel(database: db, sessions: provider, scope: scope, repository: repo,
+            metadataNetworkAvailable: nil)
+        await model.load()
+        let entry = try XCTUnwrap(model.items.first)
+        XCTAssertFalse(model.isAwaitingMetadata(for: entry))
+        model.requestMetadata(entry.id)
+
+        await provider.update(online)
+        await model.load()
+        XCTAssertTrue(model.isAwaitingMetadata(for: entry))
+        model.requestMetadata(entry.id)
+        model.setMetadataNetworkAvailability(false)
+        XCTAssertFalse(model.isAwaitingMetadata(for: entry))
+        model.requestMetadata(entry.id)
+
+        model.setMetadataNetworkAvailability(true)
+        model.requestMetadata(entry.id)
+        let offlineRequests = await repo.count
+        XCTAssertEqual(offlineRequests, 0)
+        XCTAssertEqual(model.items.first?.displayTitle, "Synthetic history")
+
+        await repo.configure(hold: true, japaneseTitle: nil)
+        await model.load()
+        XCTAssertTrue(model.isAwaitingMetadata(for: entry))
+        model.requestMetadata(entry.id)
+        for _ in 0..<100 {
+            if await repo.waiting() { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(model.isAwaitingMetadata(for: entry))
+        await repo.release()
+        for _ in 0..<100 where model.items.first?.summary.sourceTitles == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let resolved = try XCTUnwrap(model.items.first)
+        XCTAssertFalse(model.isAwaitingMetadata(for: resolved))
+        XCTAssertNil(resolved.summary.sourceTitles?.gj)
+        XCTAssertEqual(resolved.displayTitle, "Enriched")
+        XCTAssertEqual(resolved.progress, entry.progress)
+        model.stopMetadata()
+        await db.close()
+    }
+
     func testCancelledAndStaleTagResponsesCannotWriteBack() async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)

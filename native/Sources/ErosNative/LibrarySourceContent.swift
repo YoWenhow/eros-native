@@ -4,6 +4,8 @@ import ErosServices
 
 struct LibrarySourceContent: View {
     @ObservedObject var model: OnlineLibraryModel
+    @ObservedObject private var rules = LocalRulesCatalog.shared
+    @ObservedObject private var preferences = PreferencesStore.shared
     @EnvironmentObject private var profiles:NativeProfileController
     let sources: LibrarySourcesViewModel
     let scope: SessionScope
@@ -20,6 +22,7 @@ struct LibrarySourceContent: View {
 
     var body: some View {
         let selected = sources.selected
+        let requiresRankingRuleTags = sources.requiresRankingRuleTags
         Group {
             if sources.requiresLogin {
                 ContentUnavailableView {
@@ -46,8 +49,12 @@ struct LibrarySourceContent: View {
                             model.state?.scope == scope && model.sources === sources
                     },
                     refreshFeedbackEnabled: refreshFeedbackEnabled,
-                    appliesLocalRules: selected.supportsLibraryFilters,
-                    loadMore: { guard sources.selected == selected else { return }; try? await sources.loadMore(scope: scope) },
+                    libraryScope: scope,
+                    requiresRankingRuleTags: requiresRankingRuleTags,
+                    loadMore: { trigger in
+                        guard sources.selected == selected else { return }
+                        try? await sources.loadMore(scope: scope, trigger: trigger)
+                    },
                     emptyTitle: selected == .watched ? "暂无关注内容" : "暂无内容",
                     emptyMessage: "网站返回了明确的空列表，可稍后刷新。")
                     .id(FeedIdentity(scope: scope, source: selected))
@@ -85,6 +92,18 @@ struct LibrarySourceContent: View {
                 try? await sources.refreshWatchedAfterMyTags(revision:revision,scope:scope)
             }
         }
+        .task(id: requiresRankingRuleTags) {
+            guard requiresRankingRuleTags, rules.snapshots[scope.storage.accountID] != nil,
+                  model.state?.scope == scope else { return }
+            // An enabled tag rule can require a new snapshot of a previously cached ranking.
+            try? await sources.load(scope: scope)
+        }
+        .task(id: preferences.value.galleryTitleStyle == .japanese) {
+            guard preferences.value.galleryTitleStyle == .japanese,
+                  sources.current.initialError == nil, sources.current.refreshError == nil,
+                  model.state?.scope == scope else { return }
+            await model.loadSources()
+        }
         .onChange(of: scope) { message = nil }
     }
     private func sourceButton(_ source: LibrarySourceSelection) -> some View {
@@ -101,6 +120,7 @@ struct LibrarySourceContent: View {
         if source != sources.selected { sourceWillChange() }
         message = nil
         Task {
+            if case .toplist = source { await rules.load(scope.storage.accountID) }
             guard id == selectionID, sources.activeScope == scope else { return }
             do { try await sources.select(source, scope: scope) }
             catch {

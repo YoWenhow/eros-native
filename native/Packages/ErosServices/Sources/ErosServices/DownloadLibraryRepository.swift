@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import ErosCore
 import ErosPersistence
 
@@ -32,9 +33,21 @@ extension DownloadCoordinator: DownloadLibraryControlling {
 }
 /// One live database. Gallery lists can also verify files through the local verifier.
 public actor DownloadLibraryRepository: DownloadLibraryReading {
-    private let database: SQLiteDatabase
+    private nonisolated let database: SQLiteDatabase
     private let sessions: any SessionProvider
-    private var cache: (scope: SessionScope, token: [String], snapshot: DownloadLibraryViewSnapshot)?
+
+    private struct CacheKey: Hashable {
+        let scope: SessionScope
+        let target: DownloadLibraryTarget
+    }
+
+    private struct CachedRead: Sendable {
+        let token: [String]
+        let revision: UInt64?
+        let snapshot: DownloadLibraryViewSnapshot
+    }
+
+    private nonisolated let cache = Mutex(ReaderMemoryCache<CacheKey, CachedRead>(maximumCost: 6_000, maximumCount: 4))
     private var request = UUID()
     private let downloadStatusSite: Site?
     private let availableSites: (@Sendable (AccountID) async -> Set<Site>)?
@@ -97,72 +110,63 @@ public actor DownloadLibraryRepository: DownloadLibraryReading {
         try await check(scope)
         try await database.saveSort(target:target,sort:sort,account:scope.storage.accountID)
         try await check(scope)
-        request=UUID(); cache=nil
+        request = UUID()
+        cache.withLock { $0.clear() }
     }
+    public nonisolated func preparedSnapshot(target: DownloadLibraryTarget, scope: SessionScope) -> DownloadLibraryViewSnapshot? {
+        guard let revision = database.downloadPresentationRevision else { return nil }
+        let key = CacheKey(scope: scope, target: target)
+        let entry = cache.withLock { $0.value(for: key) }
+        guard let entry, entry.revision == revision, database.downloadPresentationRevision == revision else { return nil }
+        return entry.snapshot
+    }
+
     public func load(target: DownloadLibraryTarget, scope: SessionScope, force: Bool = false) async throws -> DownloadLibraryViewSnapshot {
-        let ticket=UUID(); request=ticket
+        let ticket = UUID()
+        request = ticket
         try await check(scope)
-        let poll=try await database.pollDownloadLibrary(account:scope.storage.accountID)
-        // Cache the whole collection so a state-only change can move a row into or out of Unfinished.
-        let projectionTarget: DownloadLibraryTarget = target == .unfinished ? .all : target
-        let snapshot: DownloadLibraryViewSnapshot
-        if !force, let cache, cache.scope == scope, cache.token == poll.changeToken, cache.snapshot.target == projectionTarget {
-            let updates=Dictionary(uniqueKeysWithValues:poll.progress.map { ($0.jobID,$0) })
-            let items=try cache.snapshot.items.map { item -> DownloadLibraryItem in
-                guard let row=updates[item.jobID] else { throw PersistenceError.corruptRecord }
-                return try DownloadLibraryItem(jobID:item.jobID,owner:item.owner,folderID:item.folderID,summary:item.summary,state:row.state,completedPages:row.completed,totalPages:row.total,addedAt:item.addedAt,firstCompletedAt:item.firstCompletedAt,completionTimePolicy:item.completionTimePolicy,completionTimeOrigin:item.completionTimeOrigin,membershipRevision:item.membershipRevision,metadataRevision:item.metadataRevision,metadata:item.metadata,skippedPages:row.skipped,sourceKind:item.sourceKind,variant:item.variant,storedBytes:row.storedBytes)
-            }
-            var counts = cache.snapshot.counts
-            counts[.unfinished] = poll.progress.count { $0.state != .completed }
-            snapshot=DownloadLibraryViewSnapshot(target:projectionTarget,sort:cache.snapshot.sort,folders:cache.snapshot.folders,counts:counts,items:items)
+        let key = CacheKey(scope: scope, target: target)
+        let previous = cache.withLock { $0.value(for: key) }
+        let read: CachedRead
+        if target == .unfinished, !force, let previous, let revision = previous.revision,
+           revision == database.downloadPresentationRevision {
+            read = previous
+        } else if target != .unfinished, !force, let previous,
+                  let updated = try await polling(previous, account: scope.storage.accountID) {
+            read = updated
         } else {
-            let folders=try await database.listFolders(account:scope.storage.accountID)
-            let all=try await database.listItems(target:.all,account:scope.storage.accountID)
-            var actual=projectionTarget
-            if case .folder(let id)=actual, !folders.contains(where: { $0.id == id }) { actual = .unfiled }
-            let sort: DownloadSort
-            do { sort=try await database.loadSort(target:actual,account:scope.storage.accountID) }
-            catch DownloadLibraryError.folderNotFound {
-                // The folder disappeared between reads. Retry on the next refresh, never fake empty.
-                throw DownloadLibraryError.conflict
-            }
-            var counts: [DownloadLibraryTarget:Int] = [.all:all.count,.unfiled:0,.unfinished:0]
-            for folder in folders { counts[.folder(folder.id)]=0 }
-            for item in all {
-                counts[item.folderID.map { .folder($0) } ?? .unfiled,default:0] += 1
-                if item.state != .completed { counts[.unfinished,default:0] += 1 }
-            }
-            let selected=all.filter { item in
-                switch actual {
-                case .all: true
-                case .unfiled: item.folderID == nil
-                case .unfinished: item.state != .completed
-                case .folder(let id): item.folderID == id
-                }
-            }
-            let ordered: [DownloadLibraryItem]
-            let byID=Dictionary(uniqueKeysWithValues:selected.map { ($0.jobID,$0) })
-            if let cache, cache.scope == scope, cache.snapshot.target == actual, cache.snapshot.sort == sort,
-               cache.snapshot.items.count == selected.count,
-               cache.snapshot.items.allSatisfy({ old in
-                   guard let new=byID[old.jobID], old.addedAt == new.addedAt else { return false }
-                   switch sort.field {
-                   case .addedAt: return true
-                   case .artist: return DownloadLibraryText.primaryTag(old.metadata.artists) == DownloadLibraryText.primaryTag(new.metadata.artists)
-                   case .group: return DownloadLibraryText.primaryTag(old.metadata.groups) == DownloadLibraryText.primaryTag(new.metadata.groups)
-                   }
-               }) {
-                ordered=cache.snapshot.items.compactMap { byID[$0.jobID] }
-            } else { ordered=DownloadLibrarySort.sorted(selected,by:sort) }
-            snapshot=DownloadLibraryViewSnapshot(target:actual,sort:sort,folders:folders,counts:counts,items:ordered)
+            let fresh = try await database.readDownloadLibraryTarget(target, account: scope.storage.accountID)
+            let selected = DownloadLibrarySort.sorted(fresh.items, by: fresh.sort)
+            let snapshot = DownloadLibraryViewSnapshot(target: fresh.target, sort: fresh.sort, folders: fresh.folders,
+                counts: fresh.counts, items: selected)
+            read = CachedRead(token: fresh.changeToken, revision: fresh.revision, snapshot: snapshot)
         }
         try await check(scope)
-        if request == ticket { cache=(scope,poll.changeToken,snapshot) }
-        if target == .unfinished {
-            return DownloadLibraryViewSnapshot(target: .unfinished, sort: snapshot.sort, folders: snapshot.folders,
-                counts: snapshot.counts, items: snapshot.items.filter { $0.state != .completed })
+        if request == ticket {
+            cache.withLock { $0.insert(read, for: key, cost: max(1, read.snapshot.items.count)) }
         }
-        return snapshot
+        return read.snapshot
+    }
+
+    private func polling(_ previous: CachedRead, account: AccountID) async throws -> CachedRead? {
+        let poll = try await database.pollDownloadLibrary(account: account)
+        guard previous.token == poll.changeToken else { return nil }
+        let updates = Dictionary(uniqueKeysWithValues: poll.progress.map { ($0.jobID, $0) })
+        let unfinished = poll.progress.filter { $0.state != .completed }
+        let items = try previous.snapshot.items.map { item -> DownloadLibraryItem in
+            guard let row = updates[item.jobID] else { throw PersistenceError.corruptRecord }
+            return try DownloadLibraryItem(jobID: item.jobID, owner: item.owner, folderID: item.folderID, summary: item.summary,
+                state: row.state, completedPages: row.completed, totalPages: row.total, addedAt: item.addedAt,
+                firstCompletedAt: item.firstCompletedAt, completionTimePolicy: item.completionTimePolicy,
+                completionTimeOrigin: item.completionTimeOrigin, membershipRevision: item.membershipRevision,
+                metadataRevision: item.metadataRevision, metadata: item.metadata, skippedPages: row.skipped,
+                sourceKind: item.sourceKind, variant: item.variant, storedBytes: row.storedBytes)
+        }
+        var counts = previous.snapshot.counts
+        counts[.unfinished] = unfinished.count
+        let snapshot = DownloadLibraryViewSnapshot(target: previous.snapshot.target, sort: previous.snapshot.sort,
+            folders: previous.snapshot.folders, counts: counts, items: items)
+        return CachedRead(token: poll.changeToken, revision: poll.revision, snapshot: snapshot)
     }
 }
 /// Dedicated folder-home reader; never loads/sorts task details or counts pages.

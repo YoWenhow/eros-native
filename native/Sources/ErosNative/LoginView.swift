@@ -147,7 +147,10 @@ enum LoginMethod: String, Identifiable { case web, localImport; var id: String {
 
 private struct LoginWebView: UIViewRepresentable {
     let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
+    func makeUIView(context: Context) -> WKWebView {
+        webView.scrollView.topEdgeEffect.style = .soft
+        return webView
+    }
     func updateUIView(_ view: WKWebView, context: Context) {}
 }
 
@@ -179,6 +182,7 @@ struct LoginView: View {
                             controls
                         }
                     }
+                    .scrollEdgeEffectStyle(.soft, for: .top)
                 }
             }
             .navigationTitle(model.method == .web ? "网页登录" : "本机导入")
@@ -204,7 +208,7 @@ struct LoginView: View {
             if let notice = model.navigationNotice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             Button(model.busy ? "正在验证…" : "验证并保存") {
                 model.submit { dismiss() }
-            }.buttonStyle(.borderedProminent).disabled(model.busy).frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent).appAccentTint().disabled(model.busy).frame(maxWidth: .infinity)
         }
     }
 }

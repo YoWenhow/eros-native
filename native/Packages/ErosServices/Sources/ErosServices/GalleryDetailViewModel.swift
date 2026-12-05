@@ -8,6 +8,8 @@ import ErosCore
     public private(set) var downloadMetadata: DownloadLibraryMetadata?
     public private(set) var metadataSaveFailed = false
     public private(set) var thumbnails: [GalleryThumbnail] = []
+    public private(set) var thumbnailEntrance: PageEntranceBatch<Int>?
+    private var initialPreviewReference: GalleryReference?
     public private(set) var loading = false
     public private(set) var loadingMore = false
     public private(set) var error: AppError?
@@ -36,6 +38,7 @@ import ErosCore
         revision = UUID(); work?.cancel(); work = nil; detail = nil; thumbnails = []; next = nil
         unavailableSummary = nil; downloadMetadata = nil; metadataSaveFailed = false; lastRatingReceipt = nil
         context = nil; detailSite = nil; previewSource = nil; activeRating = nil
+        thumbnailEntrance = nil
         error = nil; thumbnailError = nil; loading = false; loadingMore = false; consumed = []
     }
     public func load(reference: GalleryReference, scope: SessionScope) async {
@@ -50,6 +53,7 @@ import ErosCore
     private func load(reference: GalleryReference, scope: SessionScope, keepingSnapshot: Bool) async {
         guard !Task.isCancelled else { return }
         if keepingSnapshot {
+            thumbnailEntrance = nil
             revision = UUID()
             work?.cancel()
             loadingMore = false
@@ -111,6 +115,7 @@ import ErosCore
                 if let replacement {
                     consumed = []
                     applyThumbnails(replacement, cursor: nil)
+                    initialPreviewReference = reference
                 }
 
                 if let downloadLibrary, let metadataTicket, detailSite == scope.storage.site {
@@ -119,7 +124,7 @@ import ErosCore
                     catch { if revision == ticket { metadataSaveFailed = true } }
                 }
                 if !keepingSnapshot, revision == ticket, !Task.isCancelled {
-                    await fetch(source: read.source, queryID: requested.queryID, cursor: nil, ticket: ticket)
+                    await fetch(source: read.source, queryID: requested.queryID, cursor: nil, ticket: ticket, entrance: initialPreviewReference != reference)
                 }
             } catch is CancellationError {} catch AppError.cancelled {} catch {
                 guard revision == ticket, !Task.isCancelled, acceptsRead(startedAt: startedAt) else { return }
@@ -136,26 +141,35 @@ import ErosCore
         work = task
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
-    public func loadMore() async {
-        guard !loading, !loadingMore, let source = previewSource, let context else { return }
+    public func loadMore(trigger: PaginationTrigger = .manual) async {
+        guard trigger.isAllowed, !loading, !loadingMore, let source = previewSource, let context else { return }
         // A failed first thumbnail request may be retried independently of the detail.
-        guard next != nil || (thumbnails.isEmpty && thumbnailError != nil) else { return }
+        guard next != nil || (!trigger.isAutomatic && thumbnails.isEmpty && thumbnailError != nil) else { return }
         loadingMore = true; let ticket = revision, cursor = next
+        thumbnailEntrance = nil
         let task = Task { [self] in
             defer { if revision == ticket { loadingMore = false; work = nil } }
-            await fetch(source: source, queryID: context.queryID, cursor: cursor, ticket: ticket)
+            guard revision == ticket, trigger.beginRequest() else { return }
+            await fetch(source: source, queryID: context.queryID, cursor: cursor, ticket: ticket, entrance: trigger.isAutomatic)
         }
         work = task
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
-    private func fetch(source: GalleryDetailReadSource, queryID: UUID, cursor: PageCursor?, ticket: UUID) async {
+    private func fetch(source: GalleryDetailReadSource, queryID: UUID, cursor: PageCursor?, ticket: UUID,
+                       entrance: Bool) async {
         thumbnailError = nil
         do {
             if let cursor, consumed.contains(cursor.opaque.value) { throw AppError.parseMismatch }
             let result = try await readThumbnails(source: source, queryID: queryID,
                 pageCount: detail?.summary.pageCount, cursor: cursor)
             guard revision == ticket else { return }
+            let previous = entrance ? Set(thumbnails.map(\.page.index.value)) : []
             applyThumbnails(result, cursor: cursor)
+            if cursor == nil { initialPreviewReference = source.request.reference }
+            if entrance {
+                let added = thumbnails.map(\.page.index.value).filter { !previous.contains($0) }
+                thumbnailEntrance = added.isEmpty ? nil : PageEntranceBatch(added)
+            }
         } catch is CancellationError {} catch AppError.cancelled {} catch {
             if revision == ticket, !Task.isCancelled { thumbnailError = error as? AppError ?? .parseMismatch }
         }

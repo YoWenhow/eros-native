@@ -31,6 +31,7 @@ struct DownloadFolderLabel: View {
 }
 
 struct DownloadFolderChoices: View {
+    @Environment(\.appAccent) private var accent
     let folders: [DownloadFolder]
     let selection: DownloadFolderID?
     let select: (DownloadFolderID?) -> Void
@@ -52,7 +53,7 @@ struct DownloadFolderChoices: View {
                 title()
                 Spacer()
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected ? Color.accentColor : Color(uiColor: .tertiaryLabel))
+                    .foregroundStyle(selected ? accent.resolvedTint : Color(uiColor: .tertiaryLabel))
                     .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
@@ -89,6 +90,7 @@ struct DownloadFolderColorEditor: View {
                     Text(error.message).foregroundStyle(.red)
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("文件夹颜色")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

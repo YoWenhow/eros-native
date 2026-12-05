@@ -65,7 +65,8 @@ struct SearchResultsView: View {
         self.services = services
         self.previews = previews
         self.route = route
-        _search = State(initialValue: SearchViewModel(repository: services.galleries, preferences: SearchFilterPreferences()))
+        _search = State(initialValue: SearchViewModel(repository: services.galleries, preferences: SearchFilterPreferences(),
+            galleryTitleStyle: { PreferencesStore.shared.value.galleryTitleStyle }))
     }
 
     var body: some View {
@@ -80,7 +81,13 @@ struct SearchResultsView: View {
 }
 
 private struct SearchContentView: View {
+    private struct ResultLoad: Equatable {
+        let submission: UUID
+        let japaneseTitles: Bool
+    }
+
     @Bindable var search: SearchViewModel
+    @ObservedObject private var preferences = PreferencesStore.shared
     let scope: SessionScope
     let previews: PreviewImageLoader
     let services: AppContainer
@@ -107,10 +114,8 @@ private struct SearchContentView: View {
                         ("当前搜索：" + (terms.isEmpty ? "仅筛选" : terms) + " · 筛选 \(search.appliedFilters.activeCount) · 结果 \(search.results.resultCountText)"),
                     onResultTap: finishEditing,
                     onResultDrag: finishEditing)
-                    .task(id: submission) {
-                        // Resume an interrupted load on return, preserving accepted rows or an explicit retry state.
-                        guard !search.results.hasLoaded, search.results.initialError == nil else { return }
-                        await search.refresh(scope: scope, submission: submission)
+                    .task(id: ResultLoad(submission: submission, japaneseTitles: preferences.value.galleryTitleStyle == .japanese)) {
+                        await search.loadResultsIfNeeded(scope: scope, submission: submission)
                     }
             } else {
                 ContentUnavailableView("输入搜索内容", systemImage: "magnifyingglass",

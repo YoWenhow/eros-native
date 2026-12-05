@@ -1,10 +1,12 @@
 import SwiftUI
 import UIKit
+import ErosCore
 
 /// Owns the UITabBarController and only its own delegate. Each persistent
 /// UIHostingController still owns one of the four original NavigationStacks.
 struct ControlledTabHost: UIViewControllerRepresentable {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appAccent) private var accent
 
     let selected: Int
     let roots: [AnyView]
@@ -27,6 +29,7 @@ struct ControlledTabHost: UIViewControllerRepresentable {
         // Read colorScheme explicitly so a change in window traits refreshes that snapshot.
         var environment = context.environment
         environment.colorScheme = colorScheme
+        environment.appAccent = accent
         return environment
     }
 
@@ -40,6 +43,11 @@ struct ControlledTabHost: UIViewControllerRepresentable {
         private var tabs: [UITab] = []
         private var accessoryHost: UIHostingController<AnyView>?
         private var updatingSelection = false
+        private var appliedAccent: AppAccentColor?
+
+        private func hostedRoot(_ root: AnyView, environment: EnvironmentValues) -> AnyView {
+            AnyView(root.environment(\.self, environment))
+        }
 
         func install(_ controller: UITabBarController, input: ControlledTabHost, environment: EnvironmentValues) {
             precondition(input.roots.count == 4)
@@ -47,7 +55,7 @@ struct ControlledTabHost: UIViewControllerRepresentable {
             let names = ["资料库", "搜索", "下载", "设置"]
             let symbols = ["books.vertical", "magnifyingglass", "arrow.down.circle", "gearshape"]
             hosts = input.roots.map {
-                UIHostingController(rootView: AnyView($0.environment(\.self, environment)))
+                UIHostingController(rootView: hostedRoot($0, environment: environment))
             }
             tabs = hosts.enumerated().map { index, host in
                 UITab(title: names[index], image: UIImage(systemName: symbols[index]),
@@ -55,7 +63,7 @@ struct ControlledTabHost: UIViewControllerRepresentable {
             }
             controller.tabs = tabs
             controller.delegate = self
-            let accessory = UIHostingController(rootView: AnyView((input.accessory ?? AnyView(EmptyView())).environment(\.self, environment)))
+            let accessory = UIHostingController(rootView: hostedRoot(input.accessory ?? AnyView(EmptyView()), environment: environment))
             accessory.sizingOptions = .intrinsicContentSize
             accessory.view.backgroundColor = .clear
             controller.addChild(accessory)
@@ -68,11 +76,15 @@ struct ControlledTabHost: UIViewControllerRepresentable {
         func update(_ controller: UITabBarController, input: ControlledTabHost, environment: EnvironmentValues) {
             precondition(input.roots.count == hosts.count)
             self.input = input
+            if appliedAccent != environment.appAccent {
+                controller.tabBar.tintColor = environment.appAccent.uiColor
+                appliedAccent = environment.appAccent
+            }
             for tab in tabs { tab.isEnabled = environment.isEnabled }
             for (host, root) in zip(hosts, input.roots) {
-                host.rootView = AnyView(root.environment(\.self, environment))
+                host.rootView = hostedRoot(root, environment: environment)
             }
-            accessoryHost?.rootView = AnyView((input.accessory ?? AnyView(EmptyView())).environment(\.self, environment))
+            accessoryHost?.rootView = hostedRoot(input.accessory ?? AnyView(EmptyView()), environment: environment)
             if input.accessory == nil {
                 controller.bottomAccessory = nil
             } else if controller.bottomAccessory == nil, let view = accessoryHost?.view {

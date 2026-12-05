@@ -240,6 +240,7 @@ struct GalleryInfoView: View {
             }
             .listStyle(.insetGrouped)
             .environment(\.defaultMinListRowHeight, Self.minimumRowHeight)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("画廊信息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

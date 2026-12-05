@@ -21,6 +21,7 @@ struct NativeRootView: View {
 
     var body: some View {
         NativeTabShell(sessionManager: app.sessionManager, incomingURL: $incomingURL)
+            .environment(\.appAccent, preferences.value.appAccent)
             .background {
                 NativeWindowAppearanceBridge(theme: preferences.value.theme)
                     .frame(width: 0, height: 0)
@@ -72,6 +73,7 @@ struct NativeTabShell: View {
     @StateObject private var navigation:NativeNavigationModel
     @StateObject private var libraryTabs: LibraryTabActions
     @StateObject private var tabPages: NativeTabPages
+    @StateObject private var galleryTitleReachability = GalleryTitleReachability()
     @ObservedObject private var privacy=PrivacyController.shared
     @State private var linkOpeners:[NativeLinkOpeningModel]
     @State private var foregroundClipboard=ForegroundClipboardPrompt()
@@ -269,7 +271,8 @@ struct NativeTabShell: View {
                                 RootMenuLabel("关于应用", symbol: "info.circle.fill", color: .blue)
                             }
                         }
-                    }.navigationTitle("设置").nativeTabPage(isRoot: true).onDisappear{linkOpeners[3].cancel()}
+                    }
+                    .navigationTitle("设置").nativeTabPage(isRoot: true).onDisappear{linkOpeners[3].cancel()}
                         .navigationDestination(for: OnlineRoute.self) { OnlineRouteHost(route:$0,model:online,navigation:navigation,tab:3) }
                 }
                 .environment(\.nativeTabPageContext, NativeTabPageContext(tab: 3, generation: readerGeneration, pages: tabPages))
@@ -384,11 +387,13 @@ struct NativeTabShell: View {
                     if let action = online.storageMigration {
                         Button(action.buttonTitle) { Task { await online.migrateDownloadStorage(action) } }
                             .buttonStyle(.borderedProminent)
+                            .appAccentTint()
                             .disabled(online.maintenanceBusy)
                     }
                     StorageMaintenanceTools(model: online)
                     Button("退出维护并重开资料库") { Task { await online.resumeStorage() } }
                         .buttonStyle(.bordered)
+                        .appAccentTint()
                         .disabled(online.maintenanceBusy)
                 }
                 .multilineTextAlignment(.center)
@@ -438,11 +443,18 @@ struct NativeTabShell: View {
             permitsUpdate: preferences.value.updatesTagTranslationOnLaunch && !online.localOnly)
     }
 
-    var body: some View {
+    private var titleNetwork: GalleryTitleNetwork {
+        if privacy.locked || online.localOnly || online.state?.permitsNetwork == false { return .offline }
+        if online.state == nil { return .checking }
+        return galleryTitleReachability.availability
+    }
+
+    private var activatedStorageScreen: some View {
         let translationLaunch = translationLaunchContext
-        storageScreen
+        return storageScreen
         .environmentObject(profiles)
         .environment(\.galleryTitleLookup, privacy.locked ? nil : online.services?.galleryTitleLookup)
+        .environment(\.galleryTitleNetwork, titleNetwork)
         .disabled(profiles.busy)
         .accessibilityHidden(profiles.busy)
         .fullScreenCover(item: navigation.readerBinding()) { reader in
@@ -490,6 +502,10 @@ struct NativeTabShell: View {
                     old.archiveDownloadThreads != new.archiveDownloadThreads else { return }
             Task { await online.applyPreferences() }
         }
+    }
+
+    var body: some View {
+        activatedStorageScreen
         .onChange(of: incomingURL, initial:true) { _,value in
             if let value {
                 pendingLink=IncomingLinkIntent(value:value,tab:selectedTab,path:navigation.paths[selectedTab],generation:online.profileNavigationGeneration)
@@ -629,7 +645,9 @@ struct NativeStateView: View {
         ContentUnavailableView {
             Label(title,systemImage: symbol)
         } description: { Text(message) } actions: {
-            if let action { Button("重试",action: action).buttonStyle(.borderedProminent) }
+            if let action {
+                Button("重试", action: action).buttonStyle(.borderedProminent).appAccentTint()
+            }
         }
     }
 }

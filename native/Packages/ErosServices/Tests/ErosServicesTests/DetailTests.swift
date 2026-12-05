@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import Testing
 import ErosCore
 import ErosServices
 import ErosNetworking
@@ -40,6 +41,24 @@ private actor DetailRepository: GalleryRepository {
     }
 }
 
+@MainActor struct DetailPageEntranceTests {
+    @Test func firstAutomaticManualAndRefreshedPreviewsAreDistinct() async throws {
+        let repository = DetailRepository()
+        let model = GalleryDetailViewModel(repository: repository)
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        let reference = try GalleryReference(key: GalleryKey(site: .eh, galleryID: GalleryID(42)), token: SensitiveText("fixture"))
+        await model.load(reference: reference, scope: scope)
+        #expect(model.thumbnailEntrance?.items == [0, 1])
+        await model.loadMore(trigger: .automatic(when: { true }))
+        #expect(model.thumbnailEntrance?.items == [2])
+        #expect(model.thumbnails.map(\.page.index.value) == [0, 1, 2])
+        await model.refresh(reference: reference, scope: scope)
+        #expect(model.thumbnailEntrance == nil)
+        await model.loadMore()
+        #expect(model.thumbnailEntrance == nil && model.thumbnails.count == 3)
+    }
+}
+
 @MainActor final class DetailTests: XCTestCase {
     let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
     func reference() throws -> GalleryReference { try GalleryReference(key: GalleryKey(site: .eh, galleryID: GalleryID(42)), token: SensitiveText("synthetic")) }
@@ -61,6 +80,22 @@ private actor DetailRepository: GalleryRepository {
         await repo.configure(); await feed.loadMore()
         XCTAssertEqual(feed.thumbnails.count, 2); XCTAssertNil(feed.thumbnailError)
     }
+    func testAutomaticPreviewRespectsPreferenceAndManualLoadRemainsAvailable() async throws {
+        let repo = DetailRepository()
+        let model = GalleryDetailViewModel(repository: repo)
+        await model.load(reference: try reference(), scope: scope)
+        let automatic = PaginationTrigger.automatic(when: { false })
+        await model.loadMore(trigger: automatic)
+        let blocked = await repo.pageCalls
+        XCTAssertEqual(blocked, 1)
+        XCTAssertEqual(model.thumbnails.map(\.page.index.value), [0, 1])
+        await model.loadMore()
+        await model.loadMore(trigger: .automatic(when: { true }))
+        let completed = await repo.pageCalls
+        XCTAssertEqual(completed, 2)
+        XCTAssertEqual(model.thumbnails.map(\.page.index.value), [0, 1, 2])
+    }
+
     func testAppendFailureKeepsRowsAndCursorForRetry() async throws {
         let repo = DetailRepository(); let feed = GalleryDetailViewModel(repository: repo)
         await feed.load(reference: try reference(), scope: scope); let next = feed.next

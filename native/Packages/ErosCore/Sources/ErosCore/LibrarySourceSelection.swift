@@ -19,7 +19,7 @@ public enum LibrarySourceSelection: Hashable, Codable, Sendable {
         case .toplist(let period): .toplist(period: period.rawValue)
         }
     }
-    /// Browse and Watched use the owner's library filters and local display rules.
+    /// Only Browse and Watched send the owner's advanced filters to the server.
     public var supportsLibraryFilters: Bool { self == .browse || self == .watched }
 
     public var query: GalleryQuery { GalleryQuery(source: source) }

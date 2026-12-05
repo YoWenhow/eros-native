@@ -364,9 +364,14 @@ private struct NativeDownloadSite {
             }
             if sources == nil {
                 sources = LibrarySourcesViewModel(repository: services.galleries, preferences: LibrarySourcePreferences(),
-                    filterPreferences: SearchFilterPreferences(domain: .library))
+                    filterPreferences: SearchFilterPreferences(domain: .library), hasActiveTagRules: { account in
+                        LocalRuleEvaluator.requiresCompleteTags(LocalRulesCatalog.shared.rules(account), account: account)
+                    }, galleryTitleStyle: { PreferencesStore.shared.value.galleryTitleStyle })
             }
-            if search == nil { search = SearchViewModel(repository: services.galleries, preferences: SearchFilterPreferences()) }
+            if search == nil {
+                search = SearchViewModel(repository: services.galleries, preferences: SearchFilterPreferences(),
+                    galleryTitleStyle: { PreferencesStore.shared.value.galleryTitleStyle })
+            }
             await applyDownloadConcurrency()
             // Publish only the settled scope. An intermediate restored scope lets a
             // cold-start tap push a folder which verification immediately invalidates.
@@ -481,6 +486,10 @@ private struct NativeDownloadSite {
     }
     func loadSources() async {
         guard canRequestNetwork, let scope = state?.scope else { return }
+        if case .toplist? = sources?.selected {
+            await LocalRulesCatalog.shared.load(scope.storage.accountID)
+            guard !Task.isCancelled, canRequestNetwork, state?.scope == scope else { return }
+        }
         try? await sources?.load(scope: scope)
     }
     func refresh() async {
@@ -532,6 +541,7 @@ struct OnlineLibraryView: View {
     @ObservedObject var tabActions: LibraryTabActions
     let navigation: NativeNavigationModel
     @Environment(\.scenePhase) private var phase
+    @Environment(\.appAccent) private var accent
     @ObservedObject private var privacy = PrivacyController.shared
     @State private var refreshTask: Task<Void, Never>?
     @State private var refreshID = UUID()
@@ -658,7 +668,7 @@ struct OnlineLibraryView: View {
         let count = enabled ? model.sources?.appliedFilters.activeCount ?? 0 : 0
         let symbol = count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"
         return Button("资料库筛选", systemImage: symbol, action: presentLibraryFilters)
-            .tint(count > 0 ? Color.accentColor : nil)
+            .tint(count > 0 ? accent.resolvedTint : nil)
             .accessibilityValue(enabled ? Text("\(count) 项") : Text(""))
             .disabled(!enabled)
     }
@@ -804,24 +814,33 @@ struct OnlineFeedView: View {
     @State private var showHidden = false
     @State private var hiddenBudget = HiddenPageBudget()
     @State private var budgetContext: RequestContext?
+    @State private var knownRuleTags = LibraryRuleTags()
     private var ruleAccount: AccountID? {
-        appliesLocalRules ? feed.context?.scope.storage.accountID : nil
+        (libraryScope ?? feed.context?.scope)?.storage.accountID
+    }
+    private var waitsForRules: Bool {
+        guard libraryScope != nil, let account = ruleAccount else { return false }
+        return rules.snapshots[account] == nil || (requiresRankingRuleTags && !feed.loadedRankingRuleTags)
     }
     private var hiddenKeys: Set<GalleryKey> {
         guard let account = ruleAccount else { return [] }
-        return Set(feed.items.filter { rules.decision($0, account: account).hidden }.map(\.reference.key))
+        return LocalRuleEvaluator.hiddenKeys(in: feed.items, rules: rules.rules(account),
+            account: account, completeTags: knownRuleTags.tags(for: feed.context))
     }
     private struct HiddenLoadID: Equatable {
         let context: RequestContext?
         let pages: Int
         let versions: String
         let showHidden: Bool
+        let allHidden: Bool
+        let enabled: Bool
     }
     @Environment(\.nativeMainScroll) private var pageScroll
     @State private var searchListID = UUID()
     @State private var pullRefreshing = false
     @State private var nearEnd = false
-    @State private var paginationScheduled = false
+    @State private var automaticPagination = AutomaticPagination()
+    @State private var pageEntrancePlayer = PageEntrancePlayer()
     @State private var userScrolled = false
     @Environment(\.openGallery) private var openGallery
     @Namespace private var detailNamespace
@@ -833,8 +852,9 @@ struct OnlineFeedView: View {
     var libraryActions: LibraryRootListActions?
     var ownsSource: @MainActor () -> Bool = { false }
     var refreshFeedbackEnabled = true
-    var appliesLocalRules = true
-    var loadMore: (() async -> Void)? = nil
+    var libraryScope: SessionScope?
+    var requiresRankingRuleTags = false
+    var loadMore: ((PaginationTrigger) async -> Void)? = nil
     var emptyTitle = "暂无内容"
     var emptyMessage = "网站返回了空列表，可稍后刷新。"
     var resultLabel: String? = nil
@@ -844,7 +864,8 @@ struct OnlineFeedView: View {
         let hidden = hiddenKeys
         let lastPageHidden = !feed.lastPageKeys.isEmpty && feed.lastPageKeys.isSubset(of: hidden)
         let accountRules = ruleAccount.map { rules.rules($0) } ?? []
-        let visibleItems = feed.items.filter { showHidden || !hidden.contains($0.reference.key) }
+        let visibleItems = (waitsForRules || feed.needsJapaneseTitles)
+            ? [] : feed.items.filter { showHidden || !hidden.contains($0.reference.key) }
         let rowStatuses = galleryDownloads.rowStatuses(scope: feed.context?.scope)
         Group {
             if let libraryActions {
@@ -900,6 +921,7 @@ struct OnlineFeedView: View {
         .scrollDismissesKeyboard(.immediately)
         .onChange(of: preferredPresentation, initial: true) { _, next in
             if let displayedPresentation, displayedPresentation != next {
+                pageEntrancePlayer.discard(feed.pageEntrance)
                 galleryViewport.capture(from: displayedPresentation, to: next)
                 userScrolled = false
                 nearEnd = false
@@ -909,23 +931,35 @@ struct OnlineFeedView: View {
         .onChange(of: feed.context) {
             userScrolled = false
             nearEnd = false
+            knownRuleTags = LibraryRuleTags()
             galleryViewport.clear()
         }
         .onChange(of: feed.presentationRevision) { showHidden = false }
-        .onChange(of: accountRules) { hiddenBudget.reset() }
+        .onChange(of: accountRules) {
+            hiddenBudget.reset()
+            pageEntrancePlayer.discard(feed.pageEntrance)
+        }
+        .onChange(of: showHidden) { pageEntrancePlayer.discard(feed.pageEntrance) }
+        .onAppear { pageEntrancePlayer.discard(feed.pageEntrance) }
+        .onDisappear {
+            automaticPagination.cancelPending()
+            pageEntrancePlayer.discard(feed.pageEntrance)
+        }
+        .onChange(of: preferences.value.automaticallyLoadsNextPage) { _, enabled in
+            if enabled { autoLoadNext() }
+            else { automaticPagination.cancelPending() }
+        }
         .observeGalleryDownloads(galleryDownloads, repository: downloadLibrary, scope: feed.context?.scope,
             galleryIDs: Set(visibleItems.map { $0.reference.key.galleryID }))
         .task(id: ruleAccount) {
             if let account = ruleAccount { await rules.load(account) }
         }
         .task(id: HiddenLoadID(context: feed.context, pages: feed.pagesLoaded,
-            versions: accountRules.map { $0.id.uuidString + String($0.version) }.joined(), showHidden: showHidden)) {
+            versions: accountRules.map { $0.id.uuidString + String($0.version) }.joined(), showHidden: showHidden,
+            allHidden: lastPageHidden, enabled: preferences.value.automaticallyLoadsNextPage)) {
             if budgetContext != feed.context { hiddenBudget.reset(); budgetContext = feed.context }
             if !lastPageHidden { hiddenBudget.reset() }
-            guard let account = ruleAccount, rules.snapshots[account] != nil,
-                  feed.canLoadMore, feed.paginationError == nil, !showHidden,
-                  hiddenBudget.consume(allHidden: lastPageHidden, hasNext: feed.next != nil) else { return }
-            await loadNext()
+            if lastPageHidden { scheduleAutomaticPage(allHidden: true) }
         }
     }
     private enum SearchRow: Hashable { case initialError, empty, refreshError, summary, mosaic }
@@ -1011,7 +1045,7 @@ struct OnlineFeedView: View {
                     }
                 }
             }
-            if feed.hasLoaded {
+            if feed.hasLoaded && !feed.needsJapaneseTitles {
                 paginationFooter(paginationRow(lastPageHidden: lastPageHidden)).id("feed-pagination-footer")
                     .background { if let mainScroll { NativeScrollAnchor(scroll: mainScroll) } }
                     .listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -1051,6 +1085,18 @@ struct OnlineFeedView: View {
             rows.append(.init(id: .empty, value: .empty))
         }
         if let error = feed.refreshError { rows.append(.init(id: .refreshError, value: .error(error, busy: feed.refreshing))) }
+        if feed.needsJapaneseTitles {
+            if feed.refreshError == nil { rows.append(.init(id: .titlesLoading, value: .titlesLoading)) }
+            return rows
+        }
+        if waitsForRules && feed.hasLoaded && !feed.items.isEmpty, let account = ruleAccount {
+            if let error = rules.errors[account] {
+                rows.append(.init(id: .rules, value: .rules(account, hidden: 0, revealed: false, error: error)))
+            } else if feed.refreshError == nil {
+                rows.append(.init(id: .rulesLoading, value: .rulesLoading))
+            }
+            return rows
+        }
         if let account = ruleAccount, hidden > 0 || rules.errors[account] != nil {
             rows.append(.init(id: .rules, value: .rules(account, hidden: hidden, revealed: showHidden, error: rules.errors[account])))
         }
@@ -1083,6 +1129,10 @@ struct OnlineFeedView: View {
         case let .error(error, busy):
             if row.id == .initialError { initialErrorRow(error) }
             else { refreshErrorRow(error, busy: busy).padding() }
+        case .rulesLoading:
+            GalleryListLoadingStatus(title: "正在读取本地规则…").padding(12)
+        case .titlesLoading:
+            GalleryListLoadingStatus(title: "正在读取标题…").padding(12)
         case let .rules(account, hidden, revealed, error):
             VStack(alignment: .leading, spacing: 6) {
                 LocalRuleListHeaderContent(hidden: hidden, revealed: revealed, error: error,
@@ -1141,6 +1191,7 @@ struct OnlineFeedView: View {
         } label: {
             label.modifier(GalleryListRowStyle(showsSeparator: showsSeparator))
         }.buttonStyle(.plain).galleryDownloadAccessibility(status)
+            .pageEntrance(entranceCue(for: summary.reference.key), player: pageEntrancePlayer)
             .background {
                 GalleryFeedScrollAnchor(viewport: galleryViewport, key: summary.reference.key, presentation: .list)
             }
@@ -1148,7 +1199,9 @@ struct OnlineFeedView: View {
 
     private func mosaic(_ items: [GallerySummary], scope: SessionScope, rowStatuses: [GalleryID: GalleryDownloadStatus],
                         style: GalleryMosaicStyle, columns: Int) -> some View {
-        GalleryMosaicLayout(style: style, columns: columns) {
+        let visible = Set(items.map(\.reference.key))
+        let batch = feed.pageEntrance
+        return GalleryMosaicLayout(style: style, columns: columns) {
             ForEach(items, id: \.reference.key) { summary in
                 let source = DetailTransitionSource(item: .gallery(summary.reference.key), namespace: detailNamespace)
                 GalleryMosaicTile(summary: summary, scope: scope, previews: previews, style: style, source: source,
@@ -1157,6 +1210,7 @@ struct OnlineFeedView: View {
                     }, openResolvedDetail: { resolved in
                         openGalleryFromFeed(resolved, scope: scope, source: source)
                     }) { }
+                    .pageEntrance(batch?.cue(for: summary.reference.key, visible: visible), player: pageEntrancePlayer)
                     .background {
                         GalleryFeedScrollAnchor(viewport: galleryViewport, key: summary.reference.key,
                             presentation: .mosaic(style, columns: columns))
@@ -1166,14 +1220,38 @@ struct OnlineFeedView: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func entranceCue(for key: GalleryKey) -> PageEntranceCue? {
+        guard let batch = feed.pageEntrance, batch.items.contains(key) else { return nil }
+        let visible = showHidden ? Set(batch.items) : Set(batch.items).subtracting(hiddenKeys)
+        return batch.cue(for: key, visible: visible)
+    }
+
     private func openGalleryFromFeed(_ summary: GallerySummary, scope: SessionScope, source: DetailTransitionSource) {
         onResultTap?()
+        pageEntrancePlayer.discard(feed.pageEntrance)
         openGallery(GalleryDetailRoute(reference: summary.reference, scope: scope, source: source, summary: summary,
             waitsForInitialJapaneseTitle: libraryActions != nil,
             prepareNavigation: { [libraryActions, galleryViewport, presentation] in
                 if let libraryActions { libraryActions.prepareNavigation() }
                 else { galleryViewport.prepareDetailReturn(in: presentation) }
-            }))
+            }, detailReadback: libraryRuleReadback(scope: scope)))
+    }
+
+    private func libraryRuleReadback(scope: SessionScope) -> (@MainActor @Sendable (GalleryDetail) -> Void)? {
+        guard let libraryActions, let context = feed.context, context.scope == scope else { return nil }
+        return { detail in
+            libraryActions.applyRulesAfterDetailReturn {
+                let key = detail.summary.reference.key
+                guard ownsSource(), feed.context == context,
+                      feed.items.contains(where: { $0.reference.key == key }) else { return }
+                let account = scope.storage.accountID
+                if !showHidden, rules.decision(detail.summary, account: account, tags: detail.tags).hidden {
+                    galleryViewport.prepareDetailReturn(in: presentation, excluding: key)
+                    galleryViewport.resumeDetailReturn(in: presentation)
+                }
+                knownRuleTags.record(detail.tags, for: key, context: context)
+            }
+        }
     }
     private func paginationRow(lastPageHidden: Bool) -> LibraryPaginationRow {
         LibraryPaginationRow(pages: feed.pagesLoaded, items: feed.items.count,
@@ -1225,16 +1303,32 @@ struct OnlineFeedView: View {
         .buttonStyle(.borderless)
     }
     private func autoLoadNext() {
-        guard userScrolled, nearEnd, !paginationScheduled, feed.canLoadMore, feed.paginationError == nil,
-              showHidden || feed.lastPageKeys.isEmpty || !feed.lastPageKeys.isSubset(of: hiddenKeys) else { return }
-        paginationScheduled = true
-        Task {
-            defer { paginationScheduled = false }
-            await loadNext()
-        }
+        guard userScrolled, nearEnd else { return }
+        scheduleAutomaticPage(allHidden: false)
     }
-    private func loadNext() async {
-        if let loadMore { await loadMore() } else { await feed.loadMore() }
+
+    private func scheduleAutomaticPage(allHidden: Bool) {
+        guard feed.canLoadMore, !feed.needsJapaneseTitles, feed.paginationError == nil, let cursor = feed.next else { return }
+        let page = feed.pagesLoaded
+        let chargeBudget: (@MainActor () -> Bool)?
+        if allHidden { chargeBudget = { hiddenBudget.consume(allHidden: true, hasNext: true) } }
+        else { chargeBudget = nil }
+        let trigger = PaginationTrigger.automatic(when: {
+            guard preferences.value.automaticallyLoadsNextPage,
+                  feed.context == cursor.context, feed.pagesLoaded == page, feed.next == cursor,
+                  feed.paginationError == nil, !feed.needsJapaneseTitles, !waitsForRules,
+                  libraryActions == nil || ownsSource() else { return false }
+            let hidden = !showHidden && !feed.lastPageKeys.isEmpty && feed.lastPageKeys.isSubset(of: hiddenKeys)
+            if allHidden {
+                return hidden && ruleAccount.map { rules.snapshots[$0] != nil } == true
+            }
+            return userScrolled && nearEnd && !hidden
+        }, consumeBudget: chargeBudget)
+        automaticPagination.schedule(trigger) { await loadNext(trigger: $0) }
+    }
+
+    private func loadNext(trigger: PaginationTrigger = .manual) async {
+        if let loadMore { await loadMore(trigger) } else { await feed.loadMore(trigger: trigger) }
     }
 
 }

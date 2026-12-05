@@ -12,11 +12,13 @@ import ErosCore
 @MainActor @Observable public final class RemoteFavoritesViewModel {
     public private(set) var items: [GallerySummary] = []
     public private(set) var lastPageKeys: Set<GalleryKey> = []
+    public private(set) var pageEntrance: PageEntranceBatch<GalleryKey>?
     public private(set) var pagesLoaded = 0
     public var queryID: UUID { context.queryID }
     public private(set) var groups: [FavoriteGroup] = []
     public private(set) var loadingGroups = false
     public private(set) var titleQuery: String?
+    public private(set) var prefersJapaneseTitles = false
     public private(set) var loading = false
     public private(set) var error: AppError?
     public private(set) var next: PageCursor?
@@ -51,8 +53,9 @@ import ErosCore
         self.groups = groups
     }
 
-    public func loadOnAppearance(group: String? = nil, titleQuery: String? = nil, refreshAfterChild: Bool = false) async {
-        let selectionChanged = groupID != group || self.titleQuery != titleQuery
+    public func loadOnAppearance(group: String? = nil, titleQuery: String? = nil, refreshAfterChild: Bool = false,
+                                 prefersJapaneseTitles: Bool = false) async {
+        let selectionChanged = groupID != group || self.titleQuery != titleQuery || self.prefersJapaneseTitles != prefersJapaneseTitles
         guard refreshAfterChild || selectionChanged || pagesLoaded == 0 else { return }
         // A different selection takes over immediately. Reappearing with the
         // same selection leaves a user-requested refresh or pagination in control.
@@ -61,20 +64,23 @@ import ErosCore
             await refreshAcceptedPages(group: group, titleQuery: titleQuery)
             return
         }
-        await loadFirstPage(group: group, titleQuery: titleQuery, onAppearance: true)
+        await loadFirstPage(group: group, titleQuery: titleQuery, prefersJapaneseTitles: prefersJapaneseTitles, onAppearance: true)
     }
 
-    public func refresh(group: String? = nil, titleQuery: String? = nil) async {
-        await loadFirstPage(group: group, titleQuery: titleQuery, onAppearance: false)
+    public func refresh(group: String? = nil, titleQuery: String? = nil, prefersJapaneseTitles: Bool? = nil) async {
+        await loadFirstPage(group: group, titleQuery: titleQuery,
+            prefersJapaneseTitles: prefersJapaneseTitles ?? self.prefersJapaneseTitles, onAppearance: false)
     }
 
-    private func loadFirstPage(group: String?, titleQuery: String?, onAppearance: Bool) async {
+    private func loadFirstPage(group: String?, titleQuery: String?, prefersJapaneseTitles: Bool, onAppearance: Bool) async {
         guard !Task.isCancelled else { return }
         let ticket = RequestContext(scope: scope, queryID: UUID())
         context = ticket
+        pageEntrance = nil
         appearanceContext = onAppearance ? ticket : nil
         groupID = group
         self.titleQuery = titleQuery
+        self.prefersJapaneseTitles = prefersJapaneseTitles
         let websiteRevision = WebsiteFavoriteChanges.revision(account: scope.storage.accountID)
         items = []; lastPageKeys = []; pagesLoaded = 0; next = nil; consumed = []; loading = true; error = nil
         firstPageBoundary = nil; acceptedWebsiteRevision = nil; retryChildRefresh = false
@@ -116,6 +122,7 @@ import ErosCore
         let websiteRevision = WebsiteFavoriteChanges.revision(account: account)
         let canReuseTail = error != .parseMismatch && acceptedWebsiteRevision == websiteRevision
         context = ticket
+        pageEntrance = nil
         appearanceContext = ticket
         // The opaque website cursor is still paired with the same selection.
         // Bind it to this ticket so the accepted snapshot remains usable on cancellation.
@@ -177,7 +184,8 @@ import ErosCore
 
     private func checkedPage(group: String?, titleQuery: String?, ticket: RequestContext,
                              cursor: PageCursor? = nil) async throws -> PagedResult<GallerySummary> {
-        let request = try FavoritesListRequest(groupID: group, titleQuery: titleQuery, context: ticket, cursor: cursor)
+        let request = try FavoritesListRequest(groupID: group, titleQuery: titleQuery, context: ticket,
+            cursor: cursor, prefersJapaneseTitles: prefersJapaneseTitles)
         let page = try await repository.list(request: request)
         try page.validate(current: ticket)
         for item in page.items { try item.reference.validate(scope: scope) }
@@ -194,26 +202,31 @@ import ErosCore
             await more()
         }
     }
-    public func loadMoreIfCurrent(queryID: UUID, afterPage page: Int) async {
+    public func loadMoreIfCurrent(queryID: UUID, afterPage page: Int, trigger: PaginationTrigger = .manual) async {
         guard self.queryID == queryID, pagesLoaded == page, error == nil else { return }
-        await more()
+        await more(trigger: trigger)
     }
 
-    public func more() async {
-        guard !Task.isCancelled, !loading, !retryChildRefresh, let cursor = next else { return }
+    public func more(trigger: PaginationTrigger = .manual) async {
+        guard trigger.isAllowed, !loading, !retryChildRefresh, let cursor = next else { return }
         guard !consumed.contains(cursor.opaque.value) else { next = nil; error = .parseMismatch; return }
-        let ticket = context; loading = true; error = nil
+        guard trigger.beginRequest() else { return }
+        let ticket = context; loading = true; error = nil; pageEntrance = nil
         defer { if context == ticket { loading = false } }
         do {
             let page = try await checkedPage(group: groupID, titleQuery: titleQuery, ticket: ticket, cursor: cursor)
             guard context == ticket else { return }
             try Task.checkCancellation()
             consumed.insert(cursor.opaque.value)
+            let previousCount = items.count
             items = Self.merge(page.items, into: items)
             lastPageKeys = Set(page.items.map(\.reference.key))
             pagesLoaded += 1
             next = page.next
             if let next, consumed.contains(next.opaque.value) { self.next = nil; error = .parseMismatch }
+            if trigger.isAutomatic, next != nil, previousCount < items.count {
+                pageEntrance = PageEntranceBatch(items[previousCount...].map(\.reference.key))
+            }
         } catch is CancellationError {
         } catch AppError.cancelled {
         } catch {

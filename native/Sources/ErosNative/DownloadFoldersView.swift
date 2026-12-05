@@ -65,7 +65,7 @@ struct DownloadFoldersView: View {
                 targetLink(.unfinished, name: "正在下载", symbol: "arrow.down.circle.fill", color: .green)
             } footer: { Text("同账号 EH/EX 共用下载和文件夹。分组不会移动图片文件或改变下载顺序。") }
             Section("文件夹") {
-                if displayedFolders.isEmpty { Text("还没有文件夹，可点右上角新建。").foregroundStyle(.secondary) }
+                if model.hasLoaded && displayedFolders.isEmpty { Text("还没有文件夹，可点右上角新建。").foregroundStyle(.secondary) }
                 ForEach(displayedFolders) { folder in
                     targetLink(.folder(folder.id)) {
                         DownloadFolderLabel(title: folder.name, rgb: DownloadFolderPreferences.shared.color(
@@ -89,7 +89,7 @@ struct DownloadFoldersView: View {
 
         }
         .overlay {
-            if model.loading && !model.hasLoaded {
+            if !model.hasLoaded && model.error == nil {
                 ProgressView()
                     .accessibilityLabel("正在读取下载库")
                     .allowsHitTesting(false)
@@ -136,6 +136,19 @@ struct DownloadFoldersView: View {
         } message: { folder in
             Text("其中 \(model.counts[.folder(folder.id), default: 0]) 项将移至未分组，下载任务和图片文件均保留。")
         }
+        .task(id: scope) {
+            if !model.hasLoaded {
+                await model.refresh()
+                guard !Task.isCancelled else { return }
+                updateActivity(refreshImmediately: false)
+            }
+            // Keep the common small All Downloads projection ready without
+            // reading images or preloading every folder in a larger library.
+            if let count = model.counts[.all], (1...128).contains(count),
+               repository.preparedSnapshot(target: .all, scope: scope) == nil {
+                _ = try? await repository.load(target: .all, scope: scope)
+            }
+        }
         .background(DownloadPageActivity { active in
             visible = active
             updateActivity()
@@ -157,7 +170,7 @@ struct DownloadFoldersView: View {
             HStack {
                 title().fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Text("\(model.counts[target, default: 0])").foregroundStyle(.secondary)
+                if let count = model.counts[target] { Text("\(count)").foregroundStyle(.secondary) }
             }
             .accessibilityElement(children: .combine)
         }
@@ -207,7 +220,8 @@ struct DownloadFoldersView: View {
 
     private func updateActivity(refreshImmediately: Bool = true) {
         model.setActivity(
-            visible: visible && tabActive && editor == nil && editMode != .active && !savingFolderChange,
+            visible: visible && tabActive && (model.hasLoaded || model.error != nil) &&
+                editor == nil && editMode != .active && !savingFolderChange,
             foreground: scenePhase == .active,
             refreshImmediately: refreshImmediately
         )
@@ -243,6 +257,7 @@ struct DownloadFolderEditor: View {
                 }
                 if management.busy { ProgressView("正在保存…") }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle(folder == nil ? "新建文件夹" : "重命名文件夹")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

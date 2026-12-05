@@ -41,7 +41,7 @@ struct CommentComposerSheet: View {
                     Section("核对结果") {
                         Button("刷新评论并核对") { Task { await model.refreshForConfirmation() } }.disabled(model.refreshing)
                         if model.refreshing { ProgressView() }
-                        if let url=model.websiteURL { Link("在网站核对",destination:url) }
+                        if let url = model.websiteURL { Link("在网站核对", destination: url).appAccentTint() }
                         Button("我已核对操作结果") { confirmation = .resolve }.disabled(!model.checked || model.draft?.state != .unknown)
                     }
                     if model.checked, let page=model.page {
@@ -58,6 +58,7 @@ struct CommentComposerSheet: View {
                 }
                 if model.busy { Section { ProgressView("正在等待网站响应…") } }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle(model.unresolved ? "核对操作" : "写评论").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {

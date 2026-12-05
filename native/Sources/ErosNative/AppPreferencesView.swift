@@ -53,9 +53,14 @@ struct AppPreferencesView: View {
                     Label("日文标题", systemImage: "character.bubble").tag(GalleryTitleStyle.japanese)
                 }
                 Picker("列表样式", selection: $preferences.value.galleryListLayout) {
-                    Text("列表").tag(GalleryListLayout.list)
-                    Text("网格").tag(GalleryListLayout.grid)
-                    Text("瀑布流").tag(GalleryListLayout.waterfall)
+                    Label("列表", systemImage: "list.bullet").tag(GalleryListLayout.list)
+                    Label("网格", systemImage: "square.grid.2x2").tag(GalleryListLayout.grid)
+                    Label("瀑布流", systemImage: "rectangle.3.group").tag(GalleryListLayout.waterfall)
+                }
+                NavigationLink {
+                    AppAccentPicker(selection: $preferences.value.appAccent)
+                } label: {
+                    LabeledContent("应用强调色", value: preferences.value.appAccent.title)
                 }
                 Toggle("显示画廊标签", isOn: $preferences.value.showsGalleryTags)
                 Toggle("是否显示画廊副标题", isOn: $preferences.value.showsGallerySubtitle)
@@ -90,6 +95,7 @@ struct AppPreferencesView: View {
                 Toggle("读取剪贴板", isOn: $preferences.value.readsClipboard)
                 Toggle("单点网站收藏", isOn: $preferences.value.quickWebsiteFavorite)
                 Toggle("优先使用 120 Hz", isOn: $preferences.value.prefer120Hz)
+                Toggle("自动加载下一页", isOn: $preferences.value.automaticallyLoadsNextPage)
                 Toggle("保持屏幕常亮", isOn: $preferences.value.keepsScreenAwake)
             }
             Section("存储配置") {

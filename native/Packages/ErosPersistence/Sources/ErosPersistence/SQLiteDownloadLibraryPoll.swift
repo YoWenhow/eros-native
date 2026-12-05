@@ -12,10 +12,28 @@ public struct DownloadLibraryProgressRow: Sendable {
 public struct DownloadLibraryPoll: Sendable {
     public let changeToken: [String]
     public let progress: [DownloadLibraryProgressRow]
+    public let revision: UInt64?
+}
+
+public struct DownloadLibraryTargetRead: Sendable {
+    public let target: DownloadLibraryTarget
+    public let sort: DownloadSort
+    public let folders: [DownloadFolder]
+    public let counts: [DownloadLibraryTarget: Int]
+    public let items: [DownloadLibraryItem]
+    public let changeToken: [String]
+    public let revision: UInt64?
 }
 extension SQLiteDatabase {
     /// Scalar-only polling. No gallery/job/page/tag payloads and no filesystem access.
     public func pollDownloadLibrary(account: AccountID) throws -> DownloadLibraryPoll {
+        let token = try downloadLibraryChangeToken(account: account)
+        let owner: [SQLValue] = [.text(account.value.uuidString)]
+        let progress = try downloadLibraryProgress(owner: owner)
+        return DownloadLibraryPoll(changeToken: token, progress: progress, revision: downloadPresentationRevision)
+    }
+
+    private func downloadLibraryChangeToken(account: AccountID) throws -> [String] {
         try Task.checkCancellation()
         let owner: [SQLValue] = [.text(account.value.uuidString)]
         func scalar(_ value: SQLValue) throws -> String {
@@ -31,13 +49,35 @@ extension SQLiteDatabase {
             token.append("table:\(index)")
             for row in try connection.rows(query,owner) { token.append(try row.map(scalar).joined(separator:"|")) }
         }
-        let progress = try connection.rows("SELECT j.id,j.state,j.totalPages,(SELECT COUNT(*) FROM download_pages p WHERE p.jobID=j.id AND p.state='completed'),(SELECT COUNT(*) FROM download_pages sp WHERE sp.jobID=j.id AND sp.state='skipped'),(SELECT COALESCE(SUM(p.byteCount),0) FROM download_pages p WHERE p.jobID=j.id) FROM download_jobs j JOIN download_library_items i ON i.jobID=j.id AND i.account=j.account WHERE j.account=?" + slotVisibilityClause + " ORDER BY j.id",owner).map { row -> DownloadLibraryProgressRow in
+        // Completion timestamps change on state commits, independently of metadata revisions.
+        for row in try connection.rows("SELECT i.jobID,i.addedAtMs,i.firstCompletedAtMs,i.completionTimeOrigin FROM download_library_items i JOIN download_jobs j ON j.id=i.jobID AND j.account=i.account WHERE i.account=?" + slotVisibilityClause + " ORDER BY i.jobID",owner) {
+            token.append(try row.map(scalar).joined(separator:"|"))
+        }
+        return token
+    }
+
+    private func downloadLibraryProgress(owner: [SQLValue]) throws -> [DownloadLibraryProgressRow] {
+        try connection.rows("SELECT j.id,j.state,j.totalPages,(SELECT COUNT(*) FROM download_pages p WHERE p.jobID=j.id AND p.state='completed'),(SELECT COUNT(*) FROM download_pages sp WHERE sp.jobID=j.id AND sp.state='skipped'),(SELECT COALESCE(SUM(p.byteCount),0) FROM download_pages p WHERE p.jobID=j.id) FROM download_jobs j JOIN download_library_items i ON i.jobID=j.id AND i.account=j.account WHERE j.account=?" + slotVisibilityClause + " ORDER BY j.id",owner).map { row -> DownloadLibraryProgressRow in
             guard case .text(let raw) = row[0], let id = UUID(uuidString:raw), case .text(let stateRaw) = row[1], let state = DownloadJobState(rawValue:stateRaw), case .integer(let total) = row[2], case .integer(let completed) = row[3], case .integer(let skipped) = row[4], case .integer(let storedBytes) = row[5], storedBytes >= 0, total > 0, skipped <= total, completed <= total - skipped else { throw PersistenceError.corruptRecord }
             return try DownloadLibraryProgressRow(jobID:id,state:state,completed:NonnegativeCount(Int(completed)),total:NonnegativeCount(Int(total)),storedBytes:NonnegativeCount(Int(storedBytes)),skipped:NonnegativeCount(Int(skipped)))
         }
-        // Completion timestamps change on state commits, independently of metadata revisions.
-        for row in try connection.rows("SELECT i.jobID,i.addedAtMs,i.firstCompletedAtMs,i.completionTimeOrigin FROM download_library_items i JOIN download_jobs j ON j.id=i.jobID AND j.account=i.account WHERE i.account=?" + slotVisibilityClause + " ORDER BY i.jobID",owner) { token.append(try row.map(scalar).joined(separator:"|")) }
-        return DownloadLibraryPoll(changeToken:token,progress:progress)
+    }
+
+    /// One actor turn reads the requested target, its saved sort and the overview.
+    /// The cold path limits gallery metadata and page aggregates to this target.
+    public func readDownloadLibraryTarget(_ requested: DownloadLibraryTarget, account: AccountID) throws -> DownloadLibraryTargetRead {
+        let overview = try downloadFolderOverview(account: account)
+        let target: DownloadLibraryTarget
+        if case let .folder(id) = requested, !overview.folders.contains(where: { $0.id == id }) {
+            target = .unfiled
+        } else {
+            target = requested
+        }
+        let sort = try loadSort(target: target, account: account)
+        let items = try listItems(target: target, account: account)
+        let token = target == .unfinished ? [] : try downloadLibraryChangeToken(account: account)
+        return DownloadLibraryTargetRead(target: target, sort: sort, folders: overview.folders, counts: overview.counts,
+            items: items, changeToken: token, revision: downloadPresentationRevision)
     }
 }
 extension SQLiteDatabase {

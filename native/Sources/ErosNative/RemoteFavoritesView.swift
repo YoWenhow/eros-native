@@ -22,11 +22,18 @@ struct RemoteFavoritesView: View {
     @State private var hiddenBudget = HiddenPageBudget()
     @State private var nearEnd = false
     @State private var scrolledQuery: UUID?
-    @State private var scheduledPage: PageLoadID?
+    @ObservedObject private var preferences = PreferencesStore.shared
+    @State private var automaticPagination = AutomaticPagination()
+    @State private var pageEntrancePlayer = PageEntrancePlayer()
 
     private struct Selection: Equatable {
         let group: String?
         let titleQuery: String?
+    }
+
+    private struct LoadSelection: Equatable {
+        let selection: Selection
+        let prefersJapaneseTitles: Bool
     }
 
     private struct ReturnRefresh: Equatable {
@@ -37,6 +44,7 @@ struct RemoteFavoritesView: View {
     private struct PageLoadID: Equatable {
         let query: UUID
         let pages: Int
+        let cursor: PageCursor?
     }
 
     private struct HiddenLoadID: Equatable {
@@ -44,24 +52,27 @@ struct RemoteFavoritesView: View {
         let page: PageLoadID
         let versions: String
         let showHidden: Bool
+        let enabled: Bool
     }
 
     var body: some View {
         let selection = Selection(group: group, titleQuery: titleQuery)
+        let loadSelection = LoadSelection(selection: selection, prefersJapaneseTitles: preferences.value.galleryTitleStyle == .japanese)
         let isCurrent = model.groupID == selection.group && model.titleQuery == selection.titleQuery
+            && model.prefersJapaneseTitles == loadSelection.prefersJapaneseTitles
         let items = isCurrent ? model.items : []
         let error = isCurrent ? model.error : nil
         let initialLoading = !isCurrent || (model.pagesLoaded == 0 && error == nil)
-        let page = PageLoadID(query: model.queryID, pages: model.pagesLoaded)
-        let scheduledPage = self.scheduledPage
+        let page = PageLoadID(query: model.queryID, pages: model.pagesLoaded, cursor: model.next)
         let accountRules = rules.rules(model.scope.storage.accountID)
         let hidden = Set(items.filter { rules.decision($0, account: model.scope.storage.accountID).hidden }.map(\.reference.key))
         let lastPageHidden = isCurrent && !model.lastPageKeys.isEmpty && model.lastPageKeys.isSubset(of: hidden)
-        let canAutoLoad = isCurrent && !model.loading && !pullRefreshing && error == nil && model.next != nil &&
-            (showHidden || !lastPageHidden)
         let visibleItems = items.filter { showHidden || !hidden.contains($0.reference.key) }
+        let batch = isCurrent ? model.pageEntrance : nil
+        let entranceKeys = Set(batch?.items ?? []).subtracting(showHidden ? [] : hidden)
         let rowStatuses = galleryDownloads.rowStatuses(scope: model.scope)
         GalleryCollectionList(source: selection, didAppear: {
+            pageEntrancePlayer.discard(model.pageEntrance)
             guard refreshAfterChild else { return }
             refreshAfterChild = false
             returnRefresh = ReturnRefresh(selection: selection)
@@ -77,6 +88,7 @@ struct RemoteFavoritesView: View {
                         GalleryMosaicTile(summary: item, scope: model.scope, previews: previews, style: style,
                             source: source, downloadStatus: rowStatuses[item.reference.key.galleryID],
                             openDetail: { showDetail(item, source: source, viewport: viewport, presentation: presentation) }) {}
+                        .pageEntrance(batch?.cue(for: item.reference.key, visible: entranceKeys), player: pageEntrancePlayer)
                         .background(GalleryFeedScrollAnchor(viewport: viewport, key: item.reference.key, presentation: presentation))
                     }
                 }
@@ -94,6 +106,7 @@ struct RemoteFavoritesView: View {
                         CompactGalleryRow(summary: item, previews: previews, scope: model.scope, downloadStatus: status, detailSource: source)
                             .modifier(GalleryListRowStyle(showsSeparator: item.reference.key != visibleItems.last?.reference.key))
                     }.buttonStyle(.plain).galleryDownloadAccessibility(status).background(NativeMainScrollAnchor())
+                    .pageEntrance(batch?.cue(for: item.reference.key, visible: entranceKeys), player: pageEntrancePlayer)
                     .background(GalleryFeedScrollAnchor(viewport: viewport, key: item.reference.key, presentation: .list))
                     .id(item.reference.key)
                     .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
@@ -123,71 +136,95 @@ struct RemoteFavoritesView: View {
             geometry.isNearGalleryListEnd
         } action: { _, value in
             nearEnd = value
-            if canAutoLoad { scheduleNextPage(page) }
+            scheduleNextPage(page, selection: selection)
         }
         .onScrollPhaseChange { _, phase in
             guard isCurrent, !initialLoading, phase == .tracking || phase == .interacting else { return }
             scrolledQuery = page.query
-            if canAutoLoad { scheduleNextPage(page) }
+            scheduleNextPage(page, selection: selection)
         }
-        .task(id: scheduledPage) {
-            guard scheduledPage == page, canAutoLoad else { return }
-            await model.loadMoreIfCurrent(queryID: page.query, afterPage: page.pages)
+        .onChange(of: preferences.value.automaticallyLoadsNextPage) { _, enabled in
+            if enabled { scheduleNextPage(page, selection: selection) }
+            else { automaticPagination.cancelPending() }
         }
+        .onChange(of: loadSelection) { automaticPagination.cancelPending() }
         .observeGalleryDownloads(galleryDownloads, repository: downloadLibrary, scope: model.scope,
             galleryIDs: Set(visibleItems.map { $0.reference.key.galleryID }))
         .task(id: model.scope.storage.accountID) { await rules.load(model.scope.storage.accountID) }
-        .task(id: selection) {
+        .task(id: loadSelection) {
             // A returning cover must remain in the list until native zoom has
             // finished. Initial loads and changes of selection still run here.
             guard !refreshAfterChild else { return }
-            await model.loadOnAppearance(group: selection.group, titleQuery: selection.titleQuery)
+            await model.loadOnAppearance(group: selection.group, titleQuery: selection.titleQuery,
+                prefersJapaneseTitles: loadSelection.prefersJapaneseTitles)
         }
         .task(id: returnRefresh) {
             guard let request = returnRefresh, request.selection == selection else { return }
-            await model.loadOnAppearance(group: selection.group, titleQuery: selection.titleQuery, refreshAfterChild: true)
+            await model.loadOnAppearance(group: selection.group, titleQuery: selection.titleQuery, refreshAfterChild: true,
+                prefersJapaneseTitles: loadSelection.prefersJapaneseTitles)
         }
         .onDisappear {
             nearEnd = false
             scrolledQuery = nil
-            self.scheduledPage = nil
+            automaticPagination.cancel()
             returnRefresh = nil
             if isCoveredByChild() { refreshAfterChild = true }
         }
         .refreshable {
             pullRefreshing = true
             defer { pullRefreshing = false }
-            await model.refresh(group: selection.group, titleQuery: selection.titleQuery)
+            await model.refresh(group: selection.group, titleQuery: selection.titleQuery,
+                prefersJapaneseTitles: loadSelection.prefersJapaneseTitles)
         }
         .onChange(of: model.queryID) {
             hiddenBudget.reset()
             showHidden = false
             scrolledQuery = nil
-            self.scheduledPage = nil
+            automaticPagination.cancelPending()
         }
-        .onChange(of: accountRules) { hiddenBudget.reset() }
+        .onChange(of: accountRules) {
+            hiddenBudget.reset()
+            pageEntrancePlayer.discard(model.pageEntrance)
+        }
+        .onChange(of: showHidden) { pageEntrancePlayer.discard(model.pageEntrance) }
+        .onChange(of: preferences.value.galleryListLayout) { pageEntrancePlayer.discard(model.pageEntrance) }
         .task(id: HiddenLoadID(selection: selection, page: page,
-            versions: accountRules.map { $0.id.uuidString + String($0.version) }.joined(), showHidden: showHidden)) {
+            versions: accountRules.map { $0.id.uuidString + String($0.version) }.joined(), showHidden: showHidden,
+            enabled: preferences.value.automaticallyLoadsNextPage)) {
             guard page.query == model.queryID, page.pages == model.pagesLoaded else { return }
             if !lastPageHidden { hiddenBudget.reset() }
-            guard isCurrent, rules.snapshots[model.scope.storage.accountID] != nil,
-                  !model.loading, error == nil, !showHidden,
-                  hiddenBudget.consume(allHidden: lastPageHidden, hasNext: model.next != nil) else { return }
-            await model.loadMoreIfCurrent(queryID: page.query, afterPage: page.pages)
+            if lastPageHidden { scheduleNextPage(page, selection: selection, allHidden: true) }
         }
         .nativeTabPage(nonScrolling: !initialLoading && items.isEmpty && error == nil && model.next == nil)
     }
 
     private func showDetail(_ summary: GallerySummary, source: DetailTransitionSource,
                             viewport: GalleryFeedViewport, presentation: GalleryFeedPresentation) {
+        pageEntrancePlayer.discard(model.pageEntrance)
         openGallery(GalleryDetailRoute(reference: summary.reference, scope: model.scope, source: source, summary: summary,
             prepareNavigation: { viewport.prepareDetailReturn(in: presentation) }))
     }
 
-    private func scheduleNextPage(_ page: PageLoadID) {
-        guard nearEnd, scrolledQuery == page.query, scheduledPage != page,
-              model.queryID == page.query, model.pagesLoaded == page.pages else { return }
-        scheduledPage = page
+    private func scheduleNextPage(_ page: PageLoadID, selection: Selection, allHidden: Bool = false) {
+        guard !model.loading, page.cursor != nil else { return }
+        let account = model.scope.storage.accountID
+        let chargeBudget: (@MainActor () -> Bool)?
+        if allHidden { chargeBudget = { hiddenBudget.consume(allHidden: true, hasNext: true) } }
+        else { chargeBudget = nil }
+        let trigger = PaginationTrigger.automatic(when: {
+            guard preferences.value.automaticallyLoadsNextPage, !pullRefreshing, model.error == nil,
+                  model.groupID == selection.group, model.titleQuery == selection.titleQuery,
+                  model.prefersJapaneseTitles == (preferences.value.galleryTitleStyle == .japanese),
+                  model.queryID == page.query, model.pagesLoaded == page.pages, model.next == page.cursor else { return false }
+            let hidden = !showHidden && !model.lastPageKeys.isEmpty && model.items
+                .filter { model.lastPageKeys.contains($0.reference.key) }
+                .allSatisfy { rules.decision($0, account: account).hidden }
+            if allHidden { return hidden && rules.snapshots[account] != nil }
+            return nearEnd && scrolledQuery == page.query && !hidden
+        }, consumeBudget: chargeBudget)
+        automaticPagination.schedule(trigger) {
+            await model.loadMoreIfCurrent(queryID: page.query, afterPage: page.pages, trigger: $0)
+        }
     }
 
     private func paginationFooter(page: PageLoadID, lastPageHidden: Bool) -> some View {

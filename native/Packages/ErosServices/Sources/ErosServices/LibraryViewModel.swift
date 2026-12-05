@@ -7,6 +7,7 @@ import ErosCore
 public final class LibraryViewModel {
     public private(set) var items: [GallerySummary] = []
     public private(set) var lastPageKeys: Set<GalleryKey> = []
+    public private(set) var pageEntrance: PageEntranceBatch<GalleryKey>?
     public private(set) var totalCount: GalleryResultCount?
     public var resultCountText: String { totalCount?.displayText ?? "网站未提供总数" }
     public private(set) var initialLoading = false
@@ -19,24 +20,35 @@ public final class LibraryViewModel {
     /// Resets presentation only when changing query/scope or explicitly clearing.
     public private(set) var presentationRevision = UUID()
     public private(set) var pagesLoaded = 0
+    public private(set) var loadedRankingRuleTags = false
+    public var prefersJapaneseTitles: Bool { galleryTitleStyle() == .japanese }
+    public var needsJapaneseTitles: Bool { prefersJapaneseTitles && hasLoaded && !loadedJapaneseTitles }
     public private(set) var duplicateCount = 0
     public private(set) var context: RequestContext?
     public private(set) var next: PageCursor?
     public var hasLoaded: Bool { context != nil }
     public var canLoadMore: Bool { next != nil && !initialLoading && !refreshing && !loadingMore }
     private let repository: any GalleryRepository
+    private let galleryTitleStyle: () -> GalleryTitleStyle
+    private var loadedJapaneseTitles = false
     private var query = GalleryQuery()
     private var revision = UUID()
     private var consumed: Set<String> = []
     private var firstTask: Task<PagedResult<GallerySummary>, any Error>?
-    private var firstRequest: (scope: SessionScope, query: GalleryQuery)?
+    private var firstRequest: (scope: SessionScope, query: GalleryQuery, requiresRankingRuleTags: Bool, prefersJapaneseTitles: Bool)?
     private var moreTask: Task<PagedResult<GallerySummary>, any Error>?
-    public init(repository: any GalleryRepository) { self.repository = repository }
+    public init(repository: any GalleryRepository, galleryTitleStyle: @escaping () -> GalleryTitleStyle = { .original }) {
+        self.repository = repository
+        self.galleryTitleStyle = galleryTitleStyle
+    }
 
     public func reset() {
         presentationRevision = UUID()
         revision = UUID(); firstTask?.cancel(); moreTask?.cancel(); firstTask = nil; moreTask = nil
         items = []; lastPageKeys = []; totalCount = nil; context = nil; next = nil; consumed = []; pagesLoaded = 0; duplicateCount = 0
+        pageEntrance = nil
+        loadedRankingRuleTags = false
+        loadedJapaneseTitles = false
         initialLoading = false; refreshing = false; loadingMore = false
         firstRequest = nil; initialError = nil; refreshError = nil; paginationError = nil; paginationNeedsRefresh = false
     }
@@ -45,21 +57,32 @@ public final class LibraryViewModel {
         revision = UUID(); firstTask?.cancel(); moreTask?.cancel(); firstTask = nil; moreTask = nil
         firstRequest = nil; initialLoading = false; refreshing = false; loadingMore = false
     }
-    public func loadIfNeeded(scope: SessionScope, query: GalleryQuery = GalleryQuery()) async {
-        guard context?.scope != scope || !hasLoaded else { return }
-        guard firstTask == nil else { return }
-        await refresh(scope: scope, query: query)
+    public func loadIfNeeded(scope: SessionScope, query: GalleryQuery = GalleryQuery(),
+                             requiresRankingRuleTags: Bool = false) async {
+        let needsTags = requiresRankingRuleTags && !loadedRankingRuleTags
+        let needsNewMetadata = needsTags || needsJapaneseTitles
+        guard context?.scope != scope || needsNewMetadata else { return }
+        if let firstRequest, firstRequest.scope == scope, firstRequest.query == query,
+           firstRequest.requiresRankingRuleTags == requiresRankingRuleTags,
+           firstRequest.prefersJapaneseTitles == prefersJapaneseTitles { return }
+        await refresh(scope: scope, query: query, preservingItems: context?.scope == scope && needsNewMetadata,
+                      requiresRankingRuleTags: requiresRankingRuleTags)
     }
     /// Library-source refreshes retain only accepted rows for the exact same scope/query.
     /// Search submissions keep their existing replacement behavior.
-    public func refresh(scope: SessionScope, query: GalleryQuery = GalleryQuery(), preservingItems: Bool = false) async {
+    public func refresh(scope: SessionScope, query: GalleryQuery = GalleryQuery(), preservingItems: Bool = false,
+                        requiresRankingRuleTags: Bool = false) async {
         guard !Task.isCancelled else { return }
-        if preservingItems, firstTask != nil, firstRequest?.scope == scope, firstRequest?.query == query {
+        let prefersJapaneseTitles = self.prefersJapaneseTitles
+        if preservingItems, firstTask != nil, firstRequest?.scope == scope, firstRequest?.query == query,
+           firstRequest?.requiresRankingRuleTags == requiresRankingRuleTags,
+           firstRequest?.prefersJapaneseTitles == prefersJapaneseTitles {
             return
         }
         let keepRows = preservingItems && context?.scope == scope && self.query == query
         let isRefresh = hasLoaded || refreshing
         if keepRows {
+            pageEntrance = nil
             // Invalidate pagination before awaiting. A failed refresh must never
             // resurrect a cursor from the old response or accept its late append.
             revision = UUID(); firstTask?.cancel(); moreTask?.cancel()
@@ -73,8 +96,11 @@ public final class LibraryViewModel {
         initialLoading = !isRefresh; refreshing = isRefresh
         let requested = RequestContext(scope: scope, queryID: UUID())
         let repository = self.repository
-        let task = Task { try await repository.list(request: GalleryListRequest(query: query, context: requested)) }
-        firstTask = task; firstRequest = (scope, query)
+        let task = Task {
+            try await repository.list(request: GalleryListRequest(query: query, context: requested,
+                requiresRankingRuleTags: requiresRankingRuleTags, prefersJapaneseTitles: prefersJapaneseTitles))
+        }
+        firstTask = task; firstRequest = (scope, query, requiresRankingRuleTags, prefersJapaneseTitles)
         defer { if revision == ticket { initialLoading = false; refreshing = false; firstTask = nil; firstRequest = nil } }
         do {
             let page = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
@@ -83,6 +109,8 @@ public final class LibraryViewModel {
             try validateItems(page.items, scope: scope)
             self.query = query; context = requested; items = []; consumed = []; duplicateCount = 0
             refreshError = nil; paginationNeedsRefresh = false
+            loadedRankingRuleTags = requiresRankingRuleTags
+            loadedJapaneseTitles = prefersJapaneseTitles || page.items.allSatisfy { $0.sourceTitles != nil }
             appendUnique(page.items); lastPageKeys = Set(page.items.map(\.reference.key)); next = page.next; pagesLoaded = 1
             totalCount = page.totalCount ?? (page.next == nil && page.previous == nil ? .exact(items.count) : nil)
             AppLog.shared.scheduleOperation(area: "browseSearch", phase: keepRows ? "refresh" : "load",
@@ -96,12 +124,18 @@ public final class LibraryViewModel {
             else { initialError = error as? AppError ?? .parseMismatch }
         }
     }
-    public func loadMore() async {
-        guard canLoadMore, let context, let cursor = next else { return }
+    public func loadMore(trigger: PaginationTrigger = .manual) async {
+        guard trigger.isAllowed, canLoadMore, !needsJapaneseTitles, let context, let cursor = next else { return }
         guard !consumed.contains(cursor.opaque.value) else { next = nil; paginationError = .parseMismatch; return }
-        loadingMore = true; paginationError = nil
+        loadingMore = true; paginationError = nil; pageEntrance = nil
         let ticket = revision, repository = self.repository, query = self.query
-        let task = Task { try await repository.list(request: GalleryListRequest(query: query, context: context, cursor: cursor)) }
+        let requiresRankingRuleTags = loadedRankingRuleTags
+        let prefersJapaneseTitles = self.prefersJapaneseTitles
+        let task = Task {
+            guard revision == ticket, trigger.beginRequest() else { throw CancellationError() }
+            return try await repository.list(request: GalleryListRequest(query: query, context: context, cursor: cursor,
+                requiresRankingRuleTags: requiresRankingRuleTags, prefersJapaneseTitles: prefersJapaneseTitles))
+        }
         moreTask = task
         defer { if revision == ticket { loadingMore = false; moreTask = nil } }
         do {
@@ -109,13 +143,18 @@ public final class LibraryViewModel {
             try Task.checkCancellation(); try page.validate(current: context)
             guard revision == ticket, self.context == context else { return }
             try validateItems(page.items, scope: context.scope)
+            let previousCount = items.count
             consumed.insert(cursor.opaque.value); appendUnique(page.items); lastPageKeys = Set(page.items.map(\.reference.key)); pagesLoaded += 1
+            loadedJapaneseTitles = loadedJapaneseTitles && (prefersJapaneseTitles || page.items.allSatisfy { $0.sourceTitles != nil })
             if let following = page.next, consumed.contains(following.opaque.value) {
                 next = nil; paginationError = .parseMismatch
             } else {
                 next = page.next
                 if let count = page.totalCount { totalCount = count }
                 if next == nil && totalCount == nil { totalCount = .exact(items.count) }
+            }
+            if trigger.isAutomatic, next != nil, previousCount < items.count {
+                pageEntrance = PageEntranceBatch(items[previousCount...].map(\.reference.key))
             }
             if paginationError != nil {
                 AppLog.shared.scheduleOperation(area: "browseSearch", phase: "paginate",

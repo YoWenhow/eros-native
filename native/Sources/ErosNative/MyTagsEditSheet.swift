@@ -108,6 +108,7 @@ struct MyTagsEditSheet: View {
                 }
                 editor
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -298,6 +299,7 @@ struct MyTagsSetEditSheet: View {
                     }
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle(selection.mode.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

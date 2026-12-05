@@ -37,6 +37,38 @@ final class LocalRuleTests: XCTestCase {
         XCTAssertFalse(LocalRuleEvaluator.evaluate(item, rules: [], account: account).hidden)
         XCTAssertFalse(LocalRuleEvaluator.evaluate(item, rules: [rule], account: AccountID(UUID())).hidden)
     }
+    func testProjectionForAllLibrarySourcesKeepsUnknownOrderAndReevaluatesScopedDetailTags() throws {
+        let rule = try LocalDisplayRule(account: account, kind: .tag, namespace: "artist", value: "alp")
+        let category = try LocalDisplayRule(account: account, kind: .category, value: "manga")
+        let scope = SessionScope(storage: StorageScope(accountID: account, site: .ex), generation: 1)
+        let other = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 1)
+        func row(_ id: Int64, category: String? = nil) throws -> GallerySummary {
+            try GallerySummary(reference: GalleryReference(key: GalleryKey(site: .ex, galleryID: GalleryID(id)),
+                token: SensitiveText("synthetic")), title: "Fixture", category: category)
+        }
+        let rows = try [row(2), row(1, category: "manga"), row(3)]
+        let second = rows[2].reference.key
+        let ids: ([GallerySummary]) -> [Int64] = { $0.map(\.reference.key.galleryID.value) }
+        for source in LibrarySourceSelection.all {
+            let query = source.query
+            XCTAssertEqual(query.source, source.source)
+            let context = RequestContext(scope: scope, queryID: UUID())
+            var tags = LibraryRuleTags()
+            let hidden = LocalRuleEvaluator.hiddenKeys(in: rows, rules: [rule, category], account: account)
+            XCTAssertEqual(ids(rows.filter { !hidden.contains($0.reference.key) }), [2, 3])
+            tags.record([TagGroup(namespace: "artist", tags: ["ALP"])], for: second, context: context)
+            let confirmed = LocalRuleEvaluator.hiddenKeys(in: rows, rules: [rule, category], account: account,
+                                                           completeTags: tags.tags(for: context))
+            XCTAssertEqual(ids(rows.filter { !confirmed.contains($0.reference.key) }), [2])
+            XCTAssertEqual(tags.tags(for: RequestContext(scope: other, queryID: context.queryID)), [:])
+            XCTAssertEqual(tags.tags(for: RequestContext(scope: scope, queryID: UUID())), [:])
+            XCTAssertTrue(LocalRuleEvaluator.hiddenKeys(in: rows, rules: [rule, category],
+                account: other.storage.accountID, completeTags: tags.tags(for: context)).isEmpty)
+            XCTAssertEqual(LocalRuleEvaluator.hiddenKeys(in: rows, rules: [category], account: account,
+                completeTags: tags.tags(for: context)), hidden)
+        }
+    }
+
     func testInvalidRulesAndCodable() throws {
         XCTAssertThrowsError(try LocalDisplayRule(account: account, kind: .tag, value: "x"))
         XCTAssertThrowsError(try LocalDisplayRule(account: account, kind: .uploader, value: " "))

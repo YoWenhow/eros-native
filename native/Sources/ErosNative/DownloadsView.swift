@@ -72,13 +72,12 @@ struct DownloadsView: View {
         self.openDownloadDetail = openDownloadDetail
         self.onSelectionModeChange = onSelectionModeChange
         _model = State(initialValue: DownloadLibraryViewModel(repository: repository, controls: coordinator,
-            sessions: sessions, scope: scope))
-        initialTarget = target
+            sessions: sessions, scope: scope, target: target,
+            initialSnapshot: repository.preparedSnapshot(target: target, scope: scope)))
     }
-    private let initialTarget: DownloadLibraryTarget
-    @State private var prepared=false
+
     private var title: String {
-        switch prepared ? model.target : initialTarget {
+        switch model.target {
         case .all: "全部下载"
         case .unfiled: "未分组"
         case .unfinished: "正在下载"
@@ -107,7 +106,7 @@ struct DownloadsView: View {
     }
 
     private var initialLoading: Bool {
-        model.items.isEmpty && (!prepared || (model.loading && !model.hasLoaded))
+        !model.hasLoaded && model.error == nil
     }
 
     private var downloadList: some View {
@@ -185,7 +184,7 @@ struct DownloadsView: View {
                 ProgressView()
                     .accessibilityLabel("正在读取下载")
                     .allowsHitTesting(false)
-            } else if prepared, model.hasLoaded, model.error == nil {
+            } else if model.hasLoaded, model.error == nil {
                 if !normalizedTitleQuery.isEmpty, presentedItems.isEmpty {
                     Text("没有匹配的下载").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
@@ -279,12 +278,11 @@ struct DownloadsView: View {
     }
     var body: some View {
         downloadDialogs
-        .task(id: visible) {
-            guard visible, !prepared else { return }
-            await model.selectTarget(initialTarget)
+        .task {
+            guard !model.hasLoaded, model.error == nil else { return }
+            await model.refresh()
             guard !Task.isCancelled else { return }
-            prepared = true
-            updateActivity()
+            updateActivity(refreshImmediately: false)
         }
         .task(id: scope.storage.accountID) { await rules.load(scope.storage.accountID) }
         .task(id: imageBlocks.revision) { await refreshBlockedProgress() }
@@ -301,7 +299,7 @@ struct DownloadsView: View {
             updateActivity()
         }
         .onChange(of:scenePhase) { updateActivity() }
-        .nativeTabPage(nonScrolling: prepared && model.hasLoaded && presentedItems.isEmpty && model.error == nil && !blockRefreshFailed)
+        .nativeTabPage(nonScrolling: model.hasLoaded && presentedItems.isEmpty && model.error == nil && !blockRefreshFailed)
     }
     private func refreshBlockedProgress() async {
         do {
@@ -412,7 +410,11 @@ struct DownloadsView: View {
         guard !items.isEmpty, model.busyIDs.isEmpty, moveRequest == nil else { return }
         moveSucceeded=false; moveRequest=MoveDownloadRequest(items:items)
     }
-    private func updateActivity() { model.setActivity(visible:visible && tabActive && prepared && moveRequest == nil && metadataRequest == nil,foreground:scenePhase == .active) }
+    private func updateActivity(refreshImmediately: Bool = true) {
+        model.setActivity(visible: visible && tabActive && (model.hasLoaded || model.error != nil) &&
+            moveRequest == nil && metadataRequest == nil, foreground: scenePhase == .active,
+            refreshImmediately: refreshImmediately)
+    }
 }
 
 private struct DownloadActionsMenu: View, Equatable {

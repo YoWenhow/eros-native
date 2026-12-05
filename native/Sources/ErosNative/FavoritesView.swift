@@ -92,7 +92,10 @@ struct FavoritesView: View {
             if case .website(let group) = source, websiteAvailable {
                 Divider()
                 Button("刷新", systemImage: "arrow.clockwise") {
-                    Task { await website.refresh(group: group, titleQuery: websiteQuery) }
+                    Task {
+                        await website.refresh(group: group, titleQuery: websiteQuery,
+                            prefersJapaneseTitles: PreferencesStore.shared.value.galleryTitleStyle == .japanese)
+                    }
                 }.disabled(website.loading)
             }
         } label: {

@@ -166,6 +166,7 @@ struct LinkOpeningFeedback: View {
                 if model.canRetry {
                     Button("重试", systemImage: "arrow.clockwise", action: model.retry)
                         .buttonStyle(.borderedProminent)
+                        .appAccentTint()
                         .buttonBorderShape(.capsule)
                 }
             }

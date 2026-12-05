@@ -18,8 +18,12 @@ public final class SearchViewModel {
     public private(set) var submissionID = UUID()
     private let history:SearchHistoryStore
     private let preferences: SearchFilterPreferences?
-    public init(repository: any GalleryRepository, preferences: SearchFilterPreferences? = nil, history:SearchHistoryStore = SearchHistoryStore()) {
-        results = LibraryViewModel(repository: repository); self.preferences = preferences; self.history=history
+    public init(repository: any GalleryRepository, preferences: SearchFilterPreferences? = nil,
+                history: SearchHistoryStore = SearchHistoryStore(),
+                galleryTitleStyle: @escaping () -> GalleryTitleStyle = { .original }) {
+        results = LibraryViewModel(repository: repository, galleryTitleStyle: galleryTitleStyle)
+        self.preferences = preferences
+        self.history = history
     }
     public func activate(scope: SessionScope) {
         guard activeScope != scope else { return }
@@ -96,6 +100,11 @@ public final class SearchViewModel {
     public func refresh(scope: SessionScope, submission expected: UUID? = nil) async {
         guard activeScope == scope, expected == nil || expected == submissionID, let query = submittedQuery else { return }
         await results.refresh(scope: scope, query: query)
+    }
+    public func loadResultsIfNeeded(scope: SessionScope, submission expected: UUID) async {
+        guard activeScope == scope, expected == submissionID, let query = submittedQuery,
+              results.initialError == nil else { return }
+        await results.loadIfNeeded(scope: scope, query: query)
     }
     public func resetForScopeChange() {
         submissionID = UUID(); results.reset(); submittedQuery = nil; validationMessage = nil; preferencesMessage = nil

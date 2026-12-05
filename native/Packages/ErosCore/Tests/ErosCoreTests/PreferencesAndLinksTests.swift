@@ -25,12 +25,40 @@ final class PreferencesAndLinksTests: XCTestCase {
         var preferences = try JSONDecoder().decode(AppPreferences.self, from: old)
         XCTAssertTrue(preferences.readsClipboard)
         XCTAssertFalse(preferences.quickWebsiteFavorite)
+        XCTAssertTrue(preferences.automaticallyLoadsNextPage)
+        preferences.automaticallyLoadsNextPage = false
         preferences.readsClipboard = false
         preferences.quickWebsiteFavorite = true
         let reloaded = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(preferences))
         XCTAssertEqual(reloaded, preferences)
         XCTAssertFalse(reloaded.readsClipboard)
         XCTAssertTrue(reloaded.quickWebsiteFavorite)
+        XCTAssertFalse(reloaded.automaticallyLoadsNextPage)
+        var enabled = reloaded
+        enabled.automaticallyLoadsNextPage = true
+        XCTAssertEqual(try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(enabled)), enabled)
+    }
+
+    func testAccentPresetsAndCustomRGBRoundTripAndRecoverOnlyTheCorruptField() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        var preferences = AppPreferences()
+        XCTAssertEqual(preferences.appAccent, .preset(.systemBlue))
+        XCTAssertEqual(AppAccentColor.Preset.allCases.count, 10)
+        XCTAssertEqual(AppAccentColor.Preset.burgundyRGB, 0x5C0D11)
+        preferences.theme = .dark
+        preferences.galleryListLayout = .waterfall
+        preferences.automaticallyLoadsNextPage = false
+        for accent in AppAccentColor.Preset.allCases.map(AppAccentColor.preset) + [.custom(0), .custom(0x5C0D11), .custom(0xFFFFFF)] {
+            preferences.appAccent = accent
+            XCTAssertEqual(try decoder.decode(AppPreferences.self, from: encoder.encode(preferences)), preferences)
+        }
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(preferences)) as? [String: Any])
+        preferences.appAccent = .preset(.systemBlue)
+        for invalid: [String: Any] in [["rgb": 0x1000000], ["rgb": "bad"], ["preset": "newer"], ["preset": "mint", "rgb": 0]] {
+            json["appAccent"] = invalid
+            XCTAssertEqual(try decoder.decode(AppPreferences.self, from: JSONSerialization.data(withJSONObject: json)), preferences)
+        }
     }
 
     func testPreferencesRoundTripAndBounds() throws {

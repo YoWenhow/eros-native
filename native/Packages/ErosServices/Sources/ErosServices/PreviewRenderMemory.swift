@@ -16,6 +16,7 @@ import Observation
     private var items: [Key: Item] = [:]
     private var tick: UInt64 = 0
     private var createdSincePrune = 0
+    private var presentations = ReaderMemoryCache<Key, Bool>(maximumCost: 1024, maximumCount: 1024)
     public private(set) var cost = 0
     public var count: Int { items.count }
     private let maximumCost: Int
@@ -31,6 +32,9 @@ import Observation
         }
         let entry = Entry(); registry[key] = WeakEntry(entry); return entry
     }
+    public func hasPresented(_ key: Key) -> Bool { presentations.value(for: key) != nil }
+    public func recordPresentation(_ key: Key) { presentations.insert(true, for: key, cost: 1) }
+
     public func touch(_ key: Key) {
         guard var item = items[key] else { return }
         tick &+= 1; item.tick = tick; items[key] = item

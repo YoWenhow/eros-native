@@ -157,6 +157,7 @@ private struct NativeTabPage: ViewModifier {
     private var id: UUID { routeID ?? pageID }
     func body(content: Content) -> some View {
         content
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .environment(\.nativeMainScroll, context == nil ? nil : scroll)
             .background {
                 if let context {

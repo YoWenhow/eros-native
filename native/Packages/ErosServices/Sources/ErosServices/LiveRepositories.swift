@@ -24,30 +24,94 @@ struct SessionGuard: Sendable {
     }
 }
 
+/// Settles a whole page before it can be published, preserving its context and cursors.
+enum GalleryPageMetadata {
+    static func resolve(_ page: PagedResult<GallerySummary>, activeScope: SessionScope, metadataScope: SessionScope,
+                        client: HTTPClient, sessions: SessionGuard, includeTitles: Bool,
+                        includeTags: Bool = false) async throws -> PagedResult<GallerySummary> {
+        let requiredTitles = Set(page.items.compactMap { item in
+            includeTitles && item.sourceTitles == nil ? item.reference.onSite(metadataScope.storage.site) : nil
+        })
+        var seen = Set<GalleryReference>()
+        let references = page.items.map { $0.reference.onSite(metadataScope.storage.site) }.filter {
+            (includeTags || requiredTitles.contains($0)) && seen.insert($0).inserted
+        }
+        guard !references.isEmpty else { return page }
+        var titles: [GalleryReference: GallerySourceTitles] = [:]
+        var unavailableTitles = Set<GalleryReference>()
+        var tags: [GalleryReference: [TagGroup]] = [:]
+        for start in stride(from: 0, to: references.count, by: GalleryTitleAPI.batchSize) {
+            try await sessions.checkNetwork(activeScope)
+            let end = min(start + GalleryTitleAPI.batchSize, references.count)
+            let request = Array(references[start..<end])
+            let needsTitles = request.contains(where: requiredTitles.contains)
+            let batch = try await GalleryTitleAPI.loadPageMetadata(request, scope: metadataScope,
+                client: client, includeTitles: needsTitles, includeTags: includeTags)
+            try await sessions.checkNetwork(activeScope)
+            guard !includeTags || !batch.tags.isEmpty else { throw AppError.parseMismatch }
+            titles.merge(batch.titles) { existing, _ in existing }
+            unavailableTitles.formUnion(batch.unavailable)
+            tags.merge(batch.tags) { existing, _ in existing }
+        }
+        let items = try page.items.map { item in
+            let reference = item.reference.onSite(metadataScope.storage.site)
+            let tagged = try tags[reference].map { try item.withCompleteRuleTags($0) } ?? item
+            guard requiredTitles.contains(reference) else { return tagged }
+            let fetched = titles[reference]
+            guard fetched != nil || unavailableTitles.contains(reference) else { throw AppError.parseMismatch }
+            return try tagged.withSourceTitles(GallerySourceTitles(gn: fetched?.gn ?? item.title, gj: fetched?.gj))
+        }
+        return try PagedResult(items: items, context: page.context, next: page.next, previous: page.previous,
+                               totalCount: page.totalCount)
+    }
+}
+
 /// Parsing runs on this actor, never the UI actor. No implicit database/network side effects beyond each request.
 public actor LiveGalleryRepository: GalleryRepository {
     private let client: HTTPClient
     private let builder: EndpointBuilder
     private let publicToplistClient: HTTPClient
+    private let rankingMetadataClient: HTTPClient
     private let unavailableMetadataClient: HTTPClient?
     private let sessions: SessionGuard
     public init(client: HTTPClient, sessions: any SessionProvider, policy: NetworkPolicy = NetworkPolicy(),
-                publicToplistClient: HTTPClient? = nil, unavailableMetadataClient: HTTPClient? = nil) {
+                publicToplistClient: HTTPClient? = nil, unavailableMetadataClient: HTTPClient? = nil,
+                rankingTagClient: HTTPClient? = nil) {
         self.client = client;builder = EndpointBuilder(policy: policy);self.sessions = SessionGuard(provider: sessions)
         self.unavailableMetadataClient = unavailableMetadataClient
         // Separate ephemeral transport: no RequestCredentials, cookies, shared storage or account writes.
         self.publicToplistClient = publicToplistClient ?? HTTPClient(transport: URLSessionTransport(policy: policy), policy: policy)
+        let metadataPolicy = NetworkPolicy(parsing: policy.parsing, allowGalleryTitleReads: true)
+        self.rankingMetadataClient = rankingTagClient ?? HTTPClient(
+            transport: URLSessionTransport(policy: metadataPolicy, requestTimeout: 4, resourceTimeout: 6),
+            policy: metadataPolicy)
     }
     public func list(request: GalleryListRequest) async throws -> PagedResult<GallerySummary> {
         try await sessions.checkNetwork(request.context.scope)
+        let page: PagedResult<GallerySummary>
         if request.context.scope.storage.site == .ex, case .toplist(let period) = request.query.source {
-            return try await publicToplist(request, period: period)
+            page = try await publicToplist(request, period: period)
+        } else {
+            let response = try await client.send(builder.list(request), expecting: .html)
+            try await sessions.checkNetwork(request.context.scope)
+            page = try GalleryListParser(policy: builder.policy.parsing).parse(response, context: request.context)
         }
-        let response = try await client.send(builder.list(request),expecting: .html)
         try await sessions.checkNetwork(request.context.scope)
-        let result = try GalleryListParser(policy: builder.policy.parsing).parse(response,context: request.context)
-        try await sessions.checkNetwork(request.context.scope);return result
+        let activeScope = request.context.scope
+        if case .toplist = request.query.source {
+            guard request.requiresRankingRuleTags || request.prefersJapaneseTitles else { return page }
+            // Rankings are public EH even while browsing EX. Preserve the anonymous metadata route.
+            let publicScope = SessionScope(storage: StorageScope(accountID: activeScope.storage.accountID, site: .eh),
+                                           generation: activeScope.generation)
+            return try await GalleryPageMetadata.resolve(page, activeScope: activeScope, metadataScope: publicScope,
+                client: rankingMetadataClient, sessions: sessions, includeTitles: request.prefersJapaneseTitles,
+                includeTags: request.requiresRankingRuleTags)
+        }
+        guard request.prefersJapaneseTitles else { return page }
+        return try await GalleryPageMetadata.resolve(page, activeScope: activeScope, metadataScope: activeScope,
+            client: unavailableMetadataClient ?? client, sessions: sessions, includeTitles: true)
     }
+
     private func publicToplist(_ request: GalleryListRequest, period: String) async throws -> PagedResult<GallerySummary> {
         let active = request.context
         let transportScope = SessionScope(storage: StorageScope(accountID: active.scope.storage.accountID, site: .eh), generation: active.scope.generation)
@@ -66,10 +130,7 @@ public actor LiveGalleryRepository: GalleryRepository {
         try await sessions.checkNetwork(active.scope)
         try validatePublicToplistURL(response.finalURL, period: period)
         let page = try GalleryListParser(policy: builder.policy.parsing).parse(response, context: transportContext)
-        let items = try page.items.map { item in
-            try GallerySummary(reference: GalleryReference(key: GalleryKey(site: .ex, galleryID: item.reference.key.galleryID), token: item.reference.token),
-                title: item.title, coverURL: item.coverURL, category: item.category, uploader: item.uploader, pageCount: item.pageCount, rating: item.rating, listTags: item.listTags, postedAt: item.postedAt)
-        }
+        let items = try page.items.map { try $0.onSite(.ex) }
         func project(_ cursor: PageCursor?) throws -> PageCursor? {
             guard let cursor else { return nil }
             let url = try builder.policy.parsing.navigationURL(cursor: cursor, context: transportContext)

@@ -29,6 +29,7 @@ struct MoveDownloadsSheet: View {
                 }
                 if model.busy { ProgressView("正在处理…") }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("移动下载").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() }.disabled(busy) }

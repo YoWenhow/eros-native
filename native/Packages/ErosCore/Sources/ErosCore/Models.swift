@@ -42,6 +42,8 @@ public struct GallerySummary: Codable, Equatable, Sendable {
     public let pageCount: NonnegativeCount?
     public let rating: Double?
     public let listTags: [TagGroup]?
+    /// Complete namespaced tags supplied for local filtering. Compact rows still display listTags.
+    public let completeRuleTags: [TagGroup]?
     public let postedAt: Date?
     /// Optional site title metadata; the canonical title remains unchanged.
     public let sourceTitles: GallerySourceTitles?
@@ -52,7 +54,7 @@ public struct GallerySummary: Codable, Equatable, Sendable {
         webtoonTagged ?? (WebtoonTag.matches(listTags ?? []) ? true : nil)
     }
 
-    public init(reference: GalleryReference, title: String, coverURL: URL? = nil, category: String? = nil, uploader: String? = nil, pageCount: NonnegativeCount? = nil, rating: Double? = nil, listTags: [TagGroup]? = nil, postedAt: Date? = nil, sourceTitles: GallerySourceTitles? = nil, webtoonTagged: Bool? = nil) throws {
+    public init(reference: GalleryReference, title: String, coverURL: URL? = nil, category: String? = nil, uploader: String? = nil, pageCount: NonnegativeCount? = nil, rating: Double? = nil, listTags: [TagGroup]? = nil, postedAt: Date? = nil, sourceTitles: GallerySourceTitles? = nil, webtoonTagged: Bool? = nil, completeRuleTags: [TagGroup]? = nil) throws {
         guard !title.isEmpty, rating?.isFinite != false else { throw AppError.invalidInput }
         self.reference = reference
         self.title = title
@@ -62,6 +64,7 @@ public struct GallerySummary: Codable, Equatable, Sendable {
         self.pageCount = pageCount
         self.rating = rating
         self.listTags = listTags
+        self.completeRuleTags = completeRuleTags
         self.postedAt = postedAt
         self.sourceTitles = sourceTitles
         self.webtoonTagged = webtoonTagged
@@ -70,19 +73,24 @@ public struct GallerySummary: Codable, Equatable, Sendable {
         if reference.key.site == site { return self }
         return try Self(reference: reference.onSite(site), title: title, coverURL: coverURL, category: category,
             uploader: uploader, pageCount: pageCount, rating: rating, listTags: listTags, postedAt: postedAt,
-            sourceTitles: sourceTitles, webtoonTagged: webtoonTagged)
+            sourceTitles: sourceTitles, webtoonTagged: webtoonTagged, completeRuleTags: completeRuleTags)
     }
     public func withRating(_ rating: Double) throws -> Self {
         try Self(reference: reference, title: title, coverURL: coverURL, category: category,
             uploader: uploader, pageCount: pageCount, rating: rating, listTags: listTags, postedAt: postedAt,
-            sourceTitles: sourceTitles, webtoonTagged: webtoonTagged)
+            sourceTitles: sourceTitles, webtoonTagged: webtoonTagged, completeRuleTags: completeRuleTags)
     }
     public func withWebtoonTag(_ present: Bool) throws -> Self {
         try Self(reference: reference, title: title, coverURL: coverURL, category: category,
             uploader: uploader, pageCount: pageCount, rating: rating, listTags: listTags, postedAt: postedAt,
-            sourceTitles: sourceTitles, webtoonTagged: present)
+            sourceTitles: sourceTitles, webtoonTagged: present, completeRuleTags: completeRuleTags)
     }
-    private enum CodingKeys: String, CodingKey { case reference, title, coverURL, category, uploader, pageCount, rating, listTags, postedAt, sourceTitles, webtoonTagged }
+    public func withCompleteRuleTags(_ tags: [TagGroup]) throws -> Self {
+        try Self(reference: reference, title: title, coverURL: coverURL, category: category,
+            uploader: uploader, pageCount: pageCount, rating: rating, listTags: listTags, postedAt: postedAt,
+            sourceTitles: sourceTitles, webtoonTagged: webtoonTagged, completeRuleTags: tags)
+    }
+    private enum CodingKeys: String, CodingKey { case reference, title, coverURL, category, uploader, pageCount, rating, listTags, postedAt, sourceTitles, webtoonTagged, completeRuleTags }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
@@ -96,7 +104,8 @@ public struct GallerySummary: Codable, Equatable, Sendable {
             listTags: try c.decodeIfPresent([TagGroup].self, forKey: .listTags),
             postedAt: try c.decodeIfPresent(Date.self, forKey: .postedAt),
             sourceTitles: try c.decodeIfPresent(GallerySourceTitles.self, forKey: .sourceTitles),
-            webtoonTagged: try c.decodeIfPresent(Bool.self, forKey: .webtoonTagged)
+            webtoonTagged: try c.decodeIfPresent(Bool.self, forKey: .webtoonTagged),
+            completeRuleTags: try c.decodeIfPresent([TagGroup].self, forKey: .completeRuleTags)
         )
     }
 }
@@ -261,19 +270,26 @@ public struct GalleryListRequest: Codable, Equatable, Sendable {
     public let query: GalleryQuery
     public let context: RequestContext
     public let cursor: PageCursor?
-    public init(query: GalleryQuery, context: RequestContext, cursor: PageCursor? = nil) throws {
+    public let requiresRankingRuleTags: Bool
+    public let prefersJapaneseTitles: Bool
+    public init(query: GalleryQuery, context: RequestContext, cursor: PageCursor? = nil,
+                requiresRankingRuleTags: Bool = false, prefersJapaneseTitles: Bool = false) throws {
         guard cursor == nil || cursor?.context == context else { throw AppError.scopeMismatch }
         self.query = query
         self.context = context
         self.cursor = cursor
+        self.requiresRankingRuleTags = requiresRankingRuleTags
+        self.prefersJapaneseTitles = prefersJapaneseTitles
     }
-    private enum CodingKeys: String, CodingKey { case query, context, cursor }
+    private enum CodingKeys: String, CodingKey { case query, context, cursor, requiresRankingRuleTags, prefersJapaneseTitles = "prefersRankingJapaneseTitles" }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             query: try c.decode(GalleryQuery.self, forKey: .query),
             context: try c.decode(RequestContext.self, forKey: .context),
-            cursor: try c.decodeIfPresent(PageCursor.self, forKey: .cursor)
+            cursor: try c.decodeIfPresent(PageCursor.self, forKey: .cursor),
+            requiresRankingRuleTags: try c.decodeIfPresent(Bool.self, forKey: .requiresRankingRuleTags) ?? false,
+            prefersJapaneseTitles: try c.decodeIfPresent(Bool.self, forKey: .prefersJapaneseTitles) ?? false
         )
     }
 }
@@ -459,24 +475,28 @@ public struct FavoritesListRequest: Codable, Equatable, Sendable {
     public let titleQuery: String?
     public let context: RequestContext
     public let cursor: PageCursor?
+    public let prefersJapaneseTitles: Bool
 
-    public init(groupID: String?, titleQuery: String? = nil, context: RequestContext, cursor: PageCursor? = nil) throws {
+    public init(groupID: String?, titleQuery: String? = nil, context: RequestContext, cursor: PageCursor? = nil,
+                prefersJapaneseTitles: Bool = false) throws {
         guard cursor == nil || cursor?.context == context else { throw AppError.scopeMismatch }
         self.groupID = groupID
         let query = titleQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.titleQuery = query?.isEmpty == false ? query : nil
         self.context = context
         self.cursor = cursor
+        self.prefersJapaneseTitles = prefersJapaneseTitles
     }
 
-    private enum CodingKeys: String, CodingKey { case groupID, titleQuery, context, cursor }
+    private enum CodingKeys: String, CodingKey { case groupID, titleQuery, context, cursor, prefersJapaneseTitles }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             groupID: try c.decodeIfPresent(String.self, forKey: .groupID),
             titleQuery: try c.decodeIfPresent(String.self, forKey: .titleQuery),
             context: try c.decode(RequestContext.self, forKey: .context),
-            cursor: try c.decodeIfPresent(PageCursor.self, forKey: .cursor)
+            cursor: try c.decodeIfPresent(PageCursor.self, forKey: .cursor),
+            prefersJapaneseTitles: try c.decodeIfPresent(Bool.self, forKey: .prefersJapaneseTitles) ?? false
         )
     }
 }
