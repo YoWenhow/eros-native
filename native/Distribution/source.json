@@ -12,6 +12,16 @@
       "iconURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Resources/AppIcon.png",
       "versions": [
         {
+          "version": "0.50",
+          "buildVersion": "349",
+          "date": "2026-12-05T15:15:01Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build349/ErosNative-0.50-Build349-unsigned.ipa",
+          "size": 33807931,
+          "minOSVersion": "27.0",
+          "sha256": "7e13078ec420ff8304c558618d6036201d6c6d2a2996cc48c1188cf6cc4679b7",
+          "localizedDescription": "## 更新内容\n\n- 资料库、搜索和网站收藏支持可关闭的自动续页，追加内容随列表展开。启用日文标题时，首屏和续页直接显示解析后的标题。本地收藏、历史和下载离线显示已保存的标题。\n- 浏览、关注、热门和各期排行榜按本地屏蔽规则过滤。规则开关在保存期间保持文字稳定。\n- 详情内容按加载顺序展开，缩略图向下追加。标签和分享共用玻璃胶囊，盖在内容上的顶部模糊去掉分界线。\n- 新增应用强调色和自定义颜色。列表、网格和瀑布流在菜单中各有图标。\n- 下载组与文件夹更快显示内容。详情根据归档状态显示「归档中」或「已归档」。"
+        },
+        {
           "version": "0.40",
           "buildVersion": "330",
           "date": "2026-12-04T16:30:00Z",
@@ -22,15 +32,6 @@
           "localizedDescription": "## 更新内容\n\n- 精确图像屏蔽新增缩略图和大图预览。旧规则再次匹配到原图时会补上预览。\n- 条漫封面固定高度并填补两侧留白。网格与瀑布流的详情进退更稳定。\n- 「我的标签」新增状态图标，点按详情标签可按精确语法搜索。\n- 修复评论图片页链接的画廊跳转。剪贴板打开链接时使用原生进度与重试提示。\n- 下载编辑改用原位完成勾，设置页布局简化，后台下载交接更稳定。"
         },
         {
-          "version": "0.40",
-          "buildVersion": "304",
-          "date": "2026-12-03T18:16:54Z",
-          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build304/ErosNative-0.40-Build304-unsigned.ipa",
-          "size": 32366331,
-          "minOSVersion": "27.0",
-          "sha256": "faf603566bd0d6668e25ecccf9e467594f2d099b89fa72e3dc03193495a2f293"
-        },
-        {
           "version": "0.30",
           "buildVersion": "300",
           "date": "2026-12-02T20:56:53Z",
@@ -38,15 +39,6 @@
           "size": 31101083,
           "minOSVersion": "27.0",
           "sha256": "95a74600d5e52b699c2b6f190c8cdc13e0cc67af72aec04ab32de83e46d28c60"
-        },
-        {
-          "version": "0.30",
-          "buildVersion": "296",
-          "date": "2026-12-01T17:52:16Z",
-          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build296/ErosNative-0.30-Build296-unsigned.ipa",
-          "size": 33171067,
-          "minOSVersion": "27.0",
-          "sha256": "f4bbdd43462f23549ba51ccb0d67e0375643dcd462bb44ff1077111bfa7eac60"
         }
       ],
       "appPermissions": {
@@ -58,11 +50,11 @@
       },
       "subtitle": "Eros FE 的 iPhone 原生客户端",
       "category": "entertainment",
-      "version": "0.40",
-      "versionDate": "2026-12-04T16:30:00Z",
-      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build330/ErosNative-0.40-Build330-unsigned.ipa",
-      "size": 32629087,
-      "versionDescription": "## 更新内容\n\n- 精确图像屏蔽新增缩略图和大图预览。旧规则再次匹配到原图时会补上预览。\n- 条漫封面固定高度并填补两侧留白。网格与瀑布流的详情进退更稳定。\n- 「我的标签」新增状态图标，点按详情标签可按精确语法搜索。\n- 修复评论图片页链接的画廊跳转。剪贴板打开链接时使用原生进度与重试提示。\n- 下载编辑改用原位完成勾，设置页布局简化，后台下载交接更稳定。"
+      "version": "0.50",
+      "versionDate": "2026-12-05T15:15:01Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build349/ErosNative-0.50-Build349-unsigned.ipa",
+      "size": 33807931,
+      "versionDescription": "## 更新内容\n\n- 资料库、搜索和网站收藏支持可关闭的自动续页，追加内容随列表展开。启用日文标题时，首屏和续页直接显示解析后的标题。本地收藏、历史和下载离线显示已保存的标题。\n- 浏览、关注、热门和各期排行榜按本地屏蔽规则过滤。规则开关在保存期间保持文字稳定。\n- 详情内容按加载顺序展开，缩略图向下追加。标签和分享共用玻璃胶囊，盖在内容上的顶部模糊去掉分界线。\n- 新增应用强调色和自定义颜色。列表、网格和瀑布流在菜单中各有图标。\n- 下载组与文件夹更快显示内容。详情根据归档状态显示「归档中」或「已归档」。"
     }
   ],
   "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",

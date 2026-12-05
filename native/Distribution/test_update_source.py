@@ -47,12 +47,13 @@ class UpdateSourceTests(unittest.TestCase):
             "sha256": "0" * 64,
         }
 
-    def test_checked_in_source_keeps_original_build_order_and_permissions(self):
+    def test_existing_source_retains_only_latest_release_per_version(self):
         source = updater.read_json(DISTRIBUTION / "source.json")
-        app = updater.validate(source)
-        history = [item for item in app["versions"] if item["buildVersion"] in {"300", "296"}]
-        self.assertEqual([item["buildVersion"] for item in history], ["300", "296"])
-        self.assertEqual({item["version"] for item in history}, {"0.30"})
+        app = updater.merge(source, [])["apps"][0]
+        versions = app["versions"]
+        self.assertEqual(len(versions), len({item["version"] for item in versions}))
+        self.assertEqual([item["buildVersion"] for item in versions if item["version"] == "0.30"], ["300"])
+        self.assertEqual(app["appPermissions"], source["apps"][0]["appPermissions"])
 
     def test_migration_mirrors_latest_build_for_older_clients(self):
         source = updater.read_json(DISTRIBUTION / "source.json")
@@ -63,7 +64,7 @@ class UpdateSourceTests(unittest.TestCase):
         latest = app["versions"][0]
         migrated_app = migrated["apps"][0]
         self.assertEqual(migrated["sourceURL"], updater.SOURCE_URL)
-        self.assertEqual(migrated_app["versions"], app["versions"])
+        self.assertEqual(migrated_app["versions"][0], latest)
         self.assertEqual(migrated_app["version"], latest["version"])
         self.assertEqual(migrated_app["versionDate"], latest["date"])
         self.assertEqual(migrated_app["downloadURL"], latest["downloadURL"])
@@ -84,21 +85,23 @@ class UpdateSourceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Legacy app version fields differ"):
                     updater.validate(altered)
 
-    def test_new_version_leaves_history_and_uses_real_build_for_ordering(self):
-        source = updater.read_json(DISTRIBUTION / "source.json")
-        app = updater.validate(source)
-        latest_build = int(app["versions"][0]["buildVersion"])
-        new = self.entry("0.40", latest_build + 1), app["appPermissions"]
-        updated = updater.merge(source, [new])
-        old_versions = source["apps"][0]["versions"]
-        self.assertEqual(updated["apps"][0]["versions"], [new[0], *old_versions])
-        self.assertEqual(updated["apps"][0]["downloadURL"], new[0]["downloadURL"])
-        self.assertNotIn("versionDescription", updated["apps"][0])
-        self.assertEqual(updater.merge(updated, [new]), updated)
-        changed = copy.deepcopy(new)
-        changed[0]["size"] += 1
+    def test_new_build_replaces_its_version_and_keeps_other_versions(self):
+        source = updater.empty_source()
+        permissions = source["apps"][0]["appPermissions"]
+        oldest = self.entry("0.30", 296)
+        old_minor = self.entry("0.40", 304)
+        newer = self.entry("0.40", 330)
+        new_version = self.entry("0.50", 349)
+        updated = updater.merge(source, [(event, permissions) for event in (newer, oldest, new_version, old_minor)])
+        app = updated["apps"][0]
+        self.assertEqual(app["versions"], [new_version, newer, oldest])
+        self.assertEqual(app["downloadURL"], new_version["downloadURL"])
+        self.assertNotIn("versionDescription", app)
+        self.assertEqual(updater.merge(updated, [(old_minor, permissions)]), updated)
+        self.assertEqual(updater.merge(updated, [(new_version, permissions)]), updated)
+        changed = newer | {"size": newer["size"] + 1}
         with self.assertRaisesRegex(ValueError, "already-listed Build"):
-            updater.merge(updated, [changed])
+            updater.merge(updated, [(changed, permissions)])
 
     def test_rejects_corrupt_json_and_unsafe_asset_urls(self):
         with tempfile.TemporaryDirectory() as directory:

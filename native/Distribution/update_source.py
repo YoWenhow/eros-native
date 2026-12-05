@@ -260,7 +260,10 @@ def merge(source, verified):
         existing_asset = {key: value for key, value in existing.items() if key != "localizedDescription"}
         require(not existing or existing_asset == current_asset, "An already-listed Build has changed")
         versions[build] = existing | entry
-    app["versions"] = sorted(versions.values(), key=lambda item: int(item["buildVersion"]), reverse=True)
+    latest_by_version = {}
+    for item in sorted(versions.values(), key=lambda item: int(item["buildVersion"]), reverse=True):
+        latest_by_version.setdefault(item["version"], item)
+    app["versions"] = list(latest_by_version.values())
     require(bool(app["versions"]), "The source must contain a verified version")
     updated["sourceURL"] = SOURCE_URL
     updated.setdefault("subtitle", SUBTITLE)
