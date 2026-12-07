@@ -13,13 +13,13 @@
       "versions": [
         {
           "version": "0.50",
-          "buildVersion": "349",
-          "date": "2026-12-05T15:15:01Z",
-          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build349/ErosNative-0.50-Build349-unsigned.ipa",
-          "size": 33807931,
+          "buildVersion": "356",
+          "date": "2026-12-07T15:56:11Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build356/ErosNative-0.50-Build356-unsigned.ipa",
+          "size": 34184735,
           "minOSVersion": "27.0",
-          "sha256": "7e13078ec420ff8304c558618d6036201d6c6d2a2996cc48c1188cf6cc4679b7",
-          "localizedDescription": "## 更新内容\n\n- 资料库、搜索和网站收藏支持可关闭的自动续页，追加内容随列表展开。启用日文标题时，首屏和续页直接显示解析后的标题。本地收藏、历史和下载离线显示已保存的标题。\n- 浏览、关注、热门和各期排行榜按本地屏蔽规则过滤。规则开关在保存期间保持文字稳定。\n- 详情内容按加载顺序展开，缩略图向下追加。标签和分享共用玻璃胶囊，盖在内容上的顶部模糊去掉分界线。\n- 新增应用强调色和自定义颜色。列表、网格和瀑布流在菜单中各有图标。\n- 下载组与文件夹更快显示内容。详情根据归档状态显示「归档中」或「已归档」。"
+          "sha256": "46b32915947584a7aa8435f7876331c390023952ada69e2d734dc261bb2e6dfd",
+          "localizedDescription": "## 更新内容\n\n- 提高逐页下载的稳定性，减少因媒体地址校验导致的反复暂停。\n- 从画廊详情继续阅读时优先使用完整的本机下载，也适用于从 JHenTai 导入的条目。\n- 将下载菜单的「补齐缺失信息」与「重新获取标签」合到「更新下载信息」。两种模式均可选择每批 50、100、200、500 项或全部。\n- 补齐设置、下载与资料库等页面指定操作的强调色，当前强调色旁显示圆形色样。"
         },
         {
           "version": "0.40",
@@ -51,10 +51,10 @@
       "subtitle": "Eros FE 的 iPhone 原生客户端",
       "category": "entertainment",
       "version": "0.50",
-      "versionDate": "2026-12-05T15:15:01Z",
-      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build349/ErosNative-0.50-Build349-unsigned.ipa",
-      "size": 33807931,
-      "versionDescription": "## 更新内容\n\n- 资料库、搜索和网站收藏支持可关闭的自动续页，追加内容随列表展开。启用日文标题时，首屏和续页直接显示解析后的标题。本地收藏、历史和下载离线显示已保存的标题。\n- 浏览、关注、热门和各期排行榜按本地屏蔽规则过滤。规则开关在保存期间保持文字稳定。\n- 详情内容按加载顺序展开，缩略图向下追加。标签和分享共用玻璃胶囊，盖在内容上的顶部模糊去掉分界线。\n- 新增应用强调色和自定义颜色。列表、网格和瀑布流在菜单中各有图标。\n- 下载组与文件夹更快显示内容。详情根据归档状态显示「归档中」或「已归档」。"
+      "versionDate": "2026-12-07T15:56:11Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build356/ErosNative-0.50-Build356-unsigned.ipa",
+      "size": 34184735,
+      "versionDescription": "## 更新内容\n\n- 提高逐页下载的稳定性，减少因媒体地址校验导致的反复暂停。\n- 从画廊详情继续阅读时优先使用完整的本机下载，也适用于从 JHenTai 导入的条目。\n- 将下载菜单的「补齐缺失信息」与「重新获取标签」合到「更新下载信息」。两种模式均可选择每批 50、100、200、500 项或全部。\n- 补齐设置、下载与资料库等页面指定操作的强调色，当前强调色旁显示圆形色样。"
     }
   ],
   "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",
