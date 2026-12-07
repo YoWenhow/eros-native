@@ -37,7 +37,11 @@ struct LibrarySourceContent: View {
                     Text("网站拒绝了当前账号的访问。这不是空列表，请检查账号权限后重试。")
                 } actions: {
                     accountLink
-                    Button("重试") { Task { await refresh() } }
+                    Button {
+                        Task { await refresh() }
+                    } label: {
+                        Text("重试").appAccentForeground()
+                    }
                 }
             } else {
                 OnlineFeedView(feed: sources.current, site: scope.storage.site, previews: model.previews,

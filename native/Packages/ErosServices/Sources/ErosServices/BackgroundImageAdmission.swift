@@ -2,16 +2,16 @@ import Foundation
 import ErosCore
 import ErosNetworking
 
-/// Kept in memory after a same-page response has passed the image-page parser.
+/// Produced by the resolver after validating a site response for the exact gallery and page.
 public struct BackgroundImageResolution: Sendable {
     public let image: ResolvedImage
-    let receivedFromReloadPage: Bool
 }
 
 /// Adds one authorized origin-image address to an individual background transfer.
 public struct BackgroundImageAdmission: Sendable {
     public let ticket: BackgroundTransferTicket
     public let url: URL
+    /// The inbox retains this field name for records written by older versions.
     public let reloadImageSHA256: String?
 
     public init(resolution: BackgroundImageResolution, ticket: BackgroundTransferTicket, policy: NetworkPolicy) throws {
@@ -19,7 +19,8 @@ public struct BackgroundImageAdmission: Sendable {
         guard image.scope.storage == ticket.storage, image.page.index == ticket.index else { throw AppError.scopeMismatch }
         self.ticket = ticket
         url = image.url
-        if resolution.receivedFromReloadPage, HathReaderURL.allowsOriginImage(image.url) {
+        // The site can serve a restricted origin address on the initial image page as well as on reload.
+        if HathReaderURL.allowsOriginImage(image.url) {
             reloadImageSHA256 = Self.fingerprint(url: image.url, ticket: ticket)
         } else {
             try policy.validate(image.url, scope: image.scope, allowMedia: true)

@@ -103,18 +103,34 @@ private actor D12Progress {
         XCTAssertEqual(model.progress?.failed,452)
         let final=await repository.recorded(); XCTAssertEqual(final, Array(1...502).map(Int64.init))
     }
-    func testKnownRefreshIsExplicitAndEmptyConfirmationCannotRun() async throws {
-        let ids=try await insert(2,known:[1,2])
-        let ordinary=DownloadMetadataRefreshModel(jobIDs:Set(ids),scope:scope,service:service)
-        await ordinary.prepare(); XCTAssertEqual(ordinary.plan?.total,0)
-        ordinary.start(); XCTAssertFalse(ordinary.running)
-        let explicit=DownloadMetadataRefreshModel(jobIDs:Set(ids),scope:scope,service:service,refreshKnown:true)
-        await explicit.prepare(); XCTAssertEqual(explicit.plan?.total,2)
-        let before=await repository.recorded(); XCTAssertTrue(before.isEmpty)
-        explicit.start(); await waitForFinish(explicit)
-        XCTAssertEqual(explicit.progress?.succeeded,2)
+    func testKnownRefreshHonorsBatchSizeAndRequiresConfirmation() async throws {
+        let ids = try await insert(52, known: Set(1...52))
+        let ordinary = DownloadMetadataRefreshModel(jobIDs: Set(ids), scope: scope, service: service)
+        await ordinary.prepare()
+        XCTAssertEqual(ordinary.plan?.total, 0)
+        ordinary.start()
+        XCTAssertFalse(ordinary.running)
+
+        let explicit = DownloadMetadataRefreshModel(
+            jobIDs: Set(ids), scope: scope, service: service, refreshKnown: true
+        )
+        await explicit.prepare()
+        XCTAssertEqual(explicit.plan?.total, 50)
+        XCTAssertEqual(explicit.plan?.deferredCount, 2)
+        explicit.selectBatchSize(.all)
+        XCTAssertEqual(explicit.plan?.jobIDs, ids)
+        await explicit.prepare()
+        XCTAssertEqual(explicit.plan?.jobIDs, ids)
+        XCTAssertEqual(explicit.plan?.deferredCount, 0)
+
+        let before = await repository.recorded()
+        XCTAssertTrue(before.isEmpty)
         explicit.start()
-        let calls=await repository.recorded(); XCTAssertEqual(calls.count,2)
+        await waitForFinish(explicit)
+        XCTAssertEqual(explicit.progress?.succeeded, ids.count)
+        explicit.start()
+        let calls = await repository.recorded()
+        XCTAssertEqual(calls, (1...52).map(Int64.init))
     }
     func testCancelRejectsLateResultAndStopsRemainingCandidates() async throws {
         let ids=try await insert(2)

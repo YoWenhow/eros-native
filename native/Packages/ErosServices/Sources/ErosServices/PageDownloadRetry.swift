@@ -31,6 +31,10 @@ enum PageDownloadRetry {
     }
 
     static func resolution(after error: any Error, previous: ImageResolutionReason?) -> ImageResolutionReason? {
+        if let failure = error as? ReaderAccessFailure, failure.stage == .mediaAddress {
+            // Ask the same page for another candidate once after an address rejection.
+            return previous == .retryDownloadSource ? nil : .retryDownloadSource
+        }
         guard let transfer = error as? PageDownloadTransferFailure else {
             if (error as NSError).domain == "ErosDownloadImageValidation" { return .retryDownloadSource }
             guard isTransient(error) else { return nil }

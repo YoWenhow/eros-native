@@ -191,7 +191,11 @@ public actor DownloadCoordinator {
                 }
                 return try await validatePage(bytes, request: job.id)
             } catch {
-                let cause: any Error = (error as? PageDownloadTransferFailure)?.cause ?? error
+                let cause: any Error = switch error {
+                case let transfer as PageDownloadTransferFailure: transfer.cause
+                case let failure as ReaderAccessFailure where failure.stage == .mediaAddress: AppError.accessDenied
+                default: error
+                }
                 guard backgroundReload != nil, retries < PageDownloadRetry.backoff.count,
                       let next = PageDownloadRetry.resolution(after: error, previous: reason) else { throw cause }
                 let delay = PageDownloadRetry.backoff[retries]

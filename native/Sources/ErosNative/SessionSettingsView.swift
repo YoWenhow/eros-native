@@ -55,20 +55,28 @@ struct CurrentAccountView: View {
                             Text(profileReadError).font(.footnote).foregroundStyle(.secondary)
                         }
                         if account.forumProfileScope != nil, profile.profileName == nil, !account.profileLoading {
-                            Button("重新读取用户资料") {
+                            Button {
                                 Task { await account.loadForumProfile() }
+                            } label: {
+                                Text("重新读取用户资料").appAccentForeground()
                             }
                         }
                         if snapshot.ehAuthenticated, snapshot.state.permitsNetwork {
-                            Button("论坛验证") {
+                            Button {
                                 forumVerification = ForumVerificationRequest(profileID: profile.id, scope: snapshot.state.scope)
+                            } label: {
+                                Text("论坛验证").appAccentForeground()
                             }
                             .disabled(account.busy || account.profileLoading || verifying)
                         }
                         if !snapshot.ehAuthenticated {
                             loginMenu("重新登录", preferredSite: snapshot.state.scope.storage.site)
                             if snapshot.cookieCount > 0 {
-                                Button(verifying ? "正在验证…" : "重新验证") { Task { await verify() } }
+                                Button {
+                                    Task { await verify() }
+                                } label: {
+                                    Text(verifying ? "正在验证…" : "重新验证").appAccentForeground()
+                                }
                                     .disabled(verifying)
                             }
                         }
@@ -114,7 +122,11 @@ struct CurrentAccountView: View {
                     }
                 }
             } else {
-                Button("重新读取账号") { Task { await account.retryStartup() } }
+                Button {
+                    Task { await account.retryStartup() }
+                } label: {
+                    Text("重新读取账号").appAccentForeground()
+                }
                     .background(NativeMainScrollAnchor())
             }
             if let message = verificationMessage ?? account.message {
@@ -162,10 +174,13 @@ struct CurrentAccountView: View {
     }
 
     private func loginMenu(_ title: String, preferredSite: Site) -> some View {
-        Menu(title) {
+        Menu {
             Button("网页登录", systemImage: "globe") { loginRequest = ProfileLoginRequest(method: .web, site: preferredSite) }
             Button("本机 Cookie 导入", systemImage: "square.and.arrow.down") { loginRequest = ProfileLoginRequest(method: .localImport, site: preferredSite) }
-        }.disabled(account.busy || verifying)
+        } label: {
+            Text(title).appAccentForeground()
+        }
+        .disabled(account.busy || verifying)
     }
 
     private func accessLabel(_ snapshot: SessionSnapshot, site: Site) -> String {
@@ -244,13 +259,20 @@ private struct AccountCookieView: View {
                     cookieRow(name: cookie.name, cookie: cookie)
                 }
                 cookieRow(name: "igneous", cookie: cookies.first { $0.name == "igneous" })
-                Button(refreshRequest == nil ? "刷新 Igneous" : "正在刷新 Igneous…") {
+                Button {
                     refreshRequest = UUID()
+                } label: {
+                    Text(refreshRequest == nil ? "刷新 Igneous" : "正在刷新 Igneous…")
+                        .appAccentForeground()
                 }
                 .disabled(refreshRequest != nil || account.snapshot?.ehAuthenticated != true)
             }
             Section {
-                Button("复制 Cookie") { copy(cookies.map(\.headerField).joined(separator: "; ")) }
+                Button {
+                    copy(cookies.map(\.headerField).joined(separator: "; "))
+                } label: {
+                    Text("复制 Cookie").appAccentForeground()
+                }
                     .disabled(cookies.isEmpty)
                 if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
             }

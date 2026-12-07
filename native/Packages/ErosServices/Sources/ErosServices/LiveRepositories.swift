@@ -288,11 +288,7 @@ public actor LiveImagePageResolver: ImagePageResolver {
     private let policy: NetworkPolicy
     private let clock: any Clock
     private let retriesSiteReads: Bool
-    private struct CachedPage {
-        let context: ImageResolutionContext
-        let receivedFromReloadPage: Bool
-    }
-    private var contexts: [Key: CachedPage] = [:]
+    private var contexts: [Key: ImageResolutionContext] = [:]
     private var latest: [Key:UUID] = [:]
     private var htmlOnly: Set<Key> = []
     public init(client: HTTPClient, sessions: any SessionProvider, policy: NetworkPolicy = NetworkPolicy(),
@@ -314,11 +310,11 @@ public actor LiveImagePageResolver: ImagePageResolver {
         htmlOnly = htmlOnly.filter { $0.scope == request.scope }
         let key = Key(scope: request.scope, reference: request.page.reference)
         let previous = contexts[key]
-        let context = request.reason == .initial && htmlOnly.contains(key) ? nil : previous?.context
+        let context = request.reason == .initial && htmlOnly.contains(key) ? nil : previous
         var flow = try ImageResolutionPolicy(request: request, context: context, parsing: policy.parsing)
-        if request.reason == .retryDownloadAddress, let previous, let image = previous.context.resolvedImage(for: request) {
+        if request.reason == .retryDownloadAddress, let image = previous?.resolvedImage(for: request) {
             try Task.checkCancellation()
-            return BackgroundImageResolution(image: image, receivedFromReloadPage: previous.receivedFromReloadPage)
+            return BackgroundImageResolution(image: image)
         }
         let ticket = UUID()
         latest[key] = ticket
@@ -326,16 +322,15 @@ public actor LiveImagePageResolver: ImagePageResolver {
             var action = try flow.start()
             while true {
                 try await sessions.checkNetwork(request.scope)
-                let http: HTTPRequest, kind: ResponseKind, sentReloadKey: Bool
+                let http: HTTPRequest, kind: ResponseKind
                 switch action {
                 case .html(let url):
                     http = HTTPRequest(id: UUID(), scope: request.scope, url: url, method: .get, headers: ["Accept":"text/html"])
                     kind = .html
-                    sentReloadKey = request.reason == .retryDownloadSource &&
-                        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains {
+                    if request.reason == .retryDownloadSource {
+                        let sentReloadKey = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains {
                             $0.name == "nl" && $0.value?.isEmpty == false
                         } == true
-                    if request.reason == .retryDownloadSource {
                         await ReaderLog.record(.downloadRetry, request: http.id, pageIndex: request.page.index.value,
                             phase: sentReloadKey ? "imagePageWithReloadKey" : "imagePageWithoutReloadKey")
                         try await sessions.checkNetwork(request.scope)
@@ -344,7 +339,6 @@ public actor LiveImagePageResolver: ImagePageResolver {
                     http = HTTPRequest(id: UUID(),scope: request.scope,url: url,method: .post,
                         headers: ["Accept":"application/json","Content-Type":"application/json"],body: body)
                     kind = .json
-                    sentReloadKey = false
                 }
                 do {
                     let response = try await client.send(http, expecting: kind,
@@ -354,10 +348,10 @@ public actor LiveImagePageResolver: ImagePageResolver {
                     try await sessions.checkNetwork(request.scope)
                     if latest[key] == ticket {
                         if contexts.count >= 16 { contexts.removeAll() }
-                        contexts[key] = flow.context.map { CachedPage(context: $0, receivedFromReloadPage: sentReloadKey) }
+                        contexts[key] = flow.context
                         latest.removeValue(forKey: key)
                     }
-                    return BackgroundImageResolution(image: result.image, receivedFromReloadPage: sentReloadKey)
+                    return BackgroundImageResolution(image: result.image)
                 } catch let error as AppError {
                     if error == .unsupportedContent, kind == .json {
                         if htmlOnly.count >= 16 { htmlOnly.removeAll() }
@@ -377,7 +371,7 @@ public actor LiveImagePageResolver: ImagePageResolver {
                 // A transient error while asking for a new node must not lose the
                 // last valid key for this exact page. A successful replacement
                 // supersedes it, even when the replacement has no reload key.
-                let preserve = request.reason == .retryDownloadSource && previous?.context.resolvedImage(for: request) != nil
+                let preserve = request.reason == .retryDownloadSource && previous?.resolvedImage(for: request) != nil
                     && PageDownloadRetry.isTransient(error)
                 if !preserve { contexts.removeValue(forKey: key) }
                 latest.removeValue(forKey: key)

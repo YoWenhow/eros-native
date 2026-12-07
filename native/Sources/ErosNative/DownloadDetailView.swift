@@ -79,8 +79,11 @@ struct DownloadDetailView: View {
                     }
                     Text("此入口只读取本机下载，不自动联网。缺失或损坏的页面会明确提示。").font(.footnote).foregroundStyle(.secondary)
                     if snapshot.job.sourceKind == .pages || snapshot.job.state == .completed {
-                        Button(progress == nil ? "开始离线阅读" : "继续离线阅读 · 第 \(progress?.index.displayNumber ?? 1) 页") {
+                        Button {
                             openReader(.download(id, nil, scope))
+                        } label: {
+                            Text(progress == nil ? "开始离线阅读" : "继续离线阅读 · 第 \(progress?.index.displayNumber ?? 1) 页")
+                                .appAccentForeground()
                         }
                     }
                 }
@@ -147,7 +150,11 @@ struct DownloadDetailView: View {
                     versionSummary(current)
                     Text(current.item.jobID.uuidString).font(.caption.monospaced())
                         .foregroundStyle(.secondary).textSelection(.enabled).accessibilityLabel("任务 ID \(current.item.jobID.uuidString)")
-                    Button("设为主任务") { slotAction = .promote(from: primary.item.jobID, to: id) }.disabled(changingSlot)
+                    Button {
+                        slotAction = .promote(from: primary.item.jobID, to: id)
+                    } label: {
+                        Text("设为主任务").appAccentForeground()
+                    }.disabled(changingSlot)
                     Button("删除此副本", role: .destructive) { slotAction = .deleteRetained }.disabled(changingSlot)
                 }
             }

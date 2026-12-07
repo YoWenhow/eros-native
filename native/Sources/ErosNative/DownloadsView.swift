@@ -29,8 +29,7 @@ private struct DeleteDownloadsRequest: Identifiable {
 
 private struct MetadataRefreshRequest: Identifiable {
     let id=UUID()
-    let jobIDs:Set<UUID>
-    let refreshKnown:Bool
+    let jobIDs: Set<UUID>
 }
 
 struct DownloadsView: View {
@@ -43,6 +42,7 @@ struct DownloadsView: View {
     let onSelectionModeChange: @MainActor (Bool) -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appAccent) private var accent
     @Environment(\.downloadTabActive) private var tabActive
     @State private var visible=false
     @State private var model: DownloadLibraryViewModel
@@ -117,7 +117,11 @@ struct DownloadsView: View {
         })) {
             if blockRefreshFailed {
                 Text("屏蔽页进度刷新失败，请重试。").foregroundStyle(.red).background(NativeMainScrollAnchor())
-                Button("刷新屏蔽页进度") { Task { await refreshBlockedProgress() } }
+                Button {
+                    Task { await refreshBlockedProgress() }
+                } label: {
+                    Text("刷新屏蔽页进度").appAccentForeground()
+                }
                     .selectionDisabled()
             }
             if filterDownloads {
@@ -128,7 +132,11 @@ struct DownloadsView: View {
                     ? "此任务有历史保留副本。请打开下载详情，先将要保留的副本设为主任务。"
                     : "操作或刷新未完成；会话变化后请重新打开。"
                 Text(message).foregroundStyle(.red).background(NativeMainScrollAnchor())
-                Button("重试") { Task { await model.refresh(force:true) } }
+                Button {
+                    Task { await model.refresh(force:true) }
+                } label: {
+                    Text("重试").appAccentForeground()
+                }
                     .selectionDisabled()
             }
             if model.items.isEmpty, normalizedTitleQuery.isEmpty, !initialLoading, model.error == nil,
@@ -213,7 +221,7 @@ struct DownloadsView: View {
                         Label("完成选择", systemImage: "checkmark")
                             .labelStyle(.iconOnly)
                     }
-                    .tint(.blue)
+                    .tint(accent.resolvedTint)
                     .disabled(deletingSelection)
                 } else {
                     actionsMenu
@@ -247,7 +255,7 @@ struct DownloadsView: View {
         .sheet(item:$metadataRequest,onDismiss:{
             model.markDirty(); updateActivity()
         }) { request in
-            DownloadMetadataRefreshSheet(jobIDs:request.jobIDs,scope:scope,service:metadataRefresh,refreshKnown:request.refreshKnown)
+            DownloadMetadataRefreshSheet(jobIDs: request.jobIDs, scope: scope, service: metadataRefresh)
         }
         .onChange(of:metadataRequest?.id) { updateActivity() }
         .onChange(of:moveRequest?.id) { if moveRequest != nil { updateActivity() } }
@@ -341,7 +349,6 @@ struct DownloadsView: View {
         return DownloadActionsMenu(
             sort: model.sort,
             hasItems: !items.isEmpty,
-            unknownCount: items.count(where: \.hasUnknownInformation),
             isEnabled: model.hasLoaded && !model.sortSaving && model.busyIDs.isEmpty && !deletingSelection,
             isFiltering: filterDownloads,
             select: beginSelectingFromMenu,
@@ -349,7 +356,7 @@ struct DownloadsView: View {
                 guard sort != model.sort else { return }
                 Task { await model.setSort(sort) }
             },
-            refreshInfo: { beginMetadata(refreshKnown: $0) },
+            refreshInfo: beginMetadata,
             setFiltering: { filterDownloads = $0 }
         )
         .equatable()
@@ -370,9 +377,9 @@ struct DownloadsView: View {
         guard item.sourceKind == .pages || item.state != .completed else { return }
         Task { await model.operate(DownloadStateMachine.restartable(item.state) ? .pause : .resume, id: item.jobID) }
     }
-    private func beginMetadata(refreshKnown:Bool) {
+    private func beginMetadata() {
         guard metadataRequest == nil, moveRequest == nil, !selecting, model.busyIDs.isEmpty else { return }
-        metadataRequest=MetadataRefreshRequest(jobIDs:Set(presentedItems.map(\.jobID)),refreshKnown:refreshKnown)
+        metadataRequest = MetadataRefreshRequest(jobIDs: Set(presentedItems.map(\.jobID)))
     }
     private func beginSelectingFromMenu() {
         // Start native editing in a separate transaction from the menu action.
@@ -420,18 +427,17 @@ struct DownloadsView: View {
 private struct DownloadActionsMenu: View, Equatable {
     let sort: DownloadSort
     let hasItems: Bool
-    let unknownCount: Int
     let isEnabled: Bool
     let isFiltering: Bool
     let select: @MainActor () -> Void
     let setSort: @MainActor (DownloadSort) -> Void
-    let refreshInfo: @MainActor (Bool) -> Void
+    let refreshInfo: @MainActor () -> Void
     let setFiltering: @MainActor (Bool) -> Void
 
     // Progress changes should leave the open menu alone. Its actions read the current list.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sort == rhs.sort && lhs.hasItems == rhs.hasItems &&
-            lhs.unknownCount == rhs.unknownCount && lhs.isEnabled == rhs.isEnabled &&
+            lhs.isEnabled == rhs.isEnabled &&
             lhs.isFiltering == rhs.isFiltering
     }
 
@@ -456,10 +462,7 @@ private struct DownloadActionsMenu: View, Equatable {
                 }
             }
             .menuOrder(.fixed)
-            Menu("下载信息", systemImage: "info.circle") {
-                Button("补齐未知信息（\(unknownCount)）…", systemImage: "text.badge.plus") { refreshInfo(false) }
-                Button("重新获取标签（含已知）…", systemImage: "tag") { refreshInfo(true) }
-            }
+            Button("更新下载信息…", systemImage: "info.circle", action: refreshInfo)
             Toggle(isOn: Binding(get: { isFiltering }, set: setFiltering)) {
                 Label("启用本地屏蔽", systemImage: "hand.raised")
             }

@@ -15,6 +15,25 @@ public struct DownloadResumeLoader: Sendable {
     public init(coordinator: DownloadCoordinator, database: SQLiteDatabase, sessions: any SessionProvider) {
         self.coordinator = coordinator; self.database = database; self.sessions = sessions
     }
+    public func preferredDownload(galleryID: GalleryID, scope: SessionScope) async throws -> UUID? {
+        let session = SessionGuard(provider: sessions)
+        try await session.check(scope)
+        let versions = try await database.downloadLibraryVersions(galleryID: galleryID, account: scope.storage.accountID)
+        try await session.check(scope)
+        try Task.checkCancellation()
+
+        let completed = versions.filter { version in
+            let item = version.item
+            return item.state == .completed && item.totalPages.value > 0 &&
+                item.completedPages.value + item.skippedPages.value == item.totalPages.value
+        }
+        // Prefer the ordinary image version and the current page slot. Retained and
+        // original versions are still readable when they are the only completed copy.
+        let ordinary = completed.filter { $0.item.variant == .display }
+        return (ordinary.first(where: \.isPrimary) ?? ordinary.first(where: { !$0.isRetained }) ??
+            ordinary.first ?? completed.first(where: \.isPrimary) ?? completed.first)?.item.jobID
+    }
+
     public func load(id: UUID, scope: SessionScope) async throws -> DownloadResumeState {
         try await SessionGuard(provider: sessions).check(scope)
         let download = try await coordinator.localSnapshot(id: id, scope: scope)

@@ -15,7 +15,11 @@ struct SiteConfigurationRows: View {
                     .disabled(disabled || model.busy || model.needsReload)
             } else if model.scope != nil, model.page == nil, model.message != nil {
                 Button { model.reload() } label: {
-                    LabeledContent("配置选择", value: "重新读取")
+                    LabeledContent {
+                        Text("重新读取").appAccentForeground()
+                    } label: {
+                        Text("配置选择")
+                    }
                 }
                 .disabled(disabled || model.busy)
             } else {
@@ -28,7 +32,7 @@ struct SiteConfigurationRows: View {
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary).accessibilityHidden(true)
                 } label: {
-                    Text("站点设置").foregroundStyle(.primary)
+                    Text("站点设置").appAccentForeground()
                 }
             }
             .disabled(disabled || model.scope == nil)
@@ -94,13 +98,21 @@ private struct SiteConfigurationEditor: View {
                                 .accessibilityAddTraits(.updatesFrequently)
                         }
                         if model.needsReload || model.page == nil {
-                            Button("重新读取") { model.reload() }.disabled(model.busy)
+                            Button {
+                                model.reload()
+                            } label: {
+                                Text("重新读取").appAccentForeground()
+                            }.disabled(model.busy)
                         }
                     }
                 }
                 if let page = model.page { fields(page) }
                 Section {
-                    Button("在网页中打开", systemImage: "globe") { proceed(.web) }
+                    Button {
+                        proceed(.web)
+                    } label: {
+                        AppAccentLabel("在网页中打开", systemImage: "globe")
+                    }
                         .disabled(model.busy || model.scope == nil || model.needsReload)
                 }
             }
@@ -115,7 +127,11 @@ private struct SiteConfigurationEditor: View {
                     if model.busy {
                         ProgressView().accessibilityLabel("正在与网站同步")
                     } else {
-                        Button("保存") { model.change(.save(model.edits)) }
+                        Button {
+                            model.change(.save(model.edits))
+                        } label: {
+                            Text("保存").appAccentForeground()
+                        }
                             .disabled(!model.hasChanges || model.needsReload || model.page == nil)
                     }
                 }
@@ -156,17 +172,25 @@ private struct SiteConfigurationEditor: View {
         Section {
             if page.canManage {
                 SiteProfilePicker(page: page) { proceed(.select($0)) }
-                Button("新建配置") {
+                Button {
                     profileName = ""
                     nameAction = .create
+                } label: {
+                    Text("新建配置").appAccentForeground()
                 }
-                Button("改名") {
+                Button {
                     profileName = page.selected.name
                     nameAction = .rename
+                } label: {
+                    Text("改名").appAccentForeground()
                 }
                 .disabled(!page.selected.canSelect)
                 if page.selected.canSelect && page.defaultID != page.selected.id {
-                    Button("设为默认配置") { proceed(.manage(.makeDefault)) }
+                    Button {
+                        proceed(.manage(.makeDefault))
+                    } label: {
+                        Text("设为默认配置").appAccentForeground()
+                    }
                     Button("删除配置", role: .destructive) { confirmDelete = true }
                 }
             } else {

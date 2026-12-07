@@ -20,11 +20,22 @@ struct MoveDownloadsSheet: View {
                     Text("只改变文件夹归属；下载状态、加入时间和图片文件保留。所有任务一起提交，不进行批量删除。").font(.footnote).foregroundStyle(.secondary)
                 }
                 DownloadDestinationFields(model:model.destination,moving:true).disabled(model.busy)
-                if !model.ready { Button("重新读取移动页面") { Task { await model.load() } }.disabled(busy) }
+                if !model.ready {
+                    Button {
+                        Task { await model.load() }
+                    } label: {
+                        Text("重新读取移动页面").appAccentForeground()
+                    }
+                    .disabled(busy)
+                }
                 if let error=model.error {
                     Section {
                         Text(error).foregroundStyle(.red)
-                        Button("刷新所选任务后重试") { Task { await model.refreshMembers() } }.disabled(busy)
+                        Button {
+                            Task { await model.refreshMembers() }
+                        } label: {
+                            Text("刷新所选任务后重试").appAccentForeground()
+                        }.disabled(busy)
                     }
                 }
                 if model.busy { ProgressView("正在处理…") }

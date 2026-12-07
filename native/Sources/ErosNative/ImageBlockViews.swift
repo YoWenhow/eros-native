@@ -68,7 +68,11 @@ struct ImageBlockSettingsView: View {
         List {
             if let error {
                 Text(error).foregroundStyle(.red).background(NativeMainScrollAnchor())
-                Button("重试") { Task { await load() } }
+                Button {
+                    Task { await load() }
+                } label: {
+                    Text("重试").appAccentForeground()
+                }
             }
             ForEach(entries) { entry in
                 Button { selectedPreview = entry } label: {

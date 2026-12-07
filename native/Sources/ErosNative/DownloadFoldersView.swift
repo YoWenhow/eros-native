@@ -84,7 +84,14 @@ struct DownloadFoldersView: View {
                 }
                 .onMove(perform: moveFolders)
             }
-            if model.error != nil { Text("无法刷新下载库，请重试；若会话已变化，请重新打开。").foregroundStyle(.red); Button("重试") { Task { await model.refresh(force:true) } } }
+            if model.error != nil {
+                Text("无法刷新下载库，请重试；若会话已变化，请重新打开。").foregroundStyle(.red)
+                Button {
+                    Task { await model.refresh(force: true) }
+                } label: {
+                    Text("重试").appAccentForeground()
+                }
+            }
             if let error=management.error { Text(error.message).foregroundStyle(.red) }
 
         }

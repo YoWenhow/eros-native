@@ -60,7 +60,16 @@ struct AppPreferencesView: View {
                 NavigationLink {
                     AppAccentPicker(selection: $preferences.value.appAccent)
                 } label: {
-                    LabeledContent("应用强调色", value: preferences.value.appAccent.title)
+                    let accent = preferences.value.appAccent
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            AppAccentSwatch(color: accent, size: 16)
+                            Text(accent.title)
+                        }
+                        .foregroundStyle(.secondary)
+                    } label: {
+                        Text("应用强调色")
+                    }
                 }
                 Toggle("显示画廊标签", isOn: $preferences.value.showsGalleryTags)
                 Toggle("是否显示画廊副标题", isOn: $preferences.value.showsGallerySubtitle)

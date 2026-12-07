@@ -44,7 +44,11 @@ struct DownloadDestinationSheet: View {
                 }
                 Section {
                     if let item = model.existing {
-                        Button("本机阅读") { localReaderRequest = item.summary.reference.key.galleryID }
+                        Button {
+                            localReaderRequest = item.summary.reference.key.galleryID
+                        } label: {
+                            Text("本机阅读").appAccentForeground()
+                        }
                             .disabled(model.busy || localReaderRequest != nil)
                     }
                     if let id = taskID {
@@ -62,7 +66,11 @@ struct DownloadDestinationSheet: View {
                             .detailTransitionSource(source)
                         }.buttonStyle(.plain).disabled(model.busy || localReaderRequest != nil)
                         if let existing=model.existing, existing.folderID != model.selectedFolderID {
-                            Button("移动已有下载到所选文件夹") { confirmMove=true }.disabled(model.busy || model.selectedFolderMissing)
+                            Button {
+                                confirmMove=true
+                            } label: {
+                                Text("移动已有下载到所选文件夹").appAccentForeground()
+                            }.disabled(model.busy || model.selectedFolderMissing)
                         }
                     }
                 }
@@ -162,7 +170,11 @@ struct DownloadSettingsView: View {
                 }
                 DownloadDestinationFields(model: destinations, folderSectionTitle: "默认下载文件夹")
                 Section {
-                    Button("保存默认文件夹") { Task { _ = await destinations.saveDefault() } }
+                    Button {
+                        Task { _ = await destinations.saveDefault() }
+                    } label: {
+                        Text("保存默认文件夹").appAccentForeground()
+                    }
                         .disabled(!destinations.loaded || destinations.busy || destinations.selectedFolderMissing)
                 } footer: {
                     Text("同账号的 EH 和 EX 共用文件夹设置。默认文件夹删除后，默认目标为未分组。")
@@ -206,7 +218,13 @@ struct DownloadDestinationFields: View {
                 }.disabled(model.busy)
                 }
             }
-            Button("刷新文件夹与归属") { Task { await model.load() } }.disabled(model.busy).background(NativeMainScrollAnchor())
+            Button {
+                Task { await model.load() }
+            } label: {
+                Text("刷新文件夹与归属").appAccentForeground()
+            }
+            .disabled(model.busy)
+            .background(NativeMainScrollAnchor())
         }
         if !expanded { newFolderSection }
         if model.busy { ProgressView("正在处理…") }
@@ -217,7 +235,17 @@ struct DownloadDestinationFields: View {
         Section("新建文件夹") {
             TextField("文件夹名称",text:$name).focused($editingName).textInputAutocapitalization(.never).autocorrectionDisabled().disabled(model.busy)
             if !name.isEmpty && !validName { Text(DownloadFolderManagementError.invalidName.message).font(.footnote).foregroundStyle(.red) }
-            Button("创建并选中") { Task { if await model.createFolder(name:name) { name=""; editingName=false } } }.disabled(!model.loaded || model.busy || !validName)
+            Button {
+                Task {
+                    if await model.createFolder(name: name) {
+                        name = ""
+                        editingName = false
+                    }
+                }
+            } label: {
+                Text("创建并选中").appAccentForeground()
+            }
+            .disabled(!model.loaded || model.busy || !validName)
             if !expanded { Text(moving ? "创建立即保存文件夹；取消移动会保留新建的空文件夹，下载归属不变。" : "创建立即保存文件夹；随后取消不会创建下载任务，但会保留你新建的空文件夹。").font(.footnote).foregroundStyle(.secondary) }
         }
     }

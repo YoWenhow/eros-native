@@ -25,7 +25,7 @@ import ErosCore
         pendingJobIDs=jobIDs; self.scope=scope; self.service=service; self.refreshKnown=refreshKnown
     }
     public func selectBatchSize(_ size: DownloadMetadataBatchSize) {
-        guard !refreshKnown, !closed, !preparing, !running, progress == nil else { return }
+        guard !closed, !preparing, !running, progress == nil else { return }
         batchSize = size
         plan?.batchSize = size
     }

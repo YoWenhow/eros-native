@@ -16,36 +16,33 @@ let syntheticLongOriginImage = URL(string: syntheticOriginImage.absoluteString.r
     private let policy = ImagePipeline.productionPolicy
     private let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 3)
 
-    private func resolved(_ url: URL, usedReload: Bool, index: PageIndex) throws -> BackgroundImageResolution {
+    private func resolved(_ url: URL, index: PageIndex) throws -> BackgroundImageResolution {
         let reference = GalleryReference(key: GalleryKey(site: .ex, galleryID: try GalleryID(42)),
             token: try SensitiveText("synthetic"))
         let page = ReaderPage(reference: reference, index: index, pageURL: URL(string: "https://exhentai.org/s/synthetic/42-2")!)
-        return BackgroundImageResolution(image: try ResolvedImage(page: page, scope: scope, url: url, resolvedAt: .distantPast),
-            receivedFromReloadPage: usedReload)
+        return BackgroundImageResolution(image: try ResolvedImage(page: page, scope: scope, url: url, resolvedAt: .distantPast))
     }
 
-    @Test func originFormatRequiresAnActualReloadPageResult() throws {
+    @Test func resolvedOriginFormatsStayScopedToTheBackgroundTicket() throws {
         let index = try PageIndex(1)
         let ticket = BackgroundTransferTicket(jobID: UUID(), generation: 21, index: index, storage: scope.storage)
         let resample = URL(string: origin + "/42/" + first + "/" + second + "/320/syntheticdispatch/image.webp")!
         for url in [syntheticOriginImage, syntheticLongOriginImage, resample] {
-            let ordinary = try resolved(url, usedReload: false, index: index)
-            let fromReload = try resolved(url, usedReload: true, index: index)
-            #expect(throws: AppError.accessDenied) { try BackgroundImageAdmission(resolution: ordinary, ticket: ticket, policy: policy) }
+            let resolution = try resolved(url, index: index)
             #expect(throws: AppError.accessDenied) { try policy.validate(url, scope: scope, allowMedia: true) }
-            let admission = try BackgroundImageAdmission(resolution: fromReload, ticket: ticket, policy: policy)
+            let admission = try BackgroundImageAdmission(resolution: resolution, ticket: ticket, policy: policy)
             #expect(admission.reloadImageSHA256?.count == 64)
         }
         let otherIndex = try PageIndex(2)
-        let wrongPage = try resolved(syntheticOriginImage, usedReload: true, index: otherIndex)
+        let wrongPage = try resolved(syntheticOriginImage, index: otherIndex)
         #expect(throws: AppError.scopeMismatch) { try BackgroundImageAdmission(resolution: wrongPage, ticket: ticket, policy: policy) }
         let foreign = BackgroundTransferTicket(jobID: ticket.jobID, generation: ticket.generation, index: index,
             storage: StorageScope(accountID: AccountID(UUID()), site: .ex))
-        let reload = try resolved(syntheticOriginImage, usedReload: true, index: index)
+        let reload = try resolved(syntheticOriginImage, index: index)
         #expect(throws: AppError.scopeMismatch) { try BackgroundImageAdmission(resolution: reload, ticket: foreign, policy: policy) }
     }
 
-    @Test func rejectsUnrelatedHostsPortsAndMalformedPathsFromReload() throws {
+    @Test func rejectsUnrelatedHostsPortsAndMalformedPaths() throws {
         let index = try PageIndex(1)
         let ticket = BackgroundTransferTicket(jobID: UUID(), generation: 21, index: index, storage: scope.storage)
         let valid = syntheticOriginImage.absoluteString
@@ -67,9 +64,9 @@ let syntheticLongOriginImage = URL(string: syntheticOriginImage.absoluteString.r
         ]
         for value in unsafe {
             let url = try #require(URL(string: value))
-            let fromReload = try resolved(url, usedReload: true, index: index)
+            let resolution = try resolved(url, index: index)
             #expect(throws: AppError.accessDenied) {
-                try BackgroundImageAdmission(resolution: fromReload, ticket: ticket, policy: policy)
+                try BackgroundImageAdmission(resolution: resolution, ticket: ticket, policy: policy)
             }
         }
     }
@@ -77,7 +74,7 @@ let syntheticLongOriginImage = URL(string: syntheticOriginImage.absoluteString.r
     @Test func restoredReceiptRechecksExactAddressPageAndGeneration() throws {
         let index = try PageIndex(1)
         let ticket = BackgroundTransferTicket(jobID: UUID(), generation: 21, index: index, storage: scope.storage)
-        let resolution = try resolved(syntheticOriginImage, usedReload: true, index: index)
+        let resolution = try resolved(syntheticOriginImage, index: index)
         let admission = try BackgroundImageAdmission(resolution: resolution, ticket: ticket, policy: policy)
         let record = BackgroundDownloadInbox.Record(ticket: ticket, site: .ex, taskID: 7, complete: false,
             errorCode: nil, reloadImageSHA256: admission.reloadImageSHA256)

@@ -77,7 +77,7 @@ public actor DownloadMetadataRefreshService {
         let eligibleItems = refreshKnown ? selected : selected.filter(\.hasUnknownInformation)
         try await check(scope)
         return DownloadMetadataRefreshPlan(id: UUID(), selectedCount: selected.count,
-            batchSize: refreshKnown ? .fifty : batchSize, scope: scope, refreshKnown: refreshKnown, eligibleItems: eligibleItems)
+            batchSize: batchSize, scope: scope, refreshKnown: refreshKnown, eligibleItems: eligibleItems)
     }
     public func cancel() { activeTask?.cancel() }
     /// At most one detail load per candidate. HTTPClient owns its existing bounded retry budget.

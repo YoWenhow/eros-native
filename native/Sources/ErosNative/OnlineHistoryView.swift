@@ -33,7 +33,11 @@ struct OnlineHistoryView: View {
             if let error = history.error {
                 Section {
                     Text(error == .staleSession ? "会话已变化，请返回后重新打开历史。" : "历史读取或修改失败，记录未清空，请重试。").background(NativeMainScrollAnchor())
-                    Button("重试") { Task { await history.load() } }
+                    Button {
+                        Task { await history.load() }
+                    } label: {
+                        Text("重试").appAccentForeground()
+                    }
                 }
             }
             if case let .mosaic(style, columns) = presentation, !visibleItems.isEmpty {
@@ -108,7 +112,11 @@ struct OnlineHistoryView: View {
                 }
             }
             if !history.metadataFailures.isEmpty {
-                Button("部分标题或标签未能补齐，重试") { Task { await history.load() } }.font(.footnote)
+                Button {
+                    Task { await history.load() }
+                } label: {
+                    Text("部分标题或标签未能补齐，重试").appAccentForeground()
+                }.font(.footnote)
             }
             if history.loading {
                 GalleryListLoadingStatus(title: "正在读取历史…")

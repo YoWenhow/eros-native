@@ -106,7 +106,11 @@ struct LocalRulesSettingsView: View {
         List {
             if let error = catalog.errors[account] {
                 Text(error).foregroundStyle(.red).background(NativeMainScrollAnchor())
-                Button("刷新规则") { Task { await catalog.load(account, force: true) } }
+                Button {
+                    Task { await catalog.load(account, force: true) }
+                } label: {
+                    Text("刷新规则").appAccentForeground()
+                }
             }
             ForEach(catalog.rules(account)) { rule in
                 HStack {
@@ -187,12 +191,15 @@ private struct LocalRuleEditor: View {
                 if let error { Text(error).foregroundStyle(.red) }
                 if let message = catalog.errors[account] {
                     Text(message).foregroundStyle(.red)
-                    Button("返回并刷新规则") {
+                    Button {
                         Task {
                             await catalog.load(account, force: true)
                             if catalog.errors[account] == nil { dismiss() }
                         }
-                    }.disabled(catalog.busy.contains(account))
+                    } label: {
+                        Text("返回并刷新规则").appAccentForeground()
+                    }
+                    .disabled(catalog.busy.contains(account))
                 }
             }
                 .scrollEdgeEffectStyle(.soft, for: .top)

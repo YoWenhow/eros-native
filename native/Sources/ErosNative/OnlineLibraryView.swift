@@ -1159,14 +1159,22 @@ struct OnlineFeedView: View {
         ContentUnavailableView {
             Label("加载失败", systemImage: "exclamationmark.triangle")
         } description: { Text(onlineListError(error)) } actions: {
-            Button("重试") { retryRefresh() }
+            Button {
+                retryRefresh()
+            } label: {
+                Text("重试").appAccentForeground()
+            }
         }
     }
     private func refreshErrorRow(_ error: AppError, busy: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("刷新失败，已保留原有列表。").font(.callout)
             Text(onlineListError(error)).font(.footnote).foregroundStyle(.secondary)
-            Button("重试刷新") { retryRefresh() }.disabled(busy)
+            Button {
+                retryRefresh()
+            } label: {
+                Text("重试刷新").appAccentForeground()
+            }.disabled(busy)
         }.accessibilityElement(children: .contain)
     }
     @ViewBuilder private func galleryButton(_ summary: GallerySummary, scope: SessionScope,

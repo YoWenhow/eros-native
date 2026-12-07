@@ -19,13 +19,17 @@ struct AccountOverviewRows: View {
     var body: some View {
         Group {
             Button(action: quotaTapped) {
-                LabeledContent("图片配额", value: quotaText)
+                LabeledContent {
+                    Text(quotaText)
+                } label: {
+                    Text("图片配额").appAccentForeground()
+                }
             }
             .disabled(scope == nil || resetting || readingQuota)
             Button {
                 if let scope { Task { await loadAssets(scope) } }
             } label: {
-                LabeledContent("资产总量") {
+                LabeledContent {
                     if let assets {
                         VStack(alignment: .trailing, spacing: 3) {
                             Text("\(assets.credits.formatted()) Credits")
@@ -36,11 +40,17 @@ struct AccountOverviewRows: View {
                     } else {
                         Text(readingAssets ? "读取中…" : (scope == nil ? "验证账号后查看" : "轻点重试"))
                     }
+                } label: {
+                    Text("资产总量").appAccentForeground()
                 }
             }
             .disabled(scope == nil || readingAssets)
             if unconfirmed {
-                Button("我已核对上次重置") { showAcknowledgement = true }
+                Button {
+                    showAcknowledgement = true
+                } label: {
+                    Text("我已核对上次重置").appAccentForeground()
+                }
                     .disabled(resetting)
             }
             if let message {

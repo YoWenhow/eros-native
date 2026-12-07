@@ -326,7 +326,11 @@ struct RemoteFavoriteEditorView: View {
                 }
                 if working { ProgressView("正在核验网站收藏…") }
                 if let message = model.message { Text(message).foregroundStyle(.secondary) }
-                Button("刷新核验") { perform(.refresh) }.disabled(working)
+                Button {
+                    perform(.refresh)
+                } label: {
+                    Text("刷新核验").appAccentForeground()
+                }.disabled(working)
                 Text("仅在点击保存或确认移除时修改网站收藏。本地收藏不受影响。")
                     .font(.footnote).foregroundStyle(.secondary)
             }

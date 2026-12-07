@@ -29,7 +29,7 @@ struct SiteConfigurationWebSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") {
+                        Button {
                             closing = true
                             Task {
                                 if browser.loadedSettings {
@@ -39,6 +39,8 @@ struct SiteConfigurationWebSheet: View {
                                 await browser.close()
                                 dismiss()
                             }
+                        } label: {
+                            Text("完成").appAccentForeground()
                         }
                         .disabled(closing)
                     }

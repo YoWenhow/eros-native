@@ -26,8 +26,16 @@ struct StorageSettingsView: View {
                 LabeledContent("本地下载", value: format(downloadBytes)).background(NativeMainScrollAnchor())
                 LabeledContent("图片缓存", value: format(cacheBytes))
                 LabeledContent("日志文件", value: format(logBytes))
-                Button("刷新空间统计") { Task { await refreshSpace() } }.disabled(spaceBusy)
-                Button("清理图片缓存") { clearCache = true }.disabled(pipeline == nil || spaceBusy)
+                Button {
+                    Task { await refreshSpace() }
+                } label: {
+                    Text("刷新空间统计").appAccentForeground()
+                }.disabled(spaceBusy)
+                Button {
+                    clearCache = true
+                } label: {
+                    Text("清理图片缓存").appAccentForeground()
+                }.disabled(pipeline == nil || spaceBusy)
                 Button("清理日志文件", role: .destructive) { clearLogs = true }.disabled(spaceBusy)
                 if spaceBusy { ProgressView() }
                 if let spaceError { Text(spaceError).foregroundStyle(.red) }
@@ -40,7 +48,11 @@ struct StorageSettingsView: View {
                         Text("最近一次迁移或修复时有 \(missingPagesAtRegistration) 页未找到可校验的原件。")
                             .foregroundStyle(.secondary)
                     }
-                    Button("更新公开下载状态") { Task { await refreshDownloadFiles() } }
+                    Button {
+                        Task { await refreshDownloadFiles() }
+                    } label: {
+                        Text("更新公开下载状态").appAccentForeground()
+                    }
                 }
             }
         }

@@ -76,7 +76,11 @@ struct MyTagsReadView: View {
             if let error = model.error {
                 Section {
                     Text(message(error)).foregroundStyle(.secondary).background(NativeMainScrollAnchor())
-                    Button("重试") { Task { await model.refresh() } }.disabled(model.loading)
+                    Button {
+                        Task { await model.refresh() }
+                    } label: {
+                        Text("重试").appAccentForeground()
+                    }.disabled(model.loading)
                 }
             }
             if model.cacheSaveFailed {

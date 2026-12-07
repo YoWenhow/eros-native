@@ -182,12 +182,12 @@ struct TranslationSettingsView: View {
             }
             Section("更新") {
                 Toggle("开启APP时更新词库", isOn: $preferences.value.updatesTagTranslationOnLaunch)
-                Button("检查更新") { model.check() }.disabled(model.busy)
+                Button("检查更新") { model.check() }.appAccentTint().disabled(model.busy)
                 if let candidate = model.candidate {
                     LabeledContent("可下载版本", value: candidate.version)
                     Button(model.installed?.hash == candidate.hash ? "重新下载词库" : "下载并更新词库") {
                         model.update()
-                    }.disabled(model.busy)
+                    }.appAccentTint().disabled(model.busy)
                 }
                 if model.busy {
                     ProgressView()

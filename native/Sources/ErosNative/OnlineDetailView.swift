@@ -656,11 +656,13 @@ struct OnlineDetailView: View {
             ZStack {
                 if model.loading || model.loadingMore { GalleryListLoadingStatus(title: "正在加载页面预览…") }
                 else if model.thumbnailError != nil {
-                    Button("重试页面预览") {
+                    Button {
                         Task {
                             if model.next == nil && !model.thumbnails.isEmpty { retry = UUID() }
                             else { await model.loadMore() }
                         }
+                    } label: {
+                        Text("重试页面预览").appAccentForeground()
                     }
                 } else if model.next != nil {
                     Button("加载更多页面预览") { Task { await model.loadMore() } }
@@ -746,9 +748,12 @@ struct OnlineDetailView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(message).foregroundStyle(.secondary)
                 if websiteFavorites.canVerify {
-                    Button("刷新核验") {
+                    Button {
                         performWebsiteFavorite { model in _ = await model.load() }
-                    }.disabled(!websiteFavoriteActionEnabled)
+                    } label: {
+                        Text("刷新核验").appAccentForeground()
+                    }
+                    .disabled(!websiteFavoriteActionEnabled)
                 }
             }
             .font(.footnote)
@@ -784,11 +789,11 @@ struct OnlineDetailView: View {
 
     @ViewBuilder private var readButton:some View {
         if let savedPage {
-            Button { openReader(.online(reference, nil, scope, webtoonHint: readerWebtoonHint)) } label: {
+            Button { openReader(.online(reference, nil, scope, webtoonHint: readerWebtoonHint, prefersDownload: true)) } label: {
                 Label("继续 \(savedPage.displayNumber)", systemImage: "book.fill")
             }.buttonStyle(.borderedProminent).appAccentTint()
         } else if let first = try? PageIndex(0) {
-            Button { openReader(.online(reference, first, scope, webtoonHint: readerWebtoonHint)) } label: {
+            Button { openReader(.online(reference, first, scope, webtoonHint: readerWebtoonHint, prefersDownload: true)) } label: {
                 Label("阅读", systemImage: "book.fill")
             }.buttonStyle(.borderedProminent).appAccentTint()
         }

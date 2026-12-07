@@ -120,23 +120,35 @@ struct ArchiveQuoteSheet: View {
                     Link("在网站核对", destination: offer.action).font(.footnote).appAccentTint()
                 }
             } else {
-                Button("创建档案") { confirmation = .create(offer) }
+                Button {
+                    confirmation = .create(offer)
+                } label: {
+                    Text("创建档案").appAccentForeground()
+                }
                     .disabled(busy || loading || !offer.quote.price.isKnown || services.archiveOperations == nil)
             }
         }.padding(.vertical,4)
     }
     private func waitingActions(_ variant:DownloadVariant)->some View {
         HStack {
-            Button("核对准备状态") { Task { await poll(variant) } }.disabled(busy || loading)
+            Button {
+                Task { await poll(variant) }
+            } label: {
+                Text("核对准备状态").appAccentForeground()
+            }.disabled(busy || loading)
             Spacer()
             Button("停止本地等待") { confirmation = .stopWaiting(variant) }.disabled(busy || loading)
         }.font(.footnote)
     }
     @ViewBuilder private func downloadAction(_ operation:ArchiveOperation,variant:DownloadVariant)->some View {
         if operation.state == .ready || operation.downloadJobID != nil && [.paused,.completed].contains(operation.state) {
-            Button(operation.state == .completed ? "核对本机归档 / 重新获取" : "下载归档") {
+            Button {
                 Task { await startDownload(variant) }
-            }.disabled(busy || loading || !destinationLoaded || services.archiveOperations == nil ||
+            } label: {
+                Text(operation.state == .completed ? "核对本机归档 / 重新获取" : "下载归档")
+                    .appAccentForeground()
+            }
+            .disabled(busy || loading || !destinationLoaded || services.archiveOperations == nil ||
                 (operation.downloadJobID == nil && selectedFolderMissing))
                 .font(.footnote)
         }

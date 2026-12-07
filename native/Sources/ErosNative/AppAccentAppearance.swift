@@ -52,6 +52,7 @@ extension AppAccentColor {
 
 extension View {
     func appAccentTint() -> some View { modifier(AppAccentTint()) }
+    func appAccentForeground() -> some View { modifier(AppAccentForeground()) }
 }
 
 private struct AppAccentTint: ViewModifier {
@@ -59,6 +60,51 @@ private struct AppAccentTint: ViewModifier {
 
     func body(content: Content) -> some View {
         content.tint(accent.tint)
+    }
+}
+
+private struct AppAccentForeground: ViewModifier {
+    @Environment(\.appAccent) private var accent
+    @Environment(\.isEnabled) private var isEnabled
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.foregroundStyle(accent.resolvedTint)
+        } else {
+            content
+        }
+    }
+}
+
+struct AppAccentLabel: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+
+    init(_ title: LocalizedStringKey, systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+
+    var body: some View {
+        Label {
+            Text(title).appAccentForeground()
+        } icon: {
+            Image(systemName: systemImage).appAccentForeground()
+        }
+    }
+}
+
+struct AppAccentSwatch: View {
+    let color: AppAccentColor
+    var size: CGFloat = 20
+
+    var body: some View {
+        Circle()
+            .fill(color.swatch)
+            .overlay { Circle().strokeBorder(Color.primary.opacity(0.45), lineWidth: 1) }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 
@@ -73,11 +119,7 @@ struct AppAccentPicker: View {
                     let color = AppAccentColor.preset(preset)
                     Button { selection = color } label: {
                         HStack {
-                            Circle()
-                                .fill(color.swatch)
-                                .overlay { Circle().strokeBorder(Color.primary.opacity(0.45), lineWidth: 1) }
-                                .frame(width: 20, height: 20)
-                                .accessibilityHidden(true)
+                            AppAccentSwatch(color: color)
                             Text(color.title)
                             Spacer()
                             if selection == color {

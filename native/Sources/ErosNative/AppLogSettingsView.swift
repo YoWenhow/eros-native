@@ -43,10 +43,12 @@ struct AppLogSettingsView: View {
                                 LabeledContent(file.name, value: ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
                             }
                             .buttonStyle(.borderless)
+                            .appAccentTint()
                             ShareLink(item: LogFileExport(url: file.url), preview: SharePreview(file.name)) {
                                 Image(systemName: "square.and.arrow.up")
                             }
                             .buttonStyle(.borderless)
+                            .appAccentTint()
                             .accessibilityLabel("导出 \(file.name)")
                         }
                     }
@@ -56,7 +58,7 @@ struct AppLogSettingsView: View {
                 }
                 if let loadError {
                     Text(loadError).foregroundStyle(.red)
-                    Button("重试") { Task { await reload() } }
+                    Button("重试") { Task { await reload() } }.appAccentTint()
                 }
             } header: {
                 Text("日志文件")

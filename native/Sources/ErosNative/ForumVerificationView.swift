@@ -44,7 +44,11 @@ struct ForumVerificationView: View {
                         Button("关闭") { browser.cancel(); dismiss() }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("重新加载") { browser.reload() }
+                        Button {
+                            browser.reload()
+                        } label: {
+                            Text("重新加载").appAccentForeground()
+                        }
                             .disabled(!browser.canReload || failure != nil)
                     }
                 }

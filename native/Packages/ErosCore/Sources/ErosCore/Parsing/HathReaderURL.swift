@@ -16,7 +16,7 @@ public enum HathReaderURL {
 
 extension HathReaderURL {
     /// The site's origin image layout. Callers still have to prove the URL
-    /// came from the current image page's reload request.
+    /// came from a validated site response for the current image page.
     public static func allowsOriginImage(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               url.port == nil || url.port == 443, url.query == nil, url.fragment == nil,

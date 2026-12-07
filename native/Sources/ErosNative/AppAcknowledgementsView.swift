@@ -52,7 +52,7 @@ struct AppAcknowledgementsView: View {
             ForEach(Self.credits) { credit in
                 Link(destination: credit.url) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: credit.name).foregroundStyle(.primary)
+                        Text(verbatim: credit.name).appAccentForeground()
                         Text(verbatim: credit.contribution).font(.footnote).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

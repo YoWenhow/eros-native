@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ErosCore
 import ErosNetworking
 import ErosServices
@@ -35,11 +36,11 @@ struct AppAboutView: View {
             }
             Section {
                 Link(destination: ApplicationReleaseClient.repository) {
-                    Label("GitHub", systemImage: "arrow.up.right")
-                }.appAccentTint()
+                    AppAccentLabel("GitHub", systemImage: "arrow.up.right")
+                }
                 Button(action: checkForUpdate) {
                     HStack {
-                        Label("检查更新", systemImage: "arrow.clockwise")
+                        AppAccentLabel("检查更新", systemImage: "arrow.clockwise")
                         if updates.busy {
                             Spacer()
                             ProgressView().accessibilityLabel("正在检查更新")
@@ -52,16 +53,22 @@ struct AppAboutView: View {
                 NavigationLink {
                     AppAcknowledgementsView()
                 } label: {
-                    Label("致谢", systemImage: "heart")
+                    Label {
+                        Text("致谢")
+                    } icon: {
+                        Image(systemName: "heart").appAccentForeground()
+                    }
                 }
             }
         }
         .navigationTitle("关于应用").navigationBarTitleDisplayMode(.inline)
-        .alert("发现新版本", item: $prompt) { update in
-            Button("前往 GitHub") { openURL(update.page) }
-            Button("取消", role: .cancel) {}
-        } message: { update in
-            Text("Build \(update.build) 已发布。要打开该版本的 GitHub 发布页面吗？")
+        .background {
+            UpdateAlertPresenter(prompt: prompt) { update, opensRelease in
+                guard prompt?.id == update.id else { return }
+                prompt = nil
+                if opensRelease { openURL(update.page) }
+            }
+            .frame(width: 0, height: 0)
         }
         .onDisappear {
             if updates.busy { AppLog.shared.scheduleOperation(area: "distribution", phase: "checkUpdate", outcome: .cancelled) }
@@ -69,6 +76,70 @@ struct AppAboutView: View {
             prompt = nil
         }
         .nativeTabPage()
+    }
+
+    // Set the tint on this native alert only.
+    private struct UpdateAlertPresenter: UIViewControllerRepresentable {
+        @Environment(\.appAccent) private var accent
+        let prompt: UpdatePrompt?
+        let finish: (UpdatePrompt, Bool) -> Void
+
+        func makeUIViewController(context: Context) -> Presenter { Presenter() }
+
+        func updateUIViewController(_ controller: Presenter, context: Context) {
+            controller.update(prompt, tint: accent.uiColor, finish: finish)
+        }
+
+        static func dismantleUIViewController(_ controller: Presenter, coordinator: Void) {
+            controller.update(nil, tint: nil, finish: nil)
+        }
+
+        final class Presenter: UIViewController {
+            private weak var alert: UIAlertController?
+            private var prompt: UpdatePrompt?
+            private var tint: UIColor?
+            private var finish: ((UpdatePrompt, Bool) -> Void)?
+
+            override func viewDidAppear(_ animated: Bool) {
+                super.viewDidAppear(animated)
+                presentIfNeeded()
+            }
+
+            func update(_ prompt: UpdatePrompt?, tint: UIColor?, finish: ((UpdatePrompt, Bool) -> Void)?) {
+                self.prompt = prompt
+                self.tint = tint
+                self.finish = finish
+                if let alert {
+                    if prompt == nil {
+                        self.alert = nil
+                        alert.dismiss(animated: false)
+                    } else {
+                        alert.view.tintColor = tint
+                    }
+                } else {
+                    presentIfNeeded()
+                }
+            }
+
+            private func presentIfNeeded() {
+                guard alert == nil, viewIfLoaded?.window != nil, presentedViewController == nil,
+                      let prompt else { return }
+                let dialog = UIAlertController(title: "发现新版本",
+                    message: "Build \(prompt.build) 已发布。要打开该版本的 GitHub 发布页面吗？",
+                    preferredStyle: .alert)
+                dialog.view.tintColor = tint
+                let complete: (Bool) -> Void = { [weak self] opensRelease in
+                    guard let self, self.prompt?.id == prompt.id else { return }
+                    self.prompt = nil
+                    self.alert = nil
+                    self.finish?(prompt, opensRelease)
+                }
+                dialog.addAction(UIAlertAction(title: "前往 GitHub", style: .default) { _ in complete(true) })
+                dialog.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in complete(false) })
+                alert = dialog
+                present(dialog, animated: true)
+            }
+        }
     }
 
     private func checkForUpdate() {

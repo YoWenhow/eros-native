@@ -276,7 +276,12 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             try Task.checkCancellation()
             phase = "mediaAddress"
             await ReaderLog.record(.backgroundResolved, request: ticket.jobID, url: image.url, pageIndex: index.value)
-            let admission = try BackgroundImageAdmission(resolution: resolution, ticket: ticket, policy: policy)
+            let admission: BackgroundImageAdmission
+            do {
+                admission = try BackgroundImageAdmission(resolution: resolution, ticket: ticket, policy: policy)
+            } catch AppError.accessDenied {
+                throw ReaderAccessFailure(.mediaAddress)
+            }
             phase = "submitOrTransfer"
             return try await transfer(admission, attempt: attempt, scope: scope, gate: gate, lease: lease)
         } catch {
@@ -377,7 +382,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                     return { task.cancel(); continuation.resume(throwing: error) }
                 }
                 handoff.register(waiter, for: ticket, taskID: task.taskIdentifier)
-                let phase: StaticString? = admission.reloadImageSHA256 == nil ? nil : "reloadOriginImage"
+                let phase: StaticString? = admission.reloadImageSHA256 == nil ? nil : "originImage"
                 TransferProgress.shared.begin(id: "download:" + ticket.key, owner: .download(ticket.storage, ticket.jobID))
                 return {
                     Task { await ReaderLog.record(.backgroundSubmitted, request: ticket.jobID, pageIndex: ticket.index.value, phase: phase) }
@@ -517,7 +522,7 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         guard let response, let url = response.url else { throw AppError.unsupportedContent }
         let status = response.statusCode
         // The OS follows redirects. Recheck the actual response destination
-        // against the ticket's exact reload address or the existing media policy.
+        // against the ticket's exact origin address or the existing media policy.
         phase = "finalAddress"
         try BackgroundImageAdmission.validateResponse(url, record: record, policy: policy)
         phase = "responseStatus"
