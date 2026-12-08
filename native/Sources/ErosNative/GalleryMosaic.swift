@@ -271,6 +271,7 @@ struct GalleryMosaicArtwork {
         pixelSize: PixelSize?,
         in bounds: CGSize,
         opacity: Double,
+        hostsNativeCover: Bool,
         @ViewBuilder placeholder: () -> Placeholder
     ) -> some View {
         let availableSize = pixelSize ?? knownSize
@@ -300,7 +301,7 @@ struct GalleryMosaicArtwork {
         Group {
             // The source stays mounted while the bitmap loads, fails, or is evicted.
             if let source {
-                GalleryCoverSource(source: source) { artwork }
+                GalleryCoverSource(source: source, nativeSize: hostsNativeCover ? size : nil) { artwork }
             } else {
                 artwork
             }

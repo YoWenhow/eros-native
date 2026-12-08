@@ -810,6 +810,8 @@ struct OnlinePreview: View {
     let fadesWhenReady: Bool
     let placeholder: UIImage?
     private let mosaicArtwork: GalleryMosaicArtwork?
+    private let libraryCoverSource: DetailTransitionSource?
+    @Environment(\.libraryZoomSources) private var libraryZoomSources
     private let onBitmapSize: ((PixelSize) -> Void)?
     private let key: PreviewBitmapKey
     private let bitmap: PreviewRenderMemory<PreviewBitmapKey, UIImage>.Entry
@@ -821,12 +823,14 @@ struct OnlinePreview: View {
     init(url: URL?, loader: PreviewImageLoader, scope: SessionScope, size: PixelSize? = nil,
          offset: NonnegativeCount? = nil, deferUntilVisible: Bool = false, imagePageURL: URL? = nil,
          showsCachedBitmap: Bool = false, placeholder: UIImage? = nil, fadesWhenReady: Bool = false,
+         libraryCoverSource: DetailTransitionSource? = nil,
          mosaicArtwork: GalleryMosaicArtwork? = nil, onBitmapSize: ((PixelSize) -> Void)? = nil) {
         self.url = url; self.loader = loader; self.scope = scope; self.deferUntilVisible = deferUntilVisible
         self.showsCachedBitmap = showsCachedBitmap
         self.fadesWhenReady = fadesWhenReady
         self.placeholder = placeholder
         self.mosaicArtwork = mosaicArtwork
+        self.libraryCoverSource = libraryCoverSource
         self.onBitmapSize = onBitmapSize
         key = PreviewBitmapKey(url: url, scope: scope, size: size, offset: offset, imagePageURL: imagePageURL)
         bitmap = PreviewBitmaps.shared.memory.entry(for: key)
@@ -834,9 +838,10 @@ struct OnlinePreview: View {
     var body: some View {
         let mayShowCached = (showsCachedBitmap || fadesWhenReady) && failure == nil
         let renderedImage = (lastRequest == key && validated || mayShowCached) ? bitmap.value : nil
-        let renderedSize = mosaicArtwork == nil && onBitmapSize == nil ? nil : renderedImage?.cgImage.flatMap {
+        let needsSize = mosaicArtwork != nil || onBitmapSize != nil || (libraryCoverSource != nil && libraryZoomSources != nil)
+        let renderedSize = needsSize ? renderedImage?.cgImage.flatMap {
             try? PixelSize(width: $0.width, height: $0.height)
-        }
+        } : nil
         Group {
             if fadesWhenReady {
                 PreviewImageArrival(key: key, ready: renderedImage != nil, memory: PreviewBitmaps.shared.memory) { opacity in
@@ -893,17 +898,29 @@ struct OnlinePreview: View {
         GeometryReader { geometry in
             Group {
                 if let mosaicArtwork {
-                    mosaicArtwork.content(image: image, pixelSize: size, in: geometry.size, opacity: opacity) {
+                    mosaicArtwork.content(image: image, pixelSize: size, in: geometry.size, opacity: opacity,
+                                          hostsNativeCover: !deferUntilVisible || isVisible) {
                         placeholderContent
                     }
-                } else if let image {
-                    Image(uiImage: image).resizable().scaledToFit()
-                        .previewImageOpacity(opacity)
-                        .pageEntranceDrawing()
+                } else if let libraryCoverSource, let libraryZoomSources {
+                    let fitted = size.map { GalleryMosaicGeometry.fittedImageSize($0, within: geometry.size) }
+                        ?? geometry.size
+                    LibraryUIKitCover(source: libraryCoverSource, registry: libraryZoomSources, size: fitted,
+                                     content: standardArtwork(image, opacity: opacity))
                 } else {
-                    placeholderContent.pageEntranceDrawing()
+                    standardArtwork(image, opacity: opacity)
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height)
+        }
+    }
+
+    @ViewBuilder private func standardArtwork(_ image: UIImage?, opacity: Double) -> some View {
+        if let image {
+            Image(uiImage: image).resizable().scaledToFit()
+                .previewImageOpacity(opacity)
+                .pageEntranceDrawing()
+        } else {
+            placeholderContent.pageEntranceDrawing()
         }
     }
 
@@ -952,7 +969,7 @@ struct OnlineDestination: View {
     @ObservedObject var model: OnlineLibraryModel
     var context:LinkBrowseContext? = nil
     let isCoveredByChild: @MainActor () -> Bool
-    let openDownloadDetail: @MainActor (DownloadLibraryItem, DetailTransitionSource) -> Void
+    let openDownloadDetail: @MainActor (DownloadLibraryItem, DetailTransitionSource?) -> Void
     let onDownloadSelectionChange: @MainActor (Bool) -> Void
     private var activeScope:SessionScope? { context?.scope ?? model.state?.scope }
     private var services:AppContainer? {context?.services ?? model.services}
@@ -976,7 +993,7 @@ struct OnlineDestination: View {
             case .downloadDetail(let detail):
                 if let services, let coordinator = model.downloads, activeScope == detail.scope {
                     DownloadDetailView(route: detail, coordinator: coordinator, database: services.database,
-                        sessions: services.sessions, openDownloadDetail: openDownloadDetail).id(detail.id)
+                        sessions: services.sessions, openDownloadDetail: { item in openDownloadDetail(item, nil) }).id(detail.id)
                 } else {
                     NativeStateView(title: "会话已变化", message: "请返回下载列表重新打开。", symbol: "info.circle")
                         .nativeTabPage(routeID: detail.id, nonScrolling: true)

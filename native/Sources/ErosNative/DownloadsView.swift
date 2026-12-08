@@ -153,7 +153,7 @@ struct DownloadsView: View {
                 let detailSource = DetailTransitionSource(item: .download(item.jobID), namespace: detailNamespace)
                 let gallerySource = DetailTransitionSource(item: .download(item.jobID), namespace: galleryNamespace)
                 CompactDownloadRow(item: item, coordinator: coordinator, scope: scope, selecting: selecting,
-                    galleryDetailSource: gallerySource, openCover: {
+                    galleryDetailSource: gallerySource, downloadDetailSource: detailSource, openCover: {
                     let reference = item.summary.reference.onSite(scope.storage.site)
                     openGallery(GalleryDetailRoute(reference: reference, scope: scope, source: gallerySource, download: item))
                 }, openReader: { open(item) }, controlBusy: model.busyIDs.contains(item.jobID), control: { operate(item) })

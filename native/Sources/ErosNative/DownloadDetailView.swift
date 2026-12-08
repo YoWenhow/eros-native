@@ -16,12 +16,11 @@ struct DownloadDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openReader) private var openReader
-    @Namespace private var detailNamespace
     let route: DownloadDetailRoute
     let coordinator: DownloadCoordinator
     let database: SQLiteDatabase
     let sessions: any SessionProvider
-    let openDownloadDetail: @MainActor (DownloadLibraryItem, DetailTransitionSource) -> Void
+    let openDownloadDetail: @MainActor (DownloadLibraryItem) -> Void
     private var id: UUID { route.jobID }
     private var scope: SessionScope { route.scope }
     @State private var libraryItem:DownloadLibraryItem?
@@ -132,8 +131,7 @@ struct DownloadDetailView: View {
             if primary.item.jobID == id, !retained.isEmpty {
                 Section("历史保留副本") {
                     ForEach(retained, id: \.item.jobID) { entry in
-                        let source = DetailTransitionSource(item: .download(entry.item.jobID), namespace: detailNamespace)
-                        Button { openDownloadDetail(entry.item, source) } label: {
+                        Button { openDownloadDetail(entry.item) } label: {
                             HStack {
                                 versionSummary(entry)
                                 Spacer()
@@ -141,7 +139,6 @@ struct DownloadDetailView: View {
                                     .foregroundStyle(.tertiary).accessibilityHidden(true)
                             }
                             .contentShape(Rectangle())
-                            .detailTransitionSource(source)
                         }.buttonStyle(.plain)
                     }
                 }

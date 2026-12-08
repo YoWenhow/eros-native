@@ -18,7 +18,7 @@ struct CompactGalleryRow: View {
     func label(title: String) -> some View {
         HStack(alignment: .top, spacing: GalleryListRowStyle.spacing) {
             GalleryCoverSource(source: detailSource) {
-                CompactGalleryCover(summary: summary, previews: previews, scope: scope)
+                CompactGalleryCover(summary: summary, previews: previews, scope: scope, source: detailSource)
             }.frame(width: GalleryListRowStyle.coverWidth, height: 144)
             CompactGalleryInfo(summary: summary, title: title, downloadStatus: downloadStatus)
                 .pageEntranceDrawing()
@@ -47,7 +47,7 @@ struct CompactHistoryRow: View {
         HStack(alignment: .top, spacing: GalleryListRowStyle.spacing) {
             Button(action: openCover) {
                 GalleryCoverSource(source: detailSource) {
-                    CompactGalleryCover(summary: entry.summary, previews: previews, scope: scope)
+                    CompactGalleryCover(summary: entry.summary, previews: previews, scope: scope, source: detailSource)
                 }.frame(width: GalleryListRowStyle.coverWidth, height: 144)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("打开画廊详情：" + title)
@@ -64,8 +64,10 @@ private struct CompactGalleryCover: View {
     let summary: GallerySummary
     let previews: PreviewImageLoader
     let scope: SessionScope
+    let source: DetailTransitionSource
     var body: some View {
-        OnlinePreview(url: summary.coverURL, loader: previews, scope: scope, fadesWhenReady: true)
+        OnlinePreview(url: summary.coverURL, loader: previews, scope: scope, fadesWhenReady: true,
+                      libraryCoverSource: source)
             .frame(width: GalleryListRowStyle.coverWidth, height: 144).clipped().accessibilityHidden(true).id(scope)
     }
 }
@@ -134,6 +136,7 @@ struct CompactDownloadRow: View {
     let scope: SessionScope
     var selecting = false
     let galleryDetailSource: DetailTransitionSource
+    var downloadDetailSource: DetailTransitionSource? = nil
     var openCover: () -> Void
     var openReader: () -> Void
     var controlBusy:Bool
@@ -149,7 +152,9 @@ struct CompactDownloadRow: View {
         HStack(alignment: .top, spacing: GalleryListRowStyle.spacing) {
             Button(action: openCover) {
                 GalleryCoverSource(source: galleryDetailSource) {
-                    LocalDownloadCover(item: item, coordinator: coordinator, scope: scope, fadesWhenReady: true)
+                    LocalDownloadCover(item: item, coordinator: coordinator, scope: scope, fadesWhenReady: true,
+                                       libraryCoverSource: galleryDetailSource,
+                                       alternateLibraryCoverSource: downloadDetailSource)
                 }.frame(width: GalleryListRowStyle.coverWidth, height: 150).contentShape(Rectangle())
             }
             .buttonStyle(.plain)

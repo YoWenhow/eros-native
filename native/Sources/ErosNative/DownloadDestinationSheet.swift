@@ -5,8 +5,6 @@ import ErosPersistence
 
 struct DownloadDestinationSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var detailNamespace
     @State private var details: [DownloadDetailRoute] = []
     @State private var reader: ReaderPresentation?
     @State private var localReaderRequest: GalleryID?
@@ -52,9 +50,8 @@ struct DownloadDestinationSheet: View {
                             .disabled(model.busy || localReaderRequest != nil)
                     }
                     if let id = taskID {
-                        let source = DetailTransitionSource(item: .download(id), namespace: detailNamespace)
                         Button {
-                            showDownloadDetail(id, item: model.existing, source: source)
+                            showDownloadDetail(id, item: model.existing)
                         } label: {
                             HStack {
                                 Text("打开已有下载")
@@ -63,7 +60,6 @@ struct DownloadDestinationSheet: View {
                                     .foregroundStyle(.tertiary).accessibilityHidden(true)
                             }
                             .contentShape(Rectangle())
-                            .detailTransitionSource(source)
                         }.buttonStyle(.plain).disabled(model.busy || localReaderRequest != nil)
                         if let existing=model.existing, existing.folderID != model.selectedFolderID {
                             Button {
@@ -101,11 +97,10 @@ struct DownloadDestinationSheet: View {
             }
             .navigationDestination(for: DownloadDetailRoute.self) { detail in
                 DownloadDetailView(route: detail, coordinator: coordinator, database: database, sessions: sessions,
-                    openDownloadDetail: { item, source in
+                    openDownloadDetail: { item in
                         guard details.last == detail else { return }
-                        showDownloadDetail(item.jobID, item: item, source: source)
+                        showDownloadDetail(item.jobID, item: item)
                     })
-                    .navigationTransition(detail.source.transition(reduceMotion: reduceMotion))
             }
             .alert("移动已有下载？", isPresented: $confirmMove) {
                 Button("移动") { Task { await model.moveExisting() } }
@@ -118,9 +113,9 @@ struct DownloadDestinationSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
-    private func showDownloadDetail(_ id: UUID, item: DownloadLibraryItem?, source: DetailTransitionSource) {
+    private func showDownloadDetail(_ id: UUID, item: DownloadLibraryItem?) {
         let initialItem = item?.jobID == id ? item : nil
-        details.append(DownloadDetailRoute(jobID: id, scope: scope, source: source, item: initialItem))
+        details.append(DownloadDetailRoute(jobID: id, scope: scope, source: nil, item: initialItem))
     }
 
     private func start() { Task { if await model.start(), case .inserted = model.result { dismiss() } } }

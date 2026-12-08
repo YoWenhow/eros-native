@@ -16,6 +16,10 @@ struct DetailTransitionSource: Hashable {
     }
 }
 
+extension OnlineRoute {
+    var usesUIKitZoom: Bool { transitionSource != nil }
+}
+
 extension View {
     func detailTransitionSource(_ source: DetailTransitionSource) -> some View {
         modifier(DetailTransitionSourceModifier(source: source))
@@ -57,7 +61,7 @@ struct DownloadDetailRoute: Hashable {
     let id = UUID()
     let jobID: UUID
     let scope: SessionScope
-    let source: DetailTransitionSource
+    let source: DetailTransitionSource?
     let item: DownloadLibraryItem?
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }

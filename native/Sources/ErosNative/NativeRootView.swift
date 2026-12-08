@@ -141,43 +141,45 @@ struct NativeTabShell: View {
         selection.wrappedValue = tab
         return true
     }
+    private func tabNavigation<Root: View>(_ tab: Int, @ViewBuilder root: @escaping () -> Root) -> some View {
+        NativeLibraryNavigation(navigation: navigation, tab: tab, root: root) { route in
+            OnlineRouteHost(route: route, model: online, navigation: navigation, tab: tab)
+        }
+    }
+
     private var tabRoots: [AnyView] {
         let readerGeneration = online.profileNavigationGeneration
         return [
             AnyView(
-                NavigationStack(path: navigation.path(0)) {
+                tabNavigation(0) {
                     OnlineLibraryView(model: online, tabActions: libraryTabs, navigation: navigation)
                         .nativeTabPage(isRoot: true)
                         .onDisappear{linkOpeners[0].cancel()}
-                        .navigationDestination(for: OnlineRoute.self) {
-                            OnlineRouteHost(route: $0, model: online, navigation: navigation, tab: 0)
-                        }
                 }
                 .environment(\.nativeTabPageContext, NativeTabPageContext(tab: 0, generation: readerGeneration, pages: tabPages))
                 .environment(\.galleryDownloadListsActive, selectedTab == 0)
-                .environment(\.openGallery) { navigation.push(.detail($0), tab: 0) }
+                .environment(\.openGallery) { navigation.openRootGallery($0, in: 0) }
                 .safeAreaInset(edge:.bottom) {LinkOpeningFeedback(model:linkOpeners[0])}
                 .id(TabNavigationIdentity(tab: 0, generation: online.profileNavigationGeneration))
                 .environmentObject(profiles)
             ),
             AnyView(
-                NavigationStack(path:navigation.path(1)) {
+                tabNavigation(1) {
                     OnlineSearchView(model: online, presentFilters: presentRootSearchFilter,
                         presentQuickSearch: presentRootQuickSearch, openResults: openRootSearchResults)
                         .nativeTabPage(isRoot: true)
                         .onDisappear{linkOpeners[1].cancel()}
 
-                        .navigationDestination(for: OnlineRoute.self) { OnlineRouteHost(route:$0,model:online,navigation:navigation,tab:1) }
                 }
                 .environment(\.nativeTabPageContext, NativeTabPageContext(tab: 1, generation: readerGeneration, pages: tabPages))
                 .environment(\.galleryDownloadListsActive, selectedTab == 1)
-                .environment(\.openGallery) { navigation.push(.detail($0), tab: 1) }
+                .environment(\.openGallery) { navigation.openRootGallery($0, in: 1) }
                 .safeAreaInset(edge:.bottom) {LinkOpeningFeedback(model:linkOpeners[1])}
                 .id(TabNavigationIdentity(tab: 1, generation: online.profileNavigationGeneration))
                 .environmentObject(profiles)
             ),
             AnyView(
-                NavigationStack(path:navigation.path(2)) {
+                tabNavigation(2) {
                     Group {
                         if online.canOpenLocalLibrary, let coordinator = online.downloads,
                            let scope = online.state?.scope, let services = online.services {
@@ -191,17 +193,17 @@ struct NativeTabShell: View {
                         } else {
                             StartupActivity()
                         }
-                    }.nativeTabPage(isRoot: true).onDisappear{linkOpeners[2].cancel()}.navigationDestination(for: OnlineRoute.self) { OnlineRouteHost(route:$0,model:online,navigation:navigation,tab:2) }
+                    }.nativeTabPage(isRoot: true).onDisappear{linkOpeners[2].cancel()}
                 }
                 .environment(\.nativeTabPageContext, NativeTabPageContext(tab: 2, generation: readerGeneration, pages: tabPages))
                 .environment(\.galleryDownloadListsActive, selectedTab == 2)
-                .environment(\.openGallery) { navigation.push(.detail($0), tab: 2) }
+                .environment(\.openGallery) { navigation.openRootGallery($0, in: 2) }
                 .safeAreaInset(edge:.bottom) {LinkOpeningFeedback(model:linkOpeners[2])}
                 .id(TabNavigationIdentity(tab: 2, generation: online.profileNavigationGeneration)).environment(\.downloadTabActive,selectedTab == 2)
                 .environmentObject(profiles)
             ),
             AnyView(
-                NavigationStack(path:navigation.path(3)) {
+                tabNavigation(3) {
                     List {
                         Section("账号") {
                             NavigationLink {
@@ -273,11 +275,10 @@ struct NativeTabShell: View {
                         }
                     }
                     .navigationTitle("设置").nativeTabPage(isRoot: true).onDisappear{linkOpeners[3].cancel()}
-                        .navigationDestination(for: OnlineRoute.self) { OnlineRouteHost(route:$0,model:online,navigation:navigation,tab:3) }
                 }
                 .environment(\.nativeTabPageContext, NativeTabPageContext(tab: 3, generation: readerGeneration, pages: tabPages))
                 .environment(\.galleryDownloadListsActive, selectedTab == 3)
-                .environment(\.openGallery) { navigation.push(.detail($0), tab: 3) }
+                .environment(\.openGallery) { navigation.openRootGallery($0, in: 3) }
                 .safeAreaInset(edge:.bottom) {LinkOpeningFeedback(model:linkOpeners[3])}
                 .id(TabNavigationIdentity(tab: 3, generation: online.profileNavigationGeneration))
                 .environmentObject(profiles)

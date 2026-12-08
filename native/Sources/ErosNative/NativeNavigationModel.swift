@@ -65,6 +65,53 @@ extension SiteReadSession {
         }
     }
 
+    func zoomRoutes(in tab: Int) -> [OnlineRoute] {
+        paths[tab].filter(\.usesUIKitZoom)
+    }
+
+    func zoomSegmentPath(in tab: Int, after anchor: OnlineRoute? = nil) -> Binding<[OnlineRoute]> {
+        Binding(get: {
+            let path = self.paths[tab]
+            guard let start = self.zoomSegmentStart(in: path, after: anchor) else { return [] }
+            return Array(path[start...].prefix { !$0.usesUIKitZoom })
+        }, set: { value in
+            let path = self.paths[tab]
+            guard let start = self.zoomSegmentStart(in: path, after: anchor),
+                  !path[start...].contains(where: \.usesUIKitZoom),
+                  !value.contains(where: \.usesUIKitZoom) else { return }
+            self.path(tab).wrappedValue = Array(path[..<start]) + value
+        })
+    }
+
+    private func zoomSegmentStart(in path: [OnlineRoute], after anchor: OnlineRoute?) -> Int? {
+        guard let anchor else { return path.startIndex }
+        return path.firstIndex(of: anchor).map { path.index(after: $0) }
+    }
+
+    func openRootGallery(_ detail: GalleryDetailRoute, in tab: Int) {
+        #if DEBUG
+        NativeUITrace.shared.event("library.uikit.rootTap", [
+            "tab": tab, "available": paths[tab].isEmpty && reader == nil && selectedTab == tab,
+            "pathDepth": paths[tab].count
+        ])
+        #endif
+        guard paths[tab].isEmpty else { return }
+        push(.detail(detail), tab: tab)
+    }
+
+    func canDismissUIKitZoom(_ detail: OnlineRoute, in tab: Int) -> Bool {
+        selectedTab == tab && reader == nil && paths[tab].last == detail
+    }
+
+    func finishUIKitZoomReturn(_ detail: OnlineRoute, in tab: Int) -> Bool {
+        // The dismissed host has to be the logical top. A model-driven pop
+        // already updated the path, and an intervening child must survive.
+        let path = paths[tab]
+        guard path.last == detail,
+              let ticket = nativeReturns[tab].begin(from: path, to: Array(path.dropLast())) else { return false }
+        return commitNativeReturn(ticket, tab: tab)
+    }
+
     func beginNativeReturn(route: OnlineRoute, tab: Int, count: Int) -> UUID? {
         guard selectedTab == tab, reader == nil, paths[tab].last == route,
               count > 0, count <= paths[tab].count else { return nil }
@@ -122,7 +169,7 @@ extension SiteReadSession {
         #endif
     }
 
-    func openDownloadDetail(_ item: DownloadLibraryItem, source: DetailTransitionSource, from page: OnlineRoute, in tab: Int) {
+    func openDownloadDetail(_ item: DownloadLibraryItem, source: DetailTransitionSource?, from page: OnlineRoute, in tab: Int) {
         guard selectedTab == tab, paths[tab].last == page, let scope = page.scope,
               item.owner == scope.storage.accountID else { return }
         push(.downloadDetail(DownloadDetailRoute(jobID: item.jobID, scope: scope, source: source, item: item)), tab: tab)
@@ -142,7 +189,7 @@ extension SiteReadSession {
     func selectedPathPage(in tab: Int) -> OnlineRoute? {
         guard selectedTab == tab, paths.indices.contains(tab), let page = paths[tab].last else { return nil }
         switch page {
-        case .appLogs, .downloadFolder: return page
+        case .appLogs, .comments, .downloadFolder: return page
         default: return page.tabPageID == nil ? nil : page
         }
     }
@@ -207,6 +254,10 @@ struct OnlineRouteHost:View {
     @State private var linkOpener:NativeLinkOpeningModel
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.libraryNativeDetailID) private var libraryNativeDetailID
+    private var outerOwnsTransition: Bool {
+        libraryNativeDetailID.map { $0 == route.tabPageID } ?? false
+    }
     @ObservedObject private var privacy=PrivacyController.shared
     init(route:OnlineRoute,model:OnlineLibraryModel,navigation:NativeNavigationModel,tab:Int) {
         self.route=route;self.model=model;self.navigation=navigation;self.tab=tab
@@ -226,7 +277,10 @@ struct OnlineRouteHost:View {
             }, onDownloadSelectionChange: { selecting in
                 navigation.setDownloadSelection(selecting, from: route, in: tab)
             })
-        .environment(\.openGalleryLink) {url in linkOpener.url(url.absoluteString)}
+        .environment(\.openGalleryLink) { url in
+            guard !outerOwnsTransition || navigation.paths[tab].last == route else { return }
+            linkOpener.url(url.absoluteString)
+        }
         .safeAreaInset(edge:.bottom) {LinkOpeningFeedback(model:linkOpener)}
         .onDisappear{linkOpener.cancel()}
         .onChange(of:privacy.locked){_,locked in if locked {linkOpener.cancel()}}
@@ -253,7 +307,11 @@ struct OnlineRouteHost:View {
             let search = SearchResultsRoute(scope: scope, terms: terms)
             navigation.openSearchResults(search, from: route, in: tab)
         }
-        .modifier(GalleryRouteTransition(route: route, reduceMotion: reduceMotion))
-        .background { NativeReturnObserver(route: route, navigation: navigation, tab: tab).frame(width: 0, height: 0) }
+        .modifier(GalleryRouteTransition(route: route, reduceMotion: reduceMotion, outerOwnsTransition: outerOwnsTransition))
+        .background {
+            if !outerOwnsTransition {
+                NativeReturnObserver(route: route, navigation: navigation, tab: tab).frame(width: 0, height: 0)
+            }
+        }
     }
 }

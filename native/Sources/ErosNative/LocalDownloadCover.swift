@@ -23,13 +23,20 @@ struct LocalDownloadCover: View {
     let scope: SessionScope
     private let key: LocalDownloadCoverKey
     private let bitmap: PreviewRenderMemory<LocalDownloadCoverKey, UIImage>.Entry
+    private let libraryCoverSource: DetailTransitionSource?
+    private let alternateLibraryCoverSource: DetailTransitionSource?
+    @Environment(\.libraryZoomSources) private var libraryZoomSources
     let fadesWhenReady: Bool
 
-    init(item: DownloadLibraryItem, coordinator: DownloadCoordinator, scope: SessionScope, fadesWhenReady: Bool = false) {
+    init(item: DownloadLibraryItem, coordinator: DownloadCoordinator, scope: SessionScope,
+         fadesWhenReady: Bool = false, libraryCoverSource: DetailTransitionSource? = nil,
+         alternateLibraryCoverSource: DetailTransitionSource? = nil) {
         self.item = item
         self.coordinator = coordinator
         self.scope = scope
         self.fadesWhenReady = fadesWhenReady
+        self.libraryCoverSource = libraryCoverSource
+        self.alternateLibraryCoverSource = alternateLibraryCoverSource
         key = LocalDownloadCoverKey(item: item, coordinator: coordinator, scope: scope)
         bitmap = PreviewBitmaps.shared.downloadCovers.entry(for: key)
     }
@@ -60,6 +67,22 @@ struct LocalDownloadCover: View {
     }
 
     @ViewBuilder private func artwork(_ image: UIImage?, opacity: Double) -> some View {
+        if let libraryCoverSource, let libraryZoomSources {
+            GeometryReader { geometry in
+                let bitmapSize = image?.cgImage.flatMap { try? PixelSize(width: $0.width, height: $0.height) }
+                let fitted = bitmapSize.map { GalleryMosaicGeometry.fittedImageSize($0, within: geometry.size) }
+                    ?? geometry.size
+                LibraryUIKitCover(source: libraryCoverSource, registry: libraryZoomSources,
+                    size: fitted, alternateSource: alternateLibraryCoverSource,
+                    content: coverImage(image, opacity: opacity))
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+        } else {
+            coverImage(image, opacity: opacity)
+        }
+    }
+
+    @ViewBuilder private func coverImage(_ image: UIImage?, opacity: Double) -> some View {
         if let image {
             Image(uiImage: image).resizable().scaledToFit().previewImageOpacity(opacity)
         } else {

@@ -2,14 +2,12 @@
 
 Eros Native 是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UIKit。支持画廊浏览与搜索、阅读与续读、收藏、下载和离线阅读。
 
-## 0.50 (Build356)
+## 0.50 (Build359)
 
-- 提高逐页下载的稳定性，减少因媒体地址校验导致的反复暂停。
-- 从画廊详情继续阅读时优先使用完整的本机下载，也适用于从 JHenTai 导入的条目。
-- 将下载菜单的「补齐缺失信息」与「重新获取标签」合到「更新下载信息」。两种模式均可选择每批 50、100、200、500 项或全部。
-- 补齐设置、下载与资料库等页面指定操作的强调色，当前强调色旁显示圆形色样。
+- 资料库、搜索、收藏、历史和下载列表进入详情时，使用封面缩放转场，改善快速返回时动效丢失及页面顶部露出底层内容的问题。
+- 「打开已有下载」和「历史保留副本」改用系统默认转场。
 
-[下载 Build356 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build356)
+[下载 Build359 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build359)
 
 ## 签名与侧载
 
