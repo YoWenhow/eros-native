@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 from shutil import copyfileobj
 import subprocess
@@ -29,10 +30,34 @@ def git(*args, cwd=None):
 
 
 def find_release(tag):
-    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{REPO}/releases?per_page=100"))
+    pages = json.loads(gh("api", "--paginate", "--slurp", "-H", "Cache-Control: no-cache",
+                          f"repos/{REPO}/releases?per_page=100"))
     matches = [release for page in pages for release in page if release["tag_name"] == tag]
     require(len(matches) <= 1, f"Multiple Releases found for {tag}")
     return matches[0] if matches else None
+
+
+def release_by_id(release_id):
+    return json.loads(gh("api", "-H", "Cache-Control: no-cache", f"repos/{REPO}/releases/{release_id}"))
+
+
+def wait_for_release(read, ready, error):
+    for attempt in range(6):
+        release = read()
+        if release is not None and ready(release):
+            return release
+        if attempt < 5:
+            time.sleep(2 ** attempt)
+    raise ValueError(error)
+
+
+def preview_release(release, build):
+    # GitHub may assign untagged download URLs to draft assets.
+    return release | {
+        "draft": False,
+        "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "assets": [asset | {"browser_download_url": asset_url(build, asset["name"])} for asset in release["assets"]],
+    }
 
 
 def verify_assets(release, files, build, allow_missing=False):
@@ -47,7 +72,8 @@ def verify_assets(release, files, build, allow_missing=False):
         asset = assets[path.name]
         require(asset["size"] == path.stat().st_size and asset["digest"] == "sha256:" + digest(path),
                 f"Existing asset is different from the verified artifact: {path.name}")
-        require(asset["browser_download_url"] == asset_url(build, path.name), "Unexpected asset URL")
+        if not release["draft"]:
+            require(asset["browser_download_url"] == asset_url(build, path.name), "Unexpected asset URL")
     require(allow_missing or not missing, "Release assets are incomplete")
     return missing
 
@@ -125,25 +151,58 @@ def push_source(commit, metadata, files, build, temp):
 def main(artifact):
     version, build = os.environ["RELEASE_VERSION"], os.environ["RELEASE_BUILD"]
     require(re.fullmatch(VERSION_PATTERN, version) and re.fullmatch(BUILD_PATTERN, build), "Invalid release identity")
-    tag, title = f"build{build}", f"{version} (Build{build})"
+    tag = f"build{build}"
     require(os.environ.get("GITHUB_REPOSITORY") == REPO and
             os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF") == f"refs/tags/{tag}",
             "Publishing requires the matching public Build tag")
+    require(os.environ["RELEASE_IPA"] == filename_for(version, build), "Artifact filename and release identity disagree")
+    publish(artifact, version, build, git("rev-parse", "HEAD"))
+
+
+def resume(artifact, run_id):
+    require(os.environ.get("GITHUB_REPOSITORY") == REPO and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_REF") == "refs/heads/main" and re.fullmatch(BUILD_PATTERN, run_id),
+            "Resuming requires an Actions run ID dispatched from public main")
+    run = json.loads(gh("api", f"repos/{REPO}/actions/runs/{run_id}"))
+    tag = run["head_branch"]
+    require(run["status"] == "completed" and run["conclusion"] == "failure"
+            and run["path"] == ".github/workflows/release.yml" and run["event"] == "push"
+            and run["head_repository"]["full_name"] == REPO
+            and isinstance(tag, str) and re.fullmatch(rf"build{BUILD_PATTERN}", tag),
+            "Run is not a failed public release tag workflow")
+    git("fetch", "--no-tags", "origin", f"refs/tags/{tag}")
+    commit = git("rev-parse", "FETCH_HEAD^{}")
+    require(commit == run["head_sha"], "The tag must still point to the source of the original build")
+    current_main(commit)
+    info = plistlib.loads(git("show", f"{commit}:native/Configuration/Info.plist").encode())
+    version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+    require(re.fullmatch(VERSION_PATTERN, version) and re.fullmatch(BUILD_PATTERN, build)
+            and tag == f"build{build}", "Tag and source version differ")
+
+    artifact.mkdir(parents=True, exist_ok=True)
+    gh("run", "download", run_id, "--repo", REPO, "--name", f"Build{build}-unsigned-ipa", "--dir", str(artifact))
+    report = json.loads((artifact / "verification.json").read_text(encoding="utf-8"))
+    require(report["status"] == "PASS" and report["build"] == build and report["version"] == version
+            and report["sha256"] == digest(artifact / filename_for(version, build)),
+            "The original Actions artifact did not pass build verification")
+    publish(artifact, version, build, commit)
+
+
+def publish(artifact, version, build, commit):
+    tag, title = f"build{build}", f"{version} (Build{build})"
     name = filename_for(version, build)
-    require(os.environ["RELEASE_IPA"] == name, "Artifact filename and release identity disagree")
     ipa, sums, notes = (artifact / path for path in [name, "SHA256SUMS", "release-notes.md"])
     files = (ipa, sums)
     require(sums.read_text(encoding="utf-8") == f"{digest(ipa)}  {name}\n", "Artifact checksum mismatch")
     notes_text = notes.read_text(encoding="utf-8").rstrip()
     require(notes_text.startswith("## 更新内容\n\n"), "Unexpected release notes")
-    commit = git("rev-parse", "HEAD")
     current_main(commit)
 
     release = find_release(tag)
     if release is None:
         gh("release", "create", tag, "--repo", REPO, "--verify-tag", "--draft",
            "--title", title, "--notes-file", str(notes))
-        release = find_release(tag)
+        release = wait_for_release(lambda: find_release(tag), lambda _: True, "Created draft is not visible")
     require(release and release["name"] == title and not release["prerelease"] and
             (release["body"] or "").rstrip() == notes_text,
             "Existing Release metadata does not match the verified release")
@@ -151,7 +210,12 @@ def main(artifact):
         missing = verify_assets(release, files, build, allow_missing=True)
         if missing:
             gh("release", "upload", tag, *(str(path) for path in missing), "--repo", REPO)
-        release = find_release(tag)
+            release_id = release["id"]
+            expected_names = {path.name for path in files}
+            release = wait_for_release(lambda: release_by_id(release_id),
+                                       lambda item: expected_names <= {
+                                           asset["name"] for asset in item["assets"] if asset["state"] == "uploaded"
+                                       }, "Uploaded draft assets are not visible")
     verify_assets(release, files, build)
 
     with TemporaryDirectory(prefix="public-release-") as directory:
@@ -166,15 +230,15 @@ def main(artifact):
             staged = temp / "preview"
             (staged / SOURCE).parent.mkdir(parents=True)
             (staged / SOURCE).write_text(git("show", f"{main}:{SOURCE.as_posix()}") + "\n", encoding="utf-8")
-            preview = release | {
-                "draft": False, "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            }
+            preview = preview_release(release, build)
             metadata.write_text(json.dumps(preview), encoding="utf-8")
             update_source(staged, metadata, files, write=True)
             latest_build = json.loads((staged / SOURCE).read_text(encoding="utf-8"))["apps"][0]["versions"][0]["buildVersion"]
             gh("release", "edit", tag, "--repo", REPO, "--draft=false",
                "--latest" if latest_build == build else "--latest=false")
-            release = find_release(tag)
+            release_id = release["id"]
+            release = wait_for_release(lambda: release_by_id(release_id), lambda item: not item["draft"],
+                                       "Published release is not visible")
 
         require(release and not release["draft"] and not release["prerelease"], "Release is not published")
         verify_assets(release, files, build)
@@ -196,4 +260,8 @@ def main(artifact):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    artifact = Path(sys.argv[1]).resolve()
+    if run_id := os.environ.get("RELEASE_RESUME_RUN"):
+        resume(artifact, run_id)
+    else:
+        main(artifact)
