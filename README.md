@@ -2,6 +2,12 @@
 
 Eros Native 是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UIKit。支持画廊浏览与搜索、阅读与续读、收藏、下载和离线阅读。
 
+## 0.60 (Build384)
+
+- 修复画廊详情缩略图加载失败后下拉无法重试的问题。下拉会重试失败的缩略图，已加载的图片继续显示。
+
+[下载 Build384 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build384)
+
 ## 0.60 (Build383)
 
 - 在「应用设置 → 高级」的「读取剪贴板」下方新增「清理剪贴板」，默认关闭。开启后，从剪贴板提示打开的画廊详情加载成功时清空剪贴板，保留等待期间新复制的内容。

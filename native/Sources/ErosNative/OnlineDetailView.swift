@@ -127,6 +127,7 @@ struct OnlineDetailView: View {
     @State private var downloadSheet:DownloadSheet?
     @State private var model: GalleryDetailViewModel
     @State private var retry = UUID()
+    @State private var thumbnailRefreshRevision = 0
     @State private var loadedTicket: UUID?
     @State private var prefersListCover = true
     @State private var nearThumbnailEnd = false
@@ -395,6 +396,8 @@ struct OnlineDetailView: View {
     private func refreshDetail() async {
         let previous = model.detail
         await model.refresh(reference: reference, scope: scope)
+        guard !Task.isCancelled else { return }
+        thumbnailRefreshRevision += 1
         if let previous, let current = model.detail, previous.summary.coverURL != current.summary.coverURL {
             prefersListCover = false
         }
@@ -690,6 +693,7 @@ struct OnlineDetailView: View {
     }
     private var thumbnailGrid: some View {
         let items = model.thumbnails // Immutable snapshot captured by delayed SwiftUI row closures.
+        let refreshRevision = thumbnailRefreshRevision
         let rows = (items.count + 2) / 3
         return GeometryReader { geometry in
             let width = max(0, (geometry.size.width - 28) / 3)
@@ -697,7 +701,8 @@ struct OnlineDetailView: View {
                 ForEach(Array(stride(from: 0, to: items.count, by: 3)), id: \.self) { start in
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(Array(items[start..<min(start + 3, items.count)]), id: \.page.index.value) { item in
-                            thumbnailCell(item).frame(width: width, height: DetailPageThumbnail.height)
+                            thumbnailCell(item, refreshRevision: refreshRevision)
+                                .frame(width: width, height: DetailPageThumbnail.height)
                         }
                         ForEach(0..<max(0, 3 - (items.count - start)), id: \.self) { _ in
                             Color.clear.frame(width: width, height: DetailPageThumbnail.height)
@@ -707,9 +712,9 @@ struct OnlineDetailView: View {
             }
         }.frame(height: CGFloat(rows) * DetailPageThumbnail.height + CGFloat(max(0, rows - 1) * 14))
     }
-    private func thumbnailCell(_ item: GalleryThumbnail) -> some View {
+    private func thumbnailCell(_ item: GalleryThumbnail, refreshRevision: Int) -> some View {
         let allowsBlocking = !readOnly && readerPipeline != nil && services.storage?.imageBlocks != nil
-        return DetailPageThumbnail(item: item, scope: scope, previews: previews, open: {
+        return DetailPageThumbnail(item: item, scope: scope, previews: previews, refreshRevision: refreshRevision, open: {
             openReader(.online(reference, item.page.index, scope, webtoonHint: readerWebtoonHint))
         }, block: allowsBlocking ? { blockThumbnail(item) } : nil)
         .pageEntrance(model.thumbnailEntrance?.cue(for: item.page.index.value), player: previewEntrancePlayer)
@@ -828,6 +833,7 @@ private struct DetailPageThumbnail: View {
     let item: GalleryThumbnail
     let scope: SessionScope
     let previews: PreviewImageLoader
+    let refreshRevision: Int
     let open: () -> Void
     let block: (() -> Void)?
     @State private var artworkSize: PixelSize?
@@ -838,7 +844,7 @@ private struct DetailPageThumbnail: View {
                 OnlinePreview(url: item.thumbnailURL, loader: previews, scope: scope,
                     size: item.thumbnailSize, offset: item.horizontalOffset, deferUntilVisible: true,
                     imagePageURL: item.page.reference.key.site == scope.storage.site ? item.page.pageURL : nil,
-                    fadesWhenReady: true, preparesThumbnailBlockHash: true,
+                    fadesWhenReady: true, preparesThumbnailBlockHash: true, refreshRevision: refreshRevision,
                     onBitmapSize: { artworkSize = $0 })
                     .frame(height: Self.imageHeight)
                 Text("第 \(item.page.index.displayNumber) 页")
@@ -879,6 +885,7 @@ struct OnlinePreview: View {
     let fadesWhenReady: Bool
     let placeholder: UIImage?
     private let preparesThumbnailBlockHash: Bool
+    private let refreshRevision: Int
     private let mosaicArtwork: GalleryMosaicArtwork?
     private let libraryCoverSource: DetailTransitionSource?
     @Environment(\.libraryZoomSources) private var libraryZoomSources
@@ -890,6 +897,7 @@ struct OnlinePreview: View {
     @State private var validated = false
     @State private var lastRequest: PreviewBitmapKey?
     @State private var failure: String?
+    @State private var retryRevision = 0
     @State private var thumbnailHash: ThumbnailHash?
 
     private struct ThumbnailHashRequest: Equatable {
@@ -901,16 +909,23 @@ struct OnlinePreview: View {
         let value: ImagePerceptualHash?
     }
 
-    private struct PreviewTask: Hashable { let key: PreviewBitmapKey; let visible: Bool; let needsBitmap: Bool }
+    private struct PreviewTask: Hashable {
+        let key: PreviewBitmapKey
+        let visible: Bool
+        let needsBitmap: Bool
+        let retryRevision: Int
+    }
     init(url: URL?, loader: PreviewImageLoader, scope: SessionScope, size: PixelSize? = nil,
          offset: NonnegativeCount? = nil, deferUntilVisible: Bool = false, imagePageURL: URL? = nil,
          showsCachedBitmap: Bool = false, placeholder: UIImage? = nil, fadesWhenReady: Bool = false,
-         preparesThumbnailBlockHash: Bool = false, libraryCoverSource: DetailTransitionSource? = nil,
+         preparesThumbnailBlockHash: Bool = false, refreshRevision: Int = 0,
+         libraryCoverSource: DetailTransitionSource? = nil,
          mosaicArtwork: GalleryMosaicArtwork? = nil, onBitmapSize: ((PixelSize) -> Void)? = nil) {
         self.url = url; self.loader = loader; self.scope = scope; self.deferUntilVisible = deferUntilVisible
         self.showsCachedBitmap = showsCachedBitmap
         self.fadesWhenReady = fadesWhenReady
         self.preparesThumbnailBlockHash = preparesThumbnailBlockHash
+        self.refreshRevision = refreshRevision
         self.placeholder = placeholder
         self.mosaicArtwork = mosaicArtwork
         self.libraryCoverSource = libraryCoverSource
@@ -962,7 +977,13 @@ struct OnlinePreview: View {
             guard !Task.isCancelled, bitmap.value === loadedImage else { return }
             thumbnailHash = ThumbnailHash(request: hashRequest, value: value)
         }
-        .task(id: PreviewTask(key: key, visible: !deferUntilVisible || isVisible, needsBitmap: bitmap.value == nil)) {
+        .onChange(of: refreshRevision) { _, revision in
+            guard lastRequest == key, failure != nil, bitmap.value == nil else { return }
+            failure = nil
+            retryRevision = revision
+        }
+        .task(id: PreviewTask(key: key, visible: !deferUntilVisible || isVisible,
+                              needsBitmap: bitmap.value == nil, retryRevision: retryRevision)) {
             // Offscreen cells keep a lightweight observable slot. Its image is
             // owned/evicted by the shared byte-bounded LRU, not unbounded State.
             if lastRequest != key { lastRequest = key; validated = false; failure = nil }
