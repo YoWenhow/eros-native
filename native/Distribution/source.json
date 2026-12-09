@@ -13,13 +13,13 @@
       "versions": [
         {
           "version": "0.60",
-          "buildVersion": "383",
-          "date": "2026-12-09T08:27:36Z",
-          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build383/ErosNative-0.60-Build383-unsigned.ipa",
-          "size": 38822591,
+          "buildVersion": "384",
+          "date": "2026-12-09T16:25:14Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build384/ErosNative-0.60-Build384-unsigned.ipa",
+          "size": 38844759,
           "minOSVersion": "27.0",
-          "sha256": "1fab9e7220da5ea889060d4b40ddfc30c34dde984674e468e8737268da53b91b",
-          "localizedDescription": "## 更新内容\n\n- 在「应用设置 → 高级」的「读取剪贴板」下方新增「清理剪贴板」，默认关闭。开启后，从剪贴板提示打开的画廊详情加载成功时清空剪贴板，保留等待期间新复制的内容。"
+          "sha256": "29b12064f502cc018e50100112c0f74a7dc009666cf174180cd11ef3eff1e35c",
+          "localizedDescription": "## 更新内容\n\n- 修复画廊详情缩略图加载失败后下拉无法重试的问题。下拉会重试失败的缩略图，已加载的图片继续显示。"
         },
         {
           "version": "0.50",
@@ -61,10 +61,10 @@
       "subtitle": "Eros FE 的 iPhone 原生客户端",
       "category": "entertainment",
       "version": "0.60",
-      "versionDate": "2026-12-09T08:27:36Z",
-      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build383/ErosNative-0.60-Build383-unsigned.ipa",
-      "size": 38822591,
-      "versionDescription": "## 更新内容\n\n- 在「应用设置 → 高级」的「读取剪贴板」下方新增「清理剪贴板」，默认关闭。开启后，从剪贴板提示打开的画廊详情加载成功时清空剪贴板，保留等待期间新复制的内容。"
+      "versionDate": "2026-12-09T16:25:14Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build384/ErosNative-0.60-Build384-unsigned.ipa",
+      "size": 38844759,
+      "versionDescription": "## 更新内容\n\n- 修复画廊详情缩略图加载失败后下拉无法重试的问题。下拉会重试失败的缩略图，已加载的图片继续显示。"
     }
   ],
   "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",
