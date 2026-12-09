@@ -9,7 +9,9 @@
   "xtool": {
     "selectedRelease": "1.24.0",
     "source": "https://github.com/xtool-org/xtool/releases/download/1.24.0/xtool-x86_64.AppImage",
-    "sha256": "dbfd9d7216f077c84c171b688c4173c37c23ca76bf7fd185d1a9ae8a53dab59f"
+    "sha256": "dbfd9d7216f077c84c171b688c4173c37c23ca76bf7fd185d1a9ae8a53dab59f",
+    "macOSSource": "https://github.com/xtool-org/xtool/releases/download/1.24.0/xtool.app.zip",
+    "macOSSHA256": "a56e98d69dea02a97a17e609f0ae8771c57ffaab23f1d62513fd9ada222026b3"
   },
   "xcode": {
     "selectedVersion": "27.1",
