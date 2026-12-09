@@ -4,11 +4,14 @@
 
 ## GitHub Actions 发版
 
-在公开仓库的 `main` 提交新版本的 `native/Configuration/Info.plist` 和根目录 README 更新说明。README 的第一条发行标题使用 `## 版本 (Build编号)`。将对应的 `build编号` 标签推送到公开仓库即开始发版。标签必须指向 `main` 的提交，编号需与 IPA 中的 `CFBundleVersion` 一致。Build382 对应的标签名为 `build382`。
+公开发版优先使用 [Public iOS Release](https://github.com/YoWenhow/eros-native/actions/workflows/release.yml)。从已验收并归档的源码同步公开仓库，更新 `native/Configuration/Info.plist` 的版本和 Build，并将根目录 README 的第一条发行标题写为 `## 版本 (Build编号)`，下方列出本版变化。
 
-[Public iOS Release](https://github.com/YoWenhow/eros-native/actions/workflows/release.yml) 使用 GitHub 托管的 macOS runner 编译未签名 IPA，完成包体、资源、调试符号和 SHA-256 校验后，上传 IPA 与校验文件并发布 Release。工作流会从公开下载地址重新核验两个资产，再将该版本写入侧载源。发版步骤失败时可在同一运行中重跑失败作业，复用已核验的 IPA。
+1. 将源码与 README 提交到公开仓库的 `main`，推送指向该提交的 `build编号` 标签。标签编号须与 `CFBundleVersion` 一致。若同时推送 `main` 和标签，可用原子推送。
+2. 等待同一次 Actions 的 `build` 和 `publish` 作业通过。工作流在 GitHub 托管的 macOS runner 构建未签名 IPA，校验包体、资源及 SHA-256，再创建正式 Release。从公开下载地址复核 IPA 与 `SHA256SUMS` 后，工作流才把侧载源提交到 `main`。
+3. 从正式 Release 下载两个文件，比对 IPA 的 SHA-256、包内版本和 Build。再读取主分支软件源，用下文的 `update_source.py` 命令省略 `--write`，核对最新条目的版本、Build、下载链接与大小。
+4. 发布作业中断时，先回读已有 Release 和软件源，再在同一次运行中重跑失败作业。若旧标签的发布脚本需要修正，从已修正的 `main` 手动运行工作流，填入首次标签运行的编号 `resume_run`。恢复作业核对标签提交并复用原构建产物。留空手动运行输入时只构建和校验，产物从 Artifacts 下载。
 
-从 Actions 页手动运行只构建和校验，产物从该次运行的 Artifacts 下载。
+Build383 由标签运行构建。草稿校验修正后，Actions 接续同一份产物完成首次正式发布，保留原标签。公开 IPA、`SHA256SUMS` 与侧载源均完成回读。[构建运行](https://github.com/YoWenhow/eros-native/actions/runs/48258328753) · [发布运行](https://github.com/YoWenhow/eros-native/actions/runs/48260996574) · [Build383 Release](https://github.com/YoWenhow/eros-native/releases/tag/build383) · [侧载源](https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json)
 
 ## 手动更新条目
 
