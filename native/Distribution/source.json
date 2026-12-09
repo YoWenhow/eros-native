@@ -13,13 +13,13 @@
       "versions": [
         {
           "version": "0.60",
-          "buildVersion": "382",
-          "date": "2026-12-09T06:23:34Z",
-          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build382/ErosNative-0.60-Build382-unsigned.ipa",
-          "size": 35250627,
+          "buildVersion": "383",
+          "date": "2026-12-09T08:27:36Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build383/ErosNative-0.60-Build383-unsigned.ipa",
+          "size": 38822591,
           "minOSVersion": "27.0",
-          "sha256": "08e72db3f0dd00c320a4271eb3ad75edf43913151a025b70c6b857fac91db0d3",
-          "localizedDescription": "## 更新内容\n\n- 搜索可按日期或偏移定位，也可从系统相册选图发起图片搜索。\n- 快速搜索支持保存当前关键词与筛选条件、输入候选提示，以及在当前结果页切换预设。\n- 优化搜索菜单、历史分隔线和详情返回时的搜索框状态。\n- 详情和阅读器支持屏蔽相似图片，详情长按缩略图时只预览图片，更新屏蔽规则时只替换命中的缩略图。\n- 我的标签保存成功后自动关闭编辑面板，右上菜单提供选择和批量操作，标签集和标签行菜单使用应用强调色。\n- 画廊信息改用可向下关闭的大弹窗，字段值使用应用强调色。\n- 改善资料库从画廊详情返回后标题叠在首项封面上的问题，并移除列表中重新显示本地屏蔽命中项的入口。"
+          "sha256": "1fab9e7220da5ea889060d4b40ddfc30c34dde984674e468e8737268da53b91b",
+          "localizedDescription": "## 更新内容\n\n- 在「应用设置 → 高级」的「读取剪贴板」下方新增「清理剪贴板」，默认关闭。开启后，从剪贴板提示打开的画廊详情加载成功时清空剪贴板，保留等待期间新复制的内容。"
         },
         {
           "version": "0.50",
@@ -61,10 +61,10 @@
       "subtitle": "Eros FE 的 iPhone 原生客户端",
       "category": "entertainment",
       "version": "0.60",
-      "versionDate": "2026-12-09T06:23:34Z",
-      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build382/ErosNative-0.60-Build382-unsigned.ipa",
-      "size": 35250627,
-      "versionDescription": "## 更新内容\n\n- 搜索可按日期或偏移定位，也可从系统相册选图发起图片搜索。\n- 快速搜索支持保存当前关键词与筛选条件、输入候选提示，以及在当前结果页切换预设。\n- 优化搜索菜单、历史分隔线和详情返回时的搜索框状态。\n- 详情和阅读器支持屏蔽相似图片，详情长按缩略图时只预览图片，更新屏蔽规则时只替换命中的缩略图。\n- 我的标签保存成功后自动关闭编辑面板，右上菜单提供选择和批量操作，标签集和标签行菜单使用应用强调色。\n- 画廊信息改用可向下关闭的大弹窗，字段值使用应用强调色。\n- 改善资料库从画廊详情返回后标题叠在首项封面上的问题，并移除列表中重新显示本地屏蔽命中项的入口。"
+      "versionDate": "2026-12-09T08:27:36Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build383/ErosNative-0.60-Build383-unsigned.ipa",
+      "size": 38822591,
+      "versionDescription": "## 更新内容\n\n- 在「应用设置 → 高级」的「读取剪贴板」下方新增「清理剪贴板」，默认关闭。开启后，从剪贴板提示打开的画廊详情加载成功时清空剪贴板，保留等待期间新复制的内容。"
     }
   ],
   "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",
