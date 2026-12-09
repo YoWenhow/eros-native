@@ -16,7 +16,7 @@ extension OnlineRoute {
 }
 
 struct GalleryDetailRoute: Hashable {
-    let id = UUID()
+    let id: UUID
     let reference: GalleryReference
     let scope: SessionScope
     let source: DetailTransitionSource?
@@ -30,7 +30,9 @@ struct GalleryDetailRoute: Hashable {
          summary: GallerySummary? = nil, download: DownloadLibraryItem? = nil,
          waitsForInitialJapaneseTitle: Bool = false,
          prepareNavigation: (@MainActor @Sendable () -> Void)? = nil,
-         detailReadback: (@MainActor @Sendable (GalleryDetail) -> Void)? = nil) {
+         detailReadback: (@MainActor @Sendable (GalleryDetail) -> Void)? = nil,
+         id: UUID = UUID()) {
+        self.id = id
         self.reference = reference
         self.scope = scope
         self.source = source

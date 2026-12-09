@@ -102,6 +102,9 @@ struct AppPreferencesView: View {
             }
             Section("高级") {
                 Toggle("读取剪贴板", isOn: $preferences.value.readsClipboard)
+                Toggle("清理剪贴板", isOn: $preferences.value.clearsClipboardAfterOpening)
+                    .disabled(!preferences.value.readsClipboard)
+                    .accessibilityHint("从剪贴板打开的画廊成功加载后，清空剪贴板。")
                 Toggle("单点网站收藏", isOn: $preferences.value.quickWebsiteFavorite)
                 Toggle("优先使用 120 Hz", isOn: $preferences.value.prefer120Hz)
                 Toggle("自动加载下一页", isOn: $preferences.value.automaticallyLoadsNextPage)

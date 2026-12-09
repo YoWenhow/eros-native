@@ -278,8 +278,9 @@ struct NativeTabShell: View {
             ClipboardQuickHint(candidates:foregroundClipboard.candidates,ready:online.canRequestNetwork && !linkOpeners[selectedTab].busy) {candidate in
                 guard preferences.value.readsClipboard, !readingPage, !privacy.locked, online.canRequestNetwork,
                       !linkOpeners[selectedTab].busy,
-                      let target=foregroundClipboard.take(candidate) else{return}
-                linkOpeners[selectedTab].open(target)
+                      let selection = foregroundClipboard.take(candidate) else { return }
+                let changeCount = preferences.value.clearsClipboardAfterOpening ? selection.changeCount : nil
+                linkOpeners[selectedTab].open(selection.target, clipboardChangeCount: changeCount)
             } close:{foregroundClipboard.suppress()}
         )
     }

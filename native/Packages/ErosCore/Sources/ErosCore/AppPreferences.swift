@@ -31,6 +31,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var tagTranslationDisplay: TagTranslationDisplayMode = .original
     public var updatesTagTranslationOnLaunch = false
     public var readsClipboard = true
+    public var clearsClipboardAfterOpening = false
     public var quickWebsiteFavorite = false
     public var readerLayout = ReaderLayoutPreferences()
     public private(set) var readerPrefetchPages = 2
@@ -39,6 +40,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         case theme, appAccent, rightToLeft, vertical, cacheMiB, downloadConcurrency, readerLayout, tagTranslationDisplay
         case readerPrefetchPages, galleryTitleStyle, showsGallerySubtitle, updatesTagTranslationOnLaunch
         case downloadPagesPerGallery, archiveDownloadConcurrency, archiveDownloadThreads, automaticallyLoadsNextPage
+        case clearsClipboardAfterOpening
         case readsClipboard, quickWebsiteFavorite, prefer120Hz, galleryListLayout, showsGalleryTags, keepsScreenAwake, detectsWebtoon
     }
     public init(from decoder: any Decoder) throws {
@@ -63,6 +65,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         tagTranslationDisplay = try c.decodeIfPresent(TagTranslationDisplayMode.self, forKey: .tagTranslationDisplay) ?? .original
         updatesTagTranslationOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .updatesTagTranslationOnLaunch) ?? false
         readsClipboard = try c.decodeIfPresent(Bool.self, forKey: .readsClipboard) ?? true
+        clearsClipboardAfterOpening = try c.decodeIfPresent(Bool.self, forKey: .clearsClipboardAfterOpening) ?? false
         quickWebsiteFavorite = try c.decodeIfPresent(Bool.self, forKey: .quickWebsiteFavorite) ?? false
         readerLayout = try c.decodeIfPresent(ReaderLayoutPreferences.self, forKey: .readerLayout) ?? ReaderLayoutPreferences()
         if c.contains(.readerPrefetchPages) {

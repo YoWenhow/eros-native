@@ -12,7 +12,13 @@ import ErosSession
         if board.hasStrings {value=board.string}
         else if board.hasURLs {value=board.url?.absoluteString}
         else {value=nil}
-        return ClipboardLinkSnapshot(text:value,changed:board.changeCount != before)
+        return ClipboardLinkSnapshot(text: value, changed: board.changeCount != before, changeCount: before)
+    }
+
+    func clear(ifUnchanged changeCount: Int) {
+        let board = UIPasteboard.general
+        guard board.changeCount == changeCount else { return }
+        board.items = []
     }
 }
 /// Each entrance owns navigation from its visible source page and Tab.
@@ -20,6 +26,7 @@ import ErosSession
     private struct Intent {
         let logID = UUID()
         let target: ExternalLinkTarget
+        let clipboardChangeCount: Int?
         let scope: SessionScope
         let ticket: NavigationIntentGate.Ticket
     }
@@ -65,7 +72,7 @@ import ErosSession
         }
     }
 
-    func open(_ target: ExternalLinkTarget) {
+    func open(_ target: ExternalLinkTarget, clipboardChangeCount: Int? = nil) {
         guard !busy, !PrivacyController.shared.locked else { return }
         cancel()
         guard let scope = online.state?.scope, online.canRequestNetwork,
@@ -73,7 +80,7 @@ import ErosSession
             message = "当前会话尚未准备好，请完成验证后重试。"
             return
         }
-        let intent = Intent(target: target, scope: scope, ticket: ticket)
+        let intent = Intent(target: target, clipboardChangeCount: clipboardChangeCount, scope: scope, ticket: ticket)
         self.intent = intent
         launch(intent)
     }
@@ -93,7 +100,11 @@ import ErosSession
     private func launch(_ intent: Intent) {
         let started = coordinator.start(resolve: { try await self.resolve(intent) },
             current: { self.current(intent) }, commit: { request in
-                let route = GalleryDetailRoute(reference: request.reference, scope: request.scope)
+                let routeID = UUID()
+                let readback = self.clipboardReadback(changeCount: intent.clipboardChangeCount,
+                    routeID: routeID, scope: request.scope)
+                let route = GalleryDetailRoute(reference: request.reference, scope: request.scope,
+                    detailReadback: readback, id: routeID)
                 let finished = self.navigation.finish(intent.ticket, scope: intent.scope, route: .detail(route), context: nil)
                 AppLog.shared.scheduleOperation(area: "galleryLink", phase: "resolve",
                     outcome: finished ? .succeeded : .cancelled, request: intent.logID)
@@ -105,6 +116,22 @@ import ErosSession
                 self.message = "无法打开链接，请检查当前站点权限和网络后重试。原页面已保留。"
             })
         if started { message = nil }
+    }
+
+    private func clipboardReadback(changeCount: Int?, routeID: UUID, scope: SessionScope)
+        -> (@MainActor @Sendable (GalleryDetail) -> Void)? {
+        guard let changeCount else { return nil }
+        var pending = true
+        return { [weak self] _ in
+            guard pending else { return }
+            pending = false
+            let preferences = PreferencesStore.shared.value
+            guard let self, preferences.readsClipboard, preferences.clearsClipboardAfterOpening,
+                  UIApplication.shared.applicationState == .active, !PrivacyController.shared.locked,
+                  self.online.state?.scope == scope, self.navigation.selectedTab == self.tab,
+                  self.navigation.reader == nil, self.navigation.paths[self.tab].last?.tabPageID == routeID else { return }
+            NativeClipboardProvider().clear(ifUnchanged: changeCount)
+        }
     }
 
     private func resolve(_ intent: Intent) async throws -> GalleryRequest {

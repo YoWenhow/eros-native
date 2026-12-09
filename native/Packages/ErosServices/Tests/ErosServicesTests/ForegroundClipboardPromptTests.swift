@@ -5,8 +5,17 @@ import ErosServices
 @MainActor private final class ForegroundProvider:ClipboardLinkProvider {
     var reads=0
     let text:String?
-    init(_ text:String?) {self.text=text}
-    func snapshot() async -> ClipboardLinkSnapshot {reads+=1;return ClipboardLinkSnapshot(text:text)}
+    let changeCount: Int?
+
+    init(_ text: String?, changeCount: Int? = nil) {
+        self.text = text
+        self.changeCount = changeCount
+    }
+
+    func snapshot() async -> ClipboardLinkSnapshot {
+        reads += 1
+        return ClipboardLinkSnapshot(text: text, changeCount: changeCount)
+    }
 }
 @MainActor private final class DelayedForegroundProvider:ClipboardLinkProvider {
     var reads=0
@@ -165,11 +174,13 @@ private struct FailingForegroundClock:ErosCore.Clock {
         XCTAssertEqual(model.candidates.first?.url.absoluteString,link);model.suppress()
     }
     func testDismissOwnerInvalidationAndTakeDoNotCreateExtraRead() async throws {
-        let provider=ForegroundProvider(link),model=ForegroundClipboardPrompt()
+        let provider = ForegroundProvider(link, changeCount: 42), model = ForegroundClipboardPrompt()
         model.phase(.active,provider:provider,allowsPresentation:{true})
         await until{!model.checking}
         let candidate=try XCTUnwrap(model.candidates.first)
-        XCTAssertEqual(model.take(candidate),candidate.target)
+        let selection = try XCTUnwrap(model.take(candidate))
+        XCTAssertEqual(selection.target, candidate.target)
+        XCTAssertEqual(selection.changeCount, 42)
         XCTAssertNil(model.take(candidate));XCTAssertTrue(model.candidates.isEmpty)
         model.phase(.active,provider:provider,allowsPresentation:{true})
         XCTAssertEqual(provider.reads,1)

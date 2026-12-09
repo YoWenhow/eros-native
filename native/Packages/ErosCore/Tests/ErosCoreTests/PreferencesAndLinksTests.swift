@@ -24,14 +24,17 @@ final class PreferencesAndLinksTests: XCTestCase {
         let old = Data(#"{"theme":"system","rightToLeft":true,"vertical":false,"cacheMiB":128,"downloadConcurrency":2}"#.utf8)
         var preferences = try JSONDecoder().decode(AppPreferences.self, from: old)
         XCTAssertTrue(preferences.readsClipboard)
+        XCTAssertFalse(preferences.clearsClipboardAfterOpening)
         XCTAssertFalse(preferences.quickWebsiteFavorite)
         XCTAssertTrue(preferences.automaticallyLoadsNextPage)
         preferences.automaticallyLoadsNextPage = false
         preferences.readsClipboard = false
+        preferences.clearsClipboardAfterOpening = true
         preferences.quickWebsiteFavorite = true
         let reloaded = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(preferences))
         XCTAssertEqual(reloaded, preferences)
         XCTAssertFalse(reloaded.readsClipboard)
+        XCTAssertTrue(reloaded.clearsClipboardAfterOpening)
         XCTAssertTrue(reloaded.quickWebsiteFavorite)
         XCTAssertFalse(reloaded.automaticallyLoadsNextPage)
         var enabled = reloaded

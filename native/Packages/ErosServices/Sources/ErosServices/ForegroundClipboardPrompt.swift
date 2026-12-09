@@ -8,6 +8,7 @@ public enum ClipboardAppPhase:Sendable {case active,inactive,background}
 @MainActor @Observable public final class ForegroundClipboardPrompt {
     public private(set) var checking=false
     public private(set) var candidates:[GalleryLinkCandidate]=[]
+    @ObservationIgnored private var snapshotChangeCount: Int?
     @ObservationIgnored private var foreground=false
     @ObservationIgnored private var epoch=UUID()
     @ObservationIgnored private var reading:Task<Void,Never>?
@@ -30,10 +31,11 @@ public enum ClipboardAppPhase:Sendable {case active,inactive,background}
                 defer {if epoch==token {reading=nil;checking=false}}
                 guard !Task.isCancelled, epoch == token, isReadEnabled() else { return }
                 do {
-                    let values=try await ClipboardLinkReader().read(provider:provider)
+                    let snapshot = try await ClipboardLinkReader().readSnapshot(provider: provider)
                     try Task.checkCancellation()
                     guard foreground, epoch == token, isReadEnabled(), allowsPresentation() else { return }
-                    candidates=values
+                    snapshotChangeCount = snapshot.changeCount
+                    candidates = snapshot.candidates
                     expiry=Task {
                         do {
                             try await clock.sleep(seconds:10)
@@ -48,10 +50,13 @@ public enum ClipboardAppPhase:Sendable {case active,inactive,background}
     /// Hide/invalidate without creating another read opportunity in the current foreground session.
     public func suppress() {
         epoch=UUID();reading?.cancel();reading=nil;expiry?.cancel();expiry=nil;candidates=[];checking=false
+        snapshotChangeCount = nil
     }
-    public func take(_ candidate:GalleryLinkCandidate) -> ExternalLinkTarget? {
-        guard candidates.contains(candidate) else{return nil}
-        let target=candidate.target;suppress();return target
+    public func take(_ candidate: GalleryLinkCandidate) -> (target: ExternalLinkTarget, changeCount: Int?)? {
+        guard candidates.contains(candidate) else { return nil }
+        let changeCount = snapshotChangeCount
+        suppress()
+        return (candidate.target, changeCount)
     }
 }
 /// Distinct presentations avoid old reader disappearance clearing a newer reader or another Tab.
