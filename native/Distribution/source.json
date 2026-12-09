@@ -12,6 +12,16 @@
       "iconURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Resources/AppIcon.png",
       "versions": [
         {
+          "version": "0.60",
+          "buildVersion": "382",
+          "date": "2026-12-09T06:23:34Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build382/ErosNative-0.60-Build382-unsigned.ipa",
+          "size": 35250627,
+          "minOSVersion": "27.0",
+          "sha256": "08e72db3f0dd00c320a4271eb3ad75edf43913151a025b70c6b857fac91db0d3",
+          "localizedDescription": "## 更新内容\n\n- 搜索可按日期或偏移定位，也可从系统相册选图发起图片搜索。\n- 快速搜索支持保存当前关键词与筛选条件、输入候选提示，以及在当前结果页切换预设。\n- 优化搜索菜单、历史分隔线和详情返回时的搜索框状态。\n- 详情和阅读器支持屏蔽相似图片，详情长按缩略图时只预览图片，更新屏蔽规则时只替换命中的缩略图。\n- 我的标签保存成功后自动关闭编辑面板，右上菜单提供选择和批量操作，标签集和标签行菜单使用应用强调色。\n- 画廊信息改用可向下关闭的大弹窗，字段值使用应用强调色。\n- 改善资料库从画廊详情返回后标题叠在首项封面上的问题，并移除列表中重新显示本地屏蔽命中项的入口。"
+        },
+        {
           "version": "0.50",
           "buildVersion": "359",
           "date": "2026-12-08T03:28:14Z",
@@ -50,11 +60,11 @@
       },
       "subtitle": "Eros FE 的 iPhone 原生客户端",
       "category": "entertainment",
-      "version": "0.50",
-      "versionDate": "2026-12-08T03:28:14Z",
-      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build359/ErosNative-0.50-Build359-unsigned.ipa",
-      "size": 34310639,
-      "versionDescription": "## 更新内容\n\n- 资料库、搜索、收藏、历史和下载列表进入详情时，使用封面缩放转场，改善快速返回时动效丢失及页面顶部露出底层内容的问题。\n- 「打开已有下载」和「历史保留副本」改用系统默认转场。"
+      "version": "0.60",
+      "versionDate": "2026-12-09T06:23:34Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build382/ErosNative-0.60-Build382-unsigned.ipa",
+      "size": 35250627,
+      "versionDescription": "## 更新内容\n\n- 搜索可按日期或偏移定位，也可从系统相册选图发起图片搜索。\n- 快速搜索支持保存当前关键词与筛选条件、输入候选提示，以及在当前结果页切换预设。\n- 优化搜索菜单、历史分隔线和详情返回时的搜索框状态。\n- 详情和阅读器支持屏蔽相似图片，详情长按缩略图时只预览图片，更新屏蔽规则时只替换命中的缩略图。\n- 我的标签保存成功后自动关闭编辑面板，右上菜单提供选择和批量操作，标签集和标签行菜单使用应用强调色。\n- 画廊信息改用可向下关闭的大弹窗，字段值使用应用强调色。\n- 改善资料库从画廊详情返回后标题叠在首项封面上的问题，并移除列表中重新显示本地屏蔽命中项的入口。"
     }
   ],
   "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",

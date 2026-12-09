@@ -8,7 +8,7 @@
 
 ```sh
 python3 native/Distribution/update_source.py \
-  --release /path/release.json /path/ErosNative-0.50-Build359-unsigned.ipa /path/SHA256SUMS --write
+  --release /path/release.json /path/ErosNative-0.60-Build382-unsigned.ipa /path/SHA256SUMS --write
 ```
 
 省略 `--write` 可核对现有软件源。多个发行可重复传入 `--release`。脚本核对公开仓、正式发行状态、资产 URL、字节数、发行摘要、校验文件和 IPA 身份。每个短版本只保留最高 Build 的正式发行，较早的不同短版本继续保留。历史包显示各自 IPA 的实际短版本和 Build。脚本从公开发行说明读取版本简介，并用最新已核验版本生成应用级的版本、日期、下载地址、文件大小和可选的版本简介，兼容仍读取这些字段的客户端。
