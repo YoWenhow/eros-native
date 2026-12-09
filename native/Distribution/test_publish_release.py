@@ -15,10 +15,13 @@ class PublishReleaseTests(unittest.TestCase):
             draft_url = asset_url("383", ipa.name).replace("/build383/", "/untagged-example/")
             asset = {"name": ipa.name, "size": ipa.stat().st_size, "digest": "sha256:" + digest(ipa),
                      "browser_download_url": draft_url}
-            draft = {"draft": True, "assets": [asset]}
+            draft_url_page = "https://github.com/YoWenhow/eros-native/releases/tag/untagged-example"
+            draft = {"draft": True, "html_url": draft_url_page, "assets": [asset]}
             self.assertEqual(verify_assets(draft, [ipa], "383"), [])
             preview = preview_release(draft, "383")
             self.assertFalse(preview["draft"])
+            self.assertEqual(preview["html_url"], "https://github.com/YoWenhow/eros-native/releases/tag/build383")
+            self.assertEqual(draft["html_url"], draft_url_page)
             self.assertEqual(preview["assets"][0]["browser_download_url"], asset_url("383", ipa.name))
             self.assertEqual(draft["assets"][0]["browser_download_url"], draft_url)
             self.assertEqual(verify_assets(preview, [ipa], "383"), [])

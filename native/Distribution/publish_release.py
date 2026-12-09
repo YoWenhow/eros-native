@@ -55,6 +55,7 @@ def preview_release(release, build):
     # GitHub may assign untagged download URLs to draft assets.
     return release | {
         "draft": False,
+        "html_url": f"https://github.com/{REPO}/releases/tag/build{build}",
         "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "assets": [asset | {"browser_download_url": asset_url(build, asset["name"])} for asset in release["assets"]],
     }
@@ -237,8 +238,12 @@ def publish(artifact, version, build, commit):
             gh("release", "edit", tag, "--repo", REPO, "--draft=false",
                "--latest" if latest_build == build else "--latest=false")
             release_id = release["id"]
-            release = wait_for_release(lambda: release_by_id(release_id), lambda item: not item["draft"],
-                                       "Published release is not visible")
+            release = wait_for_release(
+                lambda: release_by_id(release_id),
+                lambda item: not item["draft"] and item["html_url"] == preview["html_url"] and
+                all(asset["browser_download_url"] == asset_url(build, asset["name"]) for asset in item["assets"]),
+                "Published release and its download addresses are not visible",
+            )
 
         require(release and not release["draft"] and not release["prerelease"], "Release is not published")
         verify_assets(release, files, build)
