@@ -36,6 +36,7 @@ public struct SessionCookie: Codable, Equatable, Sendable, CustomStringConvertib
     private func applies(to url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443,
               let host = url.host?.lowercased(), (Self.allowedHosts.contains(host) ||
+                url == ImageSearchEndpoint.uploadURL(for: .eh) || url == ImageSearchEndpoint.uploadURL(for: .ex) ||
                 (url.path == "/api.php" && url.query == nil && url.fragment == nil && ["api.e-hentai.org", "s.exhentai.org"].contains(host))),
               (host == domain || (!hostOnly && host.hasSuffix("." + domain))) else { return false }
         let target = url.path.isEmpty ? "/" : url.path

@@ -20,13 +20,11 @@ struct OnlineHistoryView: View {
             scope: scope, repository: services.galleries, metadataNetworkAvailable: nil))
     }
     @ObservedObject private var rules = LocalRulesCatalog.shared
-    @State private var showHidden = false
     var body: some View {
-        let hiddenCount = history.items.filter { item in rules.decision(item.summary, account: history.scope.storage.accountID).hidden }.count
-        let visibleItems = history.items.filter { showHidden || !rules.decision($0.summary, account: history.scope.storage.accountID).hidden }
+        let visibleItems = history.items.filter { !rules.decision($0.summary, account: history.scope.storage.accountID).hidden }
         let rowStatuses = galleryDownloads.rowStatuses(scope: history.scope)
         GalleryCollectionList(source: history.scope) { presentation, viewport in
-            LocalRuleListHeader(account: history.scope.storage.accountID, hidden: hiddenCount, showHidden: $showHidden)
+            LocalRuleListHeader(account: history.scope.storage.accountID)
             if galleryDownloads.isUnavailable(scope: history.scope) {
                 GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).background(NativeMainScrollAnchor())
             }

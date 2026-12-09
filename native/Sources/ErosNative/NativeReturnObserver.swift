@@ -7,20 +7,24 @@ struct NativeReturnObserver: UIViewControllerRepresentable {
     let route: OnlineRoute
     let navigation: NativeNavigationModel
     let tab: Int
+    var searchNavigation: NativeSearchPage.Navigation? = nil
     func makeUIViewController(context: Context) -> Controller {
-        Controller(route: route, navigation: navigation, tab: tab)
+        Controller(route: route, navigation: navigation, tab: tab, searchNavigation: searchNavigation)
     }
     func updateUIViewController(_ controller: Controller, context: Context) { controller.observe() }
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) { controller.invalidate() }
     @MainActor final class Controller: UIViewController {
         let route: OnlineRoute
         weak var navigation: NativeNavigationModel?
+        weak var searchNavigation: NativeSearchPage.Navigation?
         let tabIndex: Int
         private var sourceDepth: Int?
         private var ticket: UUID?
         private weak var observed: AnyObject?
-        init(route: OnlineRoute, navigation: NativeNavigationModel, tab: Int) {
+        init(route: OnlineRoute, navigation: NativeNavigationModel, tab: Int,
+             searchNavigation: NativeSearchPage.Navigation?) {
             self.route = route; self.navigation = navigation; self.tabIndex = tab
+            self.searchNavigation = searchNavigation
             super.init(nibName: nil, bundle: nil)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -56,7 +60,9 @@ struct NativeReturnObserver: UIViewControllerRepresentable {
             observed = transition as AnyObject
             let wasInteractive = page.owner.view.isUserInteractionEnabled
             let currentTab = tabIndex
-            let decide: (UIViewControllerTransitionCoordinatorContext) -> Void = { [weak navigation, weak owner = page.owner, weak other] context in
+            let searchNavigation = self.searchNavigation
+            let decide: (UIViewControllerTransitionCoordinatorContext) -> Void = {
+                [weak navigation, weak searchNavigation, weak owner = page.owner, weak other] context in
                 guard let navigation else { return }
                 let destination = context.viewController(forKey: context.isCancelled ? .from : .to)
                 #if DEBUG
@@ -65,6 +71,9 @@ struct NativeReturnObserver: UIViewControllerRepresentable {
                 #endif
                 if destination === other {
                     if navigation.commitNativeReturn(ticket, tab: currentTab) {
+                        if let owner {
+                            searchNavigation?.retireSearchPresentation(on: owner)
+                        }
                         owner?.view.isUserInteractionEnabled = false
                     }
                 }

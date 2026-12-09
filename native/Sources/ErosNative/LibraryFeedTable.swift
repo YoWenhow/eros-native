@@ -47,7 +47,7 @@ struct LibraryFeedRow: Identifiable, Equatable {
     enum Value: Equatable {
         case empty
         case error(AppError, busy: Bool)
-        case rules(AccountID, hidden: Int, revealed: Bool, error: String?)
+        case rules(AccountID, error: String)
         case rulesLoading
         case titlesLoading
         case downloadUnavailable
@@ -65,6 +65,14 @@ struct LibraryFeedRow: Identifiable, Equatable {
 enum GalleryFeedPresentation: Equatable {
     case list
     case mosaic(GalleryMosaicStyle, columns: Int)
+
+    init(layout: GalleryListLayout, compact: Bool) {
+        if let style = GalleryMosaicStyle(layout) {
+            self = .mosaic(style, columns: compact ? 6 : 3)
+        } else {
+            self = .list
+        }
+    }
 }
 
 @MainActor final class GalleryFeedViewport {
@@ -140,6 +148,10 @@ enum GalleryFeedPresentation: Equatable {
             anchor = candidate
         }
         return anchor
+    }
+
+    func firstVisibleGallery(in presentation: GalleryFeedPresentation) -> GalleryKey? {
+        visibleAnchor(in: presentation, requiresScroll: false)?.key
     }
 
     func prepareDetailReturn(in presentation: GalleryFeedPresentation, excluding excluded: GalleryKey? = nil) {
@@ -419,7 +431,17 @@ private struct LibraryFeedHostedRow: View {
               let owner = navigationScrollOwner, owner.navigationController?.topViewController === owner,
               viewIfLoaded?.window != nil else { return }
         if let current = owner.transitionCoordinator, current !== completing { return }
-        navigationViewport?.restorationRequested = true
+        if !saved.restorationRequested {
+            let needsTitleScrollUpdate = table.contentInset.top < saved.contentInset.top - 0.5
+            navigationViewport?.restorationRequested = true
+            UIView.performWithoutAnimation {
+                maintainNavigationViewport()
+                if needsTitleScrollUpdate {
+                    refreshRestoredTitle(in: owner.navigationController?.navigationBar)
+                    maintainNavigationViewport()
+                }
+            }
+        }
         scheduleNavigationViewportRestoration()
     }
     private func scheduleNavigationViewportRestoration() {
@@ -444,6 +466,29 @@ private struct LibraryFeedHostedRow: View {
             #endif
         }
     }
+    private func refreshRestoredTitle(in bar: UINavigationBar?) {
+        guard let bar, !table.isTracking, !table.isDragging else { return }
+        let offset = table.contentOffset
+        let step = 1 / max(1, table.traitCollection.displayScale)
+        let inset = table.adjustedContentInset
+        let lower = -inset.top
+        let upper = max(lower, table.contentSize.height - table.bounds.height + inset.bottom)
+        let nearbyY = offset.y + step <= upper ? offset.y + step : offset.y - step
+        guard nearbyY >= lower, nearbyY <= upper else { return }
+        // Reevaluate the title before waiting for UIKit's inset to settle.
+        // Restore the exact offset before this layout pass can be displayed.
+        updatingNavigationViewport = true
+        defer { updatingNavigationViewport = false }
+        table.setContentOffset(CGPoint(x: offset.x, y: nearbyY), animated: false)
+        bar.layoutIfNeeded()
+        table.setContentOffset(offset, animated: false)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        #if DEBUG
+        NativeUITrace.shared.event("library.viewport.refreshTitle", ["y": table.contentOffset.y])
+        #endif
+    }
+
     private func automaticInsetsMatch(_ saved: NavigationViewport) -> Bool {
         let current = table.adjustedContentInset, base = table.contentInset
         return abs(current.top - base.top - saved.adjustedInset.top + saved.contentInset.top) < 0.5
@@ -566,7 +611,10 @@ private struct LibraryFeedHostedRow: View {
             left: table.adjustedContentInset.left - table.contentInset.left,
             bottom: table.adjustedContentInset.bottom - table.contentInset.bottom,
             right: table.adjustedContentInset.right - table.contentInset.right)
-        let needed = UIEdgeInsets(top: saved.adjustedInset.top - automatic.top,
+        // Hold the visual inset during Zoom. Once back, restore the base
+        // inset before waiting for UIKit to settle the large title.
+        let needed = saved.restorationRequested ? saved.contentInset : UIEdgeInsets(
+            top: saved.adjustedInset.top - automatic.top,
             left: saved.adjustedInset.left - automatic.left,
             bottom: saved.adjustedInset.bottom - automatic.bottom,
             right: saved.adjustedInset.right - automatic.right)
@@ -775,8 +823,16 @@ private struct LibraryFeedHostedRow: View {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         // The user's drag takes over from the saved navigation viewport.
+        let savedInset = navigationViewport?.contentInset
         navigationViewport = nil
         scheduledViewportRestore = nil
+        if let savedInset, table.contentInset != savedInset {
+            let offset = table.contentOffset
+            UIView.performWithoutAnimation {
+                table.contentInset = savedInset
+                if table.contentOffset != offset { table.setContentOffset(offset, animated: false) }
+            }
+        }
         input?.galleryViewport.discardRestore()
 
         if let pending = pendingScroll {

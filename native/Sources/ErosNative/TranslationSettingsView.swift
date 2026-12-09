@@ -5,7 +5,8 @@ import ErosServices
 
 @MainActor final class TranslationSettingsModel: ObservableObject {
     static let shared = TranslationSettingsModel()
-    @Published private(set) var installed: TranslationInstallation?
+    @Published private var categorySnapshot: TranslationReadSnapshot?
+    var installed: TranslationInstallation? { categorySnapshot?.installation }
     @Published private(set) var candidate: TranslationManifest?
     @Published private(set) var busy = false
     @Published private(set) var message: String?
@@ -23,7 +24,7 @@ import ErosServices
         automaticOperation = false
         self.storage = storage
         service = nil
-        installed = nil
+        categorySnapshot = nil
         candidate = nil
         busy = false
         message = nil
@@ -58,9 +59,17 @@ import ErosServices
         try requireCurrentStorage(storage)
         guard let service else { return }
         let previous = installed
-        let installation = try await service.store.installation()
+        let snapshot = try await service.store.snapshot(for: TagTranslationPresentation.categoryKeys)
+        try Task.checkCancellation()
         try requireCurrentStorage(storage)
-        if installed == previous { installed = installation }
+        guard installed == previous else { return }
+        if snapshot.installation != installed || snapshot.entries != categorySnapshot?.entries {
+            categorySnapshot = snapshot
+        }
+    }
+
+    func categoryTranslation(_ category: String) -> String? {
+        TagTranslationPresentation.categoryKey(category).flatMap { categorySnapshot?.entries[$0]?.localizedText }
     }
 
     func lookup(_ keys: [TagTranslationKey]) async -> TranslationReadSnapshot? {

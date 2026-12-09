@@ -9,13 +9,13 @@ import ErosCore
         let old = "native.search.history.v1." + scope.accountID.value.uuidString + "." + scope.site.rawValue
         return defaults.stringArray(forKey: old) ?? []
     }
-    public func load(scope: StorageScope) -> [String] {
+    public func load(scope: StorageScope, migrateLegacy: Bool = true) -> [String] {
         let key = key(scope.accountID)
         if let saved = defaults.stringArray(forKey: key) { return Array(saved.prefix(50)) }
         let other = StorageScope(accountID: scope.accountID, site: scope.site == .eh ? .ex : .eh)
         var seen = Set<String>()
         let merged = Array((legacy(scope) + legacy(other)).filter { seen.insert($0).inserted }.prefix(50))
-        defaults.set(merged, forKey: key)
+        if migrateLegacy { defaults.set(merged, forKey: key) }
         return merged
     }
     public func record(_ terms:String,scope:StorageScope) {

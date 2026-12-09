@@ -291,6 +291,48 @@ private actor SearchRepository: GalleryRepository {
 
 @MainActor
 struct QuickSearchReplayTests {
+    @Test func replayOnAnExistingResultRejectsAnOldPageAndPreservesDefaults() async throws {
+        let suite = "p6-05-replay-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = StorageScope(accountID: AccountID(UUID()), site: .eh)
+        let scope = SessionScope(storage: storage, generation: 1)
+        let staleScope = SessionScope(storage: storage, generation: 0)
+        let preferences = SearchFilterPreferences(defaults: defaults)
+        let initial = try SearchFilterSelection(query: GalleryQuery(excludedCategories: ["Misc"]))
+        try preferences.save(initial, scope: storage)
+        let history = SearchHistoryStore(defaults: defaults)
+        let repo = SearchRepository()
+        let result = SearchViewModel(repository: repo, preferences: preferences, history: history)
+        result.startResults(terms: "old search", scope: scope, filters: initial)
+        await result.refresh(scope: scope)
+        let original = result.submissionID
+        await repo.block()
+        let late = Task { await result.results.loadMore() }
+        while !(await repo.waiting()) { await Task.yield() }
+
+        let preset = try QuickSearchPreset(terms: "title:\"new search\" +", filters: SearchFilterSelection())
+        #expect(throws: AppError.scopeMismatch) { try result.replay(preset, scope: staleScope) }
+        #expect(result.submissionID == original)
+        let next = try result.replay(preset, scope: scope)
+        #expect(next != original)
+        result.startResults(terms: "old search", scope: scope, filters: initial)
+        #expect(result.submissionID == next)
+        await result.loadResultsIfNeeded(scope: scope, submission: next)
+        await repo.release()
+        await late.value
+
+        #expect(result.appliedFilters.activeCount == 0)
+        #expect(result.results.items.map(\.title) == [preset.terms])
+        #expect(result.results.pagesLoaded == 1)
+        #expect(try preferences.load(scope: storage) == initial)
+        #expect(history.load(scope: storage) == [preset.terms, "old search"])
+        let requests = await repo.requests
+        #expect(requests.count == 3)
+        #expect(requests.last?.query == GalleryQuery(terms: preset.terms))
+        #expect(requests.last?.cursor == nil)
+    }
+
     @Test func replaysSavedSnapshotsOnCurrentSiteAndKeepsOtherSearchState() async throws {
         let suite = "p3-08-replay-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

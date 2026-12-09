@@ -92,8 +92,14 @@ public actor LiveGalleryRepository: GalleryRepository {
         if request.context.scope.storage.site == .ex, case .toplist(let period) = request.query.source {
             page = try await publicToplist(request, period: period)
         } else {
-            let response = try await client.send(builder.list(request), expecting: .html)
+            let http = try builder.list(request)
+            let response = try await client.send(http, expecting: .html)
             try await sessions.checkNetwork(request.context.scope)
+            if request.imageSearch != nil, response.finalURL != http.url,
+               !ImageSearchEndpoint.isCanonicalResultRedirect(from: http.url, to: response.finalURL,
+                                                               scope: request.context.scope, policy: builder.policy) {
+                throw AppError.accessDenied
+            }
             page = try GalleryListParser(policy: builder.policy.parsing).parse(response, context: request.context)
         }
         try await sessions.checkNetwork(request.context.scope)

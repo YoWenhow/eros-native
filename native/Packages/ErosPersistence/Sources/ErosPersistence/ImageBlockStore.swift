@@ -8,6 +8,7 @@ public actor ImageBlockStore {
     private let previews: URL
     private let storageLease: StorageLease?
     private var cleanedPreviews = false
+    private var cachedMatcher: (owner: AccountID, matcher: ImageBlockMatcher)?
     public init(url: URL, storageLease: StorageLease? = nil) throws {
         try storageLease?.check()
         self.storageLease = storageLease
@@ -23,9 +24,30 @@ public actor ImageBlockStore {
             do { try removeOrphanedPreviews(); cleanedPreviews = true }
             catch { /* Retry when the rule store is next listed. */ }
         }
-        return try connection.rows("SELECT payload,id,digest FROM image_blocks WHERE owner=? ORDER BY id", [.text(owner.value.uuidString)]).map {
-            try decode($0, owner: owner)
-        }.sorted { $0.createdAt > $1.createdAt }
+        return try matcher(owner: owner).entries
+    }
+
+    public func matcher(owner: AccountID) throws -> ImageBlockMatcher {
+        try storageLease?.check()
+        try Task.checkCancellation()
+        if let cachedMatcher, cachedMatcher.owner == owner { return cachedMatcher.matcher }
+        let rows = try connection.rows("SELECT payload,id,digest FROM image_blocks WHERE owner=? ORDER BY id",
+                                      [.text(owner.value.uuidString)])
+        let entries = try rows.map { row in
+            try Task.checkCancellation()
+            let entry = try decode(row, owner: owner)
+            #if canImport(CoreGraphics) && canImport(ImageIO)
+            if entry.perceptualHash == nil, let bytes = try? preview(entry, owner: owner),
+               let hash = ImagePerceptualHash(encodedPreview: bytes) {
+                try Task.checkCancellation()
+                return try updatingHash(hash, for: entry)
+            }
+            #endif
+            return entry
+        }
+        let matcher = ImageBlockMatcher(entries)
+        cachedMatcher = (owner, matcher)
+        return matcher
     }
     public func match(digest: String, owner: AccountID) throws -> BlockImageEntry? {
         guard let row = try connection.rows("SELECT payload,id,digest FROM image_blocks WHERE owner=? AND digest=?",
@@ -34,14 +56,34 @@ public actor ImageBlockStore {
     }
     public func insert(_ entry: BlockImageEntry) throws -> BlockImageEntry {
         try Task.checkCancellation()
-        return try connection.transaction {
+        if let hash = entry.perceptualHash,
+           try match(digest: entry.digest, owner: entry.owner) == nil,
+           let duplicate = try matcher(owner: entry.owner).match(.init(perceptualHash: hash), maximumDistance: 0) {
+            return duplicate
+        }
+        let result = try connection.transaction {
             try connection.execute("INSERT INTO image_blocks(owner,digest,id,payload) VALUES (?,?,?,?) ON CONFLICT(owner,digest) DO NOTHING",
                 [.text(entry.owner.value.uuidString), .text(entry.digest), .text(entry.id.uuidString), .blob(try JSONEncoder().encode(entry))])
             try Task.checkCancellation()
-            guard let result = try match(digest: entry.digest, owner: entry.owner) else { throw PersistenceError.corruptRecord }
-            return result
+            guard let stored = try match(digest: entry.digest, owner: entry.owner) else { throw PersistenceError.corruptRecord }
+            if stored.perceptualHash == nil, let hash = entry.perceptualHash {
+                return try updatingHash(hash, for: stored)
+            }
+            return stored
         }
+        cachedMatcher = nil
+        return result
     }
+
+    private func updatingHash(_ hash: ImagePerceptualHash, for entry: BlockImageEntry) throws -> BlockImageEntry {
+        let updated = try BlockImageEntry(id: entry.id, owner: entry.owner, algorithmVersion: entry.algorithmVersion,
+            digest: entry.digest, perceptualHash: hash, note: entry.note, createdAt: entry.createdAt)
+        try connection.execute("UPDATE image_blocks SET payload=? WHERE owner=? AND digest=? AND id=?",
+            [.blob(try JSONEncoder().encode(updated)), .text(entry.owner.value.uuidString),
+             .text(entry.digest), .text(entry.id.uuidString)])
+        return updated
+    }
+
     public func remove(_ entry: BlockImageEntry, owner: AccountID) throws {
         guard entry.owner == owner else { throw AppError.scopeMismatch }
         try Task.checkCancellation()
@@ -54,9 +96,10 @@ public actor ImageBlockStore {
             do { try FileManager.default.removeItem(at: previewURL(entry)) }
             catch CocoaError.fileNoSuchFile {}
         }
+        cachedMatcher = nil
     }
 
-    // Previews are derived from an exact match and held separately from the
+    // Previews are held separately from the
     // portable v1 rules database. A replacement rule never inherits stale bytes.
     public func hasPreview(_ entry: BlockImageEntry, owner: AccountID) throws -> Bool {
         try Task.checkCancellation()
@@ -83,7 +126,7 @@ public actor ImageBlockStore {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         try Task.checkCancellation()
-        return try connection.transaction {
+        let saved = try connection.transaction {
             guard try isCurrent(entry, owner: owner), try previewSize(entry) == nil else { return false }
             let destination = previewURL(entry)
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true,
@@ -97,6 +140,8 @@ public actor ImageBlockStore {
             #endif
             return true
         }
+        if saved && entry.perceptualHash == nil { cachedMatcher = nil }
+        return saved
     }
 
     /// Reopening a restored rule database or returning from an older app can

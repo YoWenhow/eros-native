@@ -256,30 +256,20 @@ struct LocalRuleDetailNotice: View {
 
 struct LocalRuleListHeader: View {
     let account: AccountID
-    let hidden: Int
-    @Binding var showHidden: Bool
     @ObservedObject private var catalog = LocalRulesCatalog.shared
     var body: some View {
-        LocalRuleListHeaderContent(hidden: hidden, revealed: showHidden, error: catalog.errors[account],
-            toggle: { showHidden.toggle() }, retry: { Task { await catalog.load(account, force: true) } })
+        if let error = catalog.errors[account] {
+            LocalRuleListHeaderContent(error: error, retry: { Task { await catalog.load(account, force: true) } })
+        }
     }
 }
 
 struct LocalRuleListHeaderContent: View {
-    let hidden: Int
-    let revealed: Bool
-    let error: String?
-    let toggle: () -> Void
+    let error: String
     let retry: () -> Void
 
     var body: some View {
-        if hidden > 0 {
-            Button(revealed ? "恢复隐藏 \(hidden) 项" : "显示被隐藏 \(hidden) 项", action: toggle)
-                .font(.footnote).listRowBackground(Color.clear).background(NativeMainScrollAnchor())
-        }
-        if let error {
-            Text(error).font(.footnote).foregroundStyle(.red)
-            Button("重试读取规则", action: retry)
-        }
+        Text(error).font(.footnote).foregroundStyle(.red)
+        Button("重试读取规则", action: retry)
     }
 }

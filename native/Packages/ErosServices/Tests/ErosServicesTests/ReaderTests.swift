@@ -8,11 +8,13 @@ import ErosPersistence
 
 private actor ReaderRepository: GalleryRepository {
     var calls = 0
+    var detailCalls = 0
     var fail = false
     var loop = false
     func configure(fail: Bool = false, loop: Bool = false) { self.fail = fail; self.loop = loop }
     func list(request: GalleryListRequest) throws -> PagedResult<GallerySummary> { throw AppError.notFound }
     func detail(request: GalleryRequest) throws -> GalleryDetail {
+        detailCalls += 1
         if fail { throw AppError.transport(code: -1009) }
         return try GalleryDetail(summary: GallerySummary(reference: request.reference, title: "Synthetic reader", pageCount: NonnegativeCount(25)), tags: [])
     }
@@ -20,8 +22,9 @@ private actor ReaderRepository: GalleryRepository {
         calls += 1
         if fail { throw AppError.transport(code: -1009) }
         let batch = Int(request.cursor?.opaque.value ?? "0")!
+        let host = request.reference.key.site == .ex ? "exhentai.org" : "e-hentai.org"
         let items = try (batch * 5..<batch * 5 + 5).map {
-            ReaderPage(reference: request.reference, index: try PageIndex($0), pageURL: URL(string: "https://e-hentai.org/s/synthetic/42-\($0 + 1)")!)
+            ReaderPage(reference: request.reference, index: try PageIndex($0), pageURL: URL(string: "https://\(host)/s/synthetic/42-\($0 + 1)")!)
         }
         let next = loop ? batch : batch + 1
         return try PagedResult(items: items, context: request.context, next: batch < 4 ? PageCursor(context: request.context, opaque: SensitiveText(String(next))) : nil)
@@ -29,10 +32,12 @@ private actor ReaderRepository: GalleryRepository {
 }
 private actor ReaderResolver: ImagePageResolver {
     var reasons: [ImageResolutionReason] = []
+    var pages: [ReaderPage] = []
     var denied = false
     func denyResolution() { denied = true }
     func resolve(request: ImageResolutionRequest) throws -> ResolvedImage {
         reasons.append(request.reason)
+        pages.append(request.page)
         if denied { throw AppError.accessDenied }
         return try ResolvedImage(page: request.page, scope: request.scope, url: URL(string: "https://ehgt.org/synthetic-\(request.page.index.value).png")!, resolvedAt: Date())
     }
@@ -196,10 +201,10 @@ private actor ProgressSessionGate: SessionProvider {
         await child.displayed(index: page)
         let progress = try await database.progress(galleryID: reference().key.galleryID, scope: scope.storage)
         XCTAssertEqual(progress?.index, page)
-        let blockedDigests = try await model.activeImageBlockDigests()
+        let blockedDigests = Set(try await model.activeImageBlockMatcher().entries.map(\.digest))
         XCTAssertTrue(blockedDigests.contains(digest))
         try await child.removeCurrentImageBlock()
-        let remainingDigests = try await model.activeImageBlockDigests()
+        let remainingDigests = Set(try await model.activeImageBlockMatcher().entries.map(\.digest))
         XCTAssertFalse(remainingDigests.contains(digest))
         let restoredAgain = await child.restoreDecoded(index: page, digest: digest)
         XCTAssertTrue(restoredAgain); XCTAssertNil(child.blockedImage)
@@ -210,6 +215,129 @@ private actor ProgressSessionGate: SessionProvider {
         XCTAssertFalse(stale)
         await database.close()
     }
+    func testThumbnailBlockUsesSelectedFileWithoutChangingReadingPosition() async throws {
+        let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
+        let database = try await SQLiteDatabase.open(url: root.appendingPathComponent("db.sqlite"))
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let transport = ReaderTransport()
+        let pipeline = ImagePipeline(resolver: ReaderResolver(), sessions: sessions, cacheRoot: root.appendingPathComponent("images"), transport: transport)
+        let service = ImageBlockService(url: root.appendingPathComponent("rules.sqlite"))
+        let repository = ReaderRepository()
+        let document = ReaderDocument(reference: try reference(), scope: scope, repository: repository)
+        let current = try PageIndex(0)
+        let target = try PageIndex(2)
+        let summary = try GallerySummary(reference: document.reference, title: "Synthetic reader", pageCount: NonnegativeCount(25))
+        let page = ReaderPage(reference: document.reference, index: target,
+                              pageURL: try XCTUnwrap(URL(string: "https://e-hentai.org/s/synthetic/42-3")))
+        let model = ReaderViewModel(document: document, pipeline: pipeline, database: database,
+            sessions: sessions, index: current, imageBlocks: service)
+
+        let expectedBytes = Data("PNGsyntheticsynthetic-2.png".utf8)
+        let preview = Data("PNG-only-preview".utf8)
+        let originalDigest = try await service.digest(expectedBytes)
+        let previewDigest = try await service.digest(preview)
+        let rule = try await model.blockPageImage(page, summary: summary, note: "thumbnail test") { bytes in
+            XCTAssertEqual(bytes, expectedBytes)
+            return (nil, preview)
+        }
+        XCTAssertEqual(rule.digest, originalDigest)
+        XCTAssertNotEqual(rule.digest, previewDigest)
+        XCTAssertEqual(model.index, current)
+        XCTAssertNil(model.contentDigest)
+        let progress = try await database.progress(galleryID: document.reference.key.galleryID, scope: scope.storage)
+        XCTAssertNil(progress)
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map { $0.url.lastPathComponent }, ["synthetic-2.png"])
+        let catalogueCalls = await repository.calls
+        XCTAssertEqual(catalogueCalls, 0)
+        let savedPreview = try await service.preview(rule, owner: scope.storage.accountID)
+        XCTAssertEqual(savedPreview, preview)
+
+        let replacement = try scope.advanced()
+        let anotherPage = ReaderPage(reference: document.reference, index: try PageIndex(1),
+                                     pageURL: try XCTUnwrap(URL(string: "https://e-hentai.org/s/synthetic/42-2")))
+        do {
+            _ = try await model.blockPageImage(anotherPage, summary: summary) { _ in
+                await sessions.update(SessionState(scope: replacement, authentication: .authenticated))
+                return (nil, nil)
+            }
+            XCTFail("The superseded scope saved a thumbnail rule")
+        } catch AppError.staleSession {}
+        let entries = try await service.entries(owner: scope.storage.accountID)
+        XCTAssertEqual(entries, [rule])
+        await database.close()
+    }
+
+    func testThumbnailBlockFromPreferredEHDetailReadsEXPage() async throws {
+        let root = try root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try await SQLiteDatabase.open(url: root.appendingPathComponent("db.sqlite"))
+        let exScope = SessionScope(storage: StorageScope(accountID: scope.storage.accountID, site: .ex), generation: scope.generation)
+        let sessions = MutableSessionProvider(SessionState(scope: exScope, authentication: .authenticated))
+        let repository = ReaderRepository()
+        let resolver = ReaderResolver()
+        let transport = ReaderTransport()
+        let pipeline = ImagePipeline(resolver: resolver, sessions: sessions, cacheRoot: root.appendingPathComponent("images"),
+                                     transport: transport)
+        let service = ImageBlockService(url: root.appendingPathComponent("rules.sqlite"))
+        let activeReference = try reference().onSite(.ex)
+        let document = ReaderDocument(reference: activeReference, scope: exScope, repository: repository)
+        let pageIndex = try PageIndex(2)
+        let previewURL = try XCTUnwrap(URL(string: "https://e-hentai.org/s/synthetic/42-3"))
+        let ehPreview = ReaderPage(reference: activeReference.onSite(.eh), index: pageIndex, pageURL: previewURL)
+        let projectedSummary = try GallerySummary(reference: activeReference, title: "Preferred EH detail",
+                                                  pageCount: NonnegativeCount(4))
+        let model = ReaderViewModel(document: document, pipeline: pipeline, database: database,
+                                    sessions: sessions, index: try PageIndex(0), imageBlocks: service)
+        let otherToken = GalleryReference(key: ehPreview.reference.key, token: try SensitiveText("otherGalleryToken"))
+        do {
+            _ = try await model.blockPageImage(ReaderPage(reference: otherToken, index: pageIndex, pageURL: previewURL),
+                                               summary: projectedSummary) { _ in (nil, nil) }
+            XCTFail("A different gallery token must not produce a rule")
+        } catch AppError.scopeMismatch {}
+        let requestsBefore = await transport.requests
+        XCTAssertTrue(requestsBefore.isEmpty)
+
+        let jobs = ThumbnailImageBlockJobs()
+        jobs.use(exScope)
+        let key = ReaderPageKey(gallery: activeReference.key, index: pageIndex)
+        var outcome: ThumbnailImageBlockJobs.Outcome?
+        let job = try XCTUnwrap(jobs.submit(key, scope: exScope) {
+            _ = try await model.blockPageImage(ehPreview, summary: projectedSummary) { _ in (nil, nil) }
+        } completion: { outcome = $0 })
+        await job.value
+
+        XCTAssertEqual(outcome, .added)
+        let detailCalls = await repository.detailCalls
+        let catalogueCalls = await repository.calls
+        XCTAssertEqual(detailCalls, 1)
+        XCTAssertEqual(catalogueCalls, 1)
+        let resolved = await resolver.pages
+        XCTAssertEqual(resolved.map { $0.reference }, [activeReference])
+        XCTAssertEqual(resolved.map { $0.pageURL.host }, ["exhentai.org"])
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map { $0.scope }, [exScope])
+        XCTAssertEqual(requests.map { $0.url.lastPathComponent }, ["synthetic-2.png"])
+        let digest = try await service.digest(Data("PNGsyntheticsynthetic-2.png".utf8))
+        let rules = try await service.entries(owner: exScope.storage.accountID)
+        XCTAssertEqual(rules.map { $0.digest }, [digest])
+
+        let thumbnailHash = ImagePerceptualHash(bits: 0x70E2298840D0C109)
+        let thumbnailRule = try await model.blockPageImage(ehPreview, summary: projectedSummary,
+                                                            prepareThumbnail: {
+            (thumbnailHash, Data("encoded visible thumbnail".utf8))
+        }) { _ in
+            XCTFail("Visible thumbnail should not require a reading-page file")
+            return (nil, nil)
+        }
+        XCTAssertEqual(thumbnailRule.perceptualHash, thumbnailHash)
+        let matchedThumbnail = try await service.match(.init(perceptualHash: thumbnailHash), owner: exScope.storage.accountID)
+        XCTAssertEqual(matchedThumbnail?.id, thumbnailRule.id)
+        let afterThumbnail = await transport.requests
+        XCTAssertEqual(afterThumbnail.count, 1)
+        await database.close()
+    }
+
     func testCorruptDecodeDoesNotCreateImageBlockDigest() async throws {
         let root = try root(); defer { try? FileManager.default.removeItem(at: root) }
         let database = try await SQLiteDatabase.open(url: root.appendingPathComponent("db.sqlite"))

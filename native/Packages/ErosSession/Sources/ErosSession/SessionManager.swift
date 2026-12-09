@@ -208,7 +208,12 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         return credentialHeader(url: url, site: scope.storage.site)
     }
     private func credentialHeader(url: URL, site: Site) -> String? {
-        // Only the requested page site and its exact MPV API receive matching cookies.
+        if url == ImageSearchEndpoint.uploadURL(for: site) {
+            let loginNames: Set<String> = site == .eh ? ["ipb_member_id", "ipb_pass_hash"] :
+                ["ipb_member_id", "ipb_pass_hash", "igneous"]
+            return cookieHeader(archive.cookies.filter { loginNames.contains($0.name) }, matching: url, selection: nil)
+        }
+        // The page site and its exact MPV API receive matching browsing cookies.
         let host = url.host?.lowercased()
         let mpv = host == (site == .eh ? "api.e-hentai.org" : "s.exhentai.org") && url.path == "/api.php" && url.query == nil && url.fragment == nil
         guard host == (site == .eh ? "e-hentai.org" : "exhentai.org") || mpv else { return nil }

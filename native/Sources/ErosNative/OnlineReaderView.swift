@@ -133,8 +133,9 @@ struct OnlineReaderView: View {
         offlineLoad = local
         thumbnailSource = .offline { page in
             let bytes = try await coordinator.localPage(id: id, index: page, scope: scope, reportReadFailure: false)
-            guard try await reader.permitsLocalThumbnail(bytes) else { return nil }
-            return try await ReaderImageDecoder.thumbnail(bytes)
+            let bitmap = try await ReaderImageDecoder.thumbnail(bytes)
+            let hash = await ReaderImageDecoder.perceptualHash(bitmap)
+            return try await reader.permitsLocalThumbnail(bytes, perceptualHash: hash) ? bitmap : nil
         }
     }
     var body: some View {
@@ -201,18 +202,18 @@ struct OnlineReaderView: View {
             reportPrefetchViewport(ReaderPrefetchViewport(pages: [index.value], ready: true), for: presentation)
             await model.displayed(index: index)
         }
-        .task(id: imageBlocks.revision) {
-            let revision = imageBlocks.revision
-            guard memory.hasThumbnailDigests, let active = try? await model.activeImageBlockDigests(),
-                  !Task.isCancelled, imageBlocks.revision == revision else { return }
-            memory.reconcileThumbnailBlocks(activeDigests: active)
+        .task(id: imageBlocks.previewRevision) {
+            let revision = imageBlocks.previewRevision
+            guard memory.hasThumbnailFingerprints, let matcher = try? await model.activeImageBlockMatcher(),
+                  !Task.isCancelled, imageBlocks.previewRevision == revision else { return }
+            memory.reconcileThumbnailBlocks(matcher: matcher)
         }
         .onChange(of: imageBlocks.revision) {
             autoAdvance.pause(.modeChanged)
             model.stop(); memory.resetReveals(); memory.clear(); image = nil
             retry = 0; advanceReaderPresentation()
         }
-        .alert("屏蔽相同图片文件", isPresented: $showBlockEditor) {
+        .alert("屏蔽相似图片", isPresented: $showBlockEditor) {
             TextField("备注（可选）", text: $blockNote)
             Button("屏蔽") {
                 guard let target = blockTarget else { return }
@@ -236,7 +237,7 @@ struct OnlineReaderView: View {
                 }
             }
             Button("取消", role: .cancel) { blockTarget = nil }
-        } message: { Text("按文件 SHA-256 精确匹配，同一图片重新编码后可能具有不同摘要。") }
+        } message: { Text("使用感知哈希匹配相似图片，并隐藏命中的页面缩略图。") }
         .alert("图像屏蔽", isPresented: Binding(get: { blockError != nil }, set: { if !$0 { blockError = nil } })) {
             Button("好") { blockError = nil }
         } message: { Text(blockError ?? "") }
@@ -498,7 +499,7 @@ struct OnlineReaderView: View {
                     Button("停止自动翻页", systemImage: "stop") { autoAdvance.controller.stop() }
                 }
             }
-            Button("屏蔽相同文件…", systemImage: "hand.raised") {
+            Button("屏蔽相似图片…", systemImage: "hand.raised") {
                 guard let loader = activeImageLoader, let digest = loader.contentDigest else { return }
                 autoAdvance.pause(.modeChanged)
                 let bitmap = loader === model ? image : memory.displayedImage(at: selected, continuous: model.mode == .vertical)
@@ -524,12 +525,15 @@ struct OnlineReaderView: View {
                         ReaderProgressControls(selected: selected, total: model.count, rightToLeft: model.mode == .rightToLeft,
                             showThumbnails: showThumbnails && (controls || voiceOver) && viewportActive,
                             thumbnailSource: thumbnailSource, blockedThumbnailPages: memory.blockedThumbnailPages,
-                            imageRulesRevision: imageBlocks.revision, active: viewportActive,
+                            imageRulesRevision: imageBlocks.previewRevision, active: viewportActive,
                             onScrubbing: { editing in
                                 scrubbing = editing
                                 autoAdvance.setBlocker(.manualNavigation, active: editing)
                             },
                             onNavigate: jumpToPage)
+                        .matchImageBlockThumbnails(scope: model.document.scope) {
+                            try await model.activeImageBlockMatcher()
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -709,6 +713,13 @@ actor ReaderImageDecoder {
     }
     static func thumbnail(_ data: Data) async throws -> UIImage {
         try await worker.decodeImage(data, pixels: 30_000, maximumEdge: 256)
+    }
+    static func perceptualHash(_ image: UIImage) async -> ImagePerceptualHash? {
+        await worker.hash(image)
+    }
+    private func hash(_ image: UIImage) -> ImagePerceptualHash? {
+        guard !Task.isCancelled, let bitmap = image.cgImage else { return nil }
+        return ImagePerceptualHash(raster: bitmap)
     }
     static func imageBlockPreview(_ image: UIImage) async throws -> Data {
         try await worker.encodeBlockPreview(image)

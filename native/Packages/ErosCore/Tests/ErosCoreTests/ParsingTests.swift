@@ -505,6 +505,28 @@ final class ParsingTests: XCTestCase {
         do { _ = try await task.value; XCTFail("Cancelled parsing must not return data") }
         catch { XCTAssertTrue(error is CancellationError) }
     }
+    func testImageSearchEmptyResultHasAFormWithoutATextField() throws {
+        let fixture = try load("list-empty-captured")
+        let parser = GalleryListParser(policy: policy)
+        let host = policy.host(for: fixture.context.scope.storage.site)
+        let hash = String(repeating: "a", count: 40)
+        let url = "https://\(host)/?f_shash=\(hash)&fs_from=search.jpg"
+        let html = """
+            <html><body><div id="nb"></div><div class="ido">
+            <div id="toppane"><div id="searchbox"><form action="/"></form></div></div>
+            <div><p>No hits found</p></div></div></body></html>
+            """
+        let result = try parser.parse(response(fixture, html: html, url: url), context: fixture.context)
+        XCTAssertEqual(result.totalCount, .exact(0))
+        XCTAssertTrue(result.items.isEmpty)
+        XCTAssertNil(result.next)
+        XCTAssertThrowsError(try parser.parse(response(fixture, html: html), context: fixture.context))
+        let missingForm = html.replacingOccurrences(of: "<form action=\"/\"></form>", with: "")
+        XCTAssertThrowsError(try parser.parse(response(fixture, html: missingForm, url: url), context: fixture.context))
+        let invalidImageURL = "https://\(host)/?f_shash=invalid"
+        XCTAssertThrowsError(try parser.parse(response(fixture, html: html, url: invalidImageURL), context: fixture.context))
+    }
+
     func testCapturedNoResultsAndFalsePositiveGuards() throws {
         let f = try load("list-empty-captured")
         let parser = GalleryListParser(policy: policy)

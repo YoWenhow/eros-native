@@ -12,9 +12,16 @@ public enum TagTranslationPresentation {
     public static func searchTerms(for key: TagTranslationKey) -> String? {
         SearchAssistance.formula(key)
     }
-    public static func categoryKey(_ category:String) -> TagTranslationKey? {
-        let map=["Doujinshi":"doujinshi","Manga":"manga","Artist CG":"artistcg","Game CG":"gamecg","Non-H":"non-h","Image Set":"imageset","Western":"western","Cosplay":"cosplay","Misc":"misc","Asian Porn":"asianporn","Private":"private"]
-        guard let canonical=map[category] else { return nil }
+    private static let categories = [
+        "Doujinshi": "doujinshi", "Manga": "manga", "Artist CG": "artistcg", "Game CG": "gamecg",
+        "Non-H": "non-h", "Image Set": "imageset", "Western": "western", "Cosplay": "cosplay",
+        "Misc": "misc", "Asian Porn": "asianporn", "Private": "private"
+    ]
+
+    public static let categoryKeys = categories.keys.sorted().compactMap(categoryKey)
+
+    public static func categoryKey(_ category: String) -> TagTranslationKey? {
+        guard let canonical = categories[category] else { return nil }
         return try? TagTranslationKey(namespace:"reclass",original:canonical)
     }
 }

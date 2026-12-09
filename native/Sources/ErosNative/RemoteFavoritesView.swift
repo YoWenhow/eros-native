@@ -18,7 +18,6 @@ struct RemoteFavoritesView: View {
     @State private var refreshAfterChild = false
     @State private var returnRefresh: ReturnRefresh?
     @ObservedObject private var rules = LocalRulesCatalog.shared
-    @State private var showHidden = false
     @State private var hiddenBudget = HiddenPageBudget()
     @State private var nearEnd = false
     @State private var scrolledQuery: UUID?
@@ -51,7 +50,6 @@ struct RemoteFavoritesView: View {
         let selection: Selection
         let page: PageLoadID
         let versions: String
-        let showHidden: Bool
         let enabled: Bool
     }
 
@@ -67,9 +65,9 @@ struct RemoteFavoritesView: View {
         let accountRules = rules.rules(model.scope.storage.accountID)
         let hidden = Set(items.filter { rules.decision($0, account: model.scope.storage.accountID).hidden }.map(\.reference.key))
         let lastPageHidden = isCurrent && !model.lastPageKeys.isEmpty && model.lastPageKeys.isSubset(of: hidden)
-        let visibleItems = items.filter { showHidden || !hidden.contains($0.reference.key) }
+        let visibleItems = items.filter { !hidden.contains($0.reference.key) }
         let batch = isCurrent ? model.pageEntrance : nil
-        let entranceKeys = Set(batch?.items ?? []).subtracting(showHidden ? [] : hidden)
+        let entranceKeys = Set(batch?.items ?? []).subtracting(hidden)
         let rowStatuses = galleryDownloads.rowStatuses(scope: model.scope)
         GalleryCollectionList(source: selection, didAppear: {
             pageEntrancePlayer.discard(model.pageEntrance)
@@ -77,7 +75,7 @@ struct RemoteFavoritesView: View {
             refreshAfterChild = false
             returnRefresh = ReturnRefresh(selection: selection)
         }) { presentation, viewport in
-            LocalRuleListHeader(account: model.scope.storage.accountID, hidden: hidden.count, showHidden: $showHidden)
+            LocalRuleListHeader(account: model.scope.storage.accountID)
             if galleryDownloads.isUnavailable(scope: model.scope) {
                 GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).background(NativeMainScrollAnchor())
             }
@@ -178,7 +176,6 @@ struct RemoteFavoritesView: View {
         }
         .onChange(of: model.queryID) {
             hiddenBudget.reset()
-            showHidden = false
             scrolledQuery = nil
             automaticPagination.cancelPending()
         }
@@ -186,10 +183,9 @@ struct RemoteFavoritesView: View {
             hiddenBudget.reset()
             pageEntrancePlayer.discard(model.pageEntrance)
         }
-        .onChange(of: showHidden) { pageEntrancePlayer.discard(model.pageEntrance) }
         .onChange(of: preferences.value.galleryListLayout) { pageEntrancePlayer.discard(model.pageEntrance) }
         .task(id: HiddenLoadID(selection: selection, page: page,
-            versions: accountRules.map { $0.id.uuidString + String($0.version) }.joined(), showHidden: showHidden,
+            versions: accountRules.map { $0.id.uuidString + String($0.version) }.joined(),
             enabled: preferences.value.automaticallyLoadsNextPage)) {
             guard page.query == model.queryID, page.pages == model.pagesLoaded else { return }
             if !lastPageHidden { hiddenBudget.reset() }
@@ -216,7 +212,7 @@ struct RemoteFavoritesView: View {
                   model.groupID == selection.group, model.titleQuery == selection.titleQuery,
                   model.prefersJapaneseTitles == (preferences.value.galleryTitleStyle == .japanese),
                   model.queryID == page.query, model.pagesLoaded == page.pages, model.next == page.cursor else { return false }
-            let hidden = !showHidden && !model.lastPageKeys.isEmpty && model.items
+            let hidden = !model.lastPageKeys.isEmpty && model.items
                 .filter { model.lastPageKeys.contains($0.reference.key) }
                 .allSatisfy { rules.decision($0, account: account).hidden }
             if allHidden { return hidden && rules.snapshots[account] != nil }
@@ -248,7 +244,7 @@ struct RemoteFavoritesView: View {
                     hiddenBudget.reset()
                     Task { await model.loadMoreIfCurrent(queryID: page.query, afterPage: page.pages) }
                 } label: {
-                    Text(lastPageHidden && !showHidden ? "继续加载" : "加载更多")
+                    Text(lastPageHidden ? "继续加载" : "加载更多")
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }

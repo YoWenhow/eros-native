@@ -5,6 +5,7 @@ import ErosServices
 
 struct QuickSearchSheet: View {
     let scope: SessionScope
+    let services: AppContainer
     let initialFilters: SearchFilterSelection
     let isCurrent: @MainActor () -> Bool
     let onRun: @MainActor (QuickSearchPreset) throws -> Void
@@ -63,7 +64,8 @@ struct QuickSearchSheet: View {
                 }
             }
             .sheet(isPresented: $addingPreset) {
-                QuickSearchEditor(scope: scope, filters: initialFilters, isCurrent: isCurrent, onSave: save)
+                QuickSearchEditor(scope: scope, services: services, filters: initialFilters, isCurrent: isCurrent,
+                    preferences: preferences, onSaved: reload)
             }
             .confirmationDialog("修复快速搜索列表？", isPresented: $confirmingRepair, titleVisibility: .visible) {
                 Button("修复列表", role: .destructive, action: repair)
@@ -127,12 +129,6 @@ struct QuickSearchSheet: View {
         catch { state = .failed(.corrupt) }
     }
 
-    private func save(_ terms: String, _ filters: SearchFilterSelection) throws {
-        guard isCurrent() else { throw AppError.scopeMismatch }
-        try preferences.save(terms: terms, filters: filters, account: account)
-        reload()
-    }
-
     private func repair() {
         updatePresets { try preferences.repair(account: account) }
     }
@@ -152,35 +148,50 @@ struct QuickSearchSheet: View {
     }
 }
 
-private struct QuickSearchEditor: View {
+struct QuickSearchEditor: View {
     let scope: SessionScope
+    let services: AppContainer
     let isCurrent: @MainActor () -> Bool
-    let onSave: @MainActor (String, SearchFilterSelection) throws -> Void
+    let preferences: QuickSearchPreferences
+    let onSaved: @MainActor () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var terms = ""
+    @State private var terms: String
+    @State private var inputFocused = false
+    @State private var composing = false
     @State private var filters: SearchFilterSelection
     @State private var filterSheet: SearchFilterSheetContext?
     @State private var showingError = false
+    @State private var saved = false
 
-    init(scope: SessionScope, filters: SearchFilterSelection, isCurrent: @escaping @MainActor () -> Bool,
-         onSave: @escaping @MainActor (String, SearchFilterSelection) throws -> Void) {
+    init(scope: SessionScope, services: AppContainer, terms: String = "", filters: SearchFilterSelection,
+         isCurrent: @escaping @MainActor () -> Bool, preferences: QuickSearchPreferences = QuickSearchPreferences(),
+         onSaved: @escaping @MainActor () -> Void = {}) {
         self.scope = scope
+        self.services = services
         self.isCurrent = isCurrent
-        self.onSave = onSave
+        self.preferences = preferences
+        self.onSaved = onSaved
+        _terms = State(initialValue: terms)
         _filters = State(initialValue: filters)
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                QuickSearchExpressionField(text: $terms)
+                QuickSearchExpressionField(text: $terms, focused: $inputFocused, composing: $composing)
                 Section {
                     Button("高级筛选", systemImage: "line.3.horizontal.decrease", action: editFilters)
                     QuickSearchFilterSummary(filters: filters)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                SearchAssistOverlay(draft: terms, scope: scope, services: services, mode: .preset,
+                    enabled: inputFocused && !composing && filterSheet == nil, isCurrent: isCurrent) { selected in
+                    guard !composing, isCurrent() else { return }
+                    terms = selected
+                }
             }
+            .scrollDismissesKeyboard(.never)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("新增快速搜索")
             .navigationBarTitleDisplayMode(.inline)
@@ -188,7 +199,7 @@ private struct QuickSearchEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save)
-                        .disabled(terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && filters.activeCount == 0)
+                        .disabled(saved || composing || (terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && filters.activeCount == 0))
                 }
             }
             .sheet(item: $filterSheet) { context in
@@ -211,8 +222,12 @@ private struct QuickSearchEditor: View {
     }
 
     private func save() {
+        guard !saved, !composing else { return }
         do {
-            try onSave(terms, filters)
+            guard isCurrent() else { throw AppError.scopeMismatch }
+            try preferences.save(terms: terms, filters: filters, account: scope.storage.accountID)
+            saved = true
+            onSaved()
             dismiss()
         } catch { showingError = true }
     }
@@ -220,9 +235,11 @@ private struct QuickSearchEditor: View {
 
 private struct QuickSearchExpressionField: UIViewRepresentable {
     @Binding var text: String
+    @Binding var focused: Bool
+    @Binding var composing: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text)
+        Coordinator(field: self)
     }
 
     func makeUIView(context: Context) -> UITextField {
@@ -241,25 +258,42 @@ private struct QuickSearchExpressionField: UIViewRepresentable {
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged), for: .editingChanged)
+        field.addTarget(context.coordinator, action: #selector(Coordinator.editingBegan), for: .editingDidBegin)
+        field.addTarget(context.coordinator, action: #selector(Coordinator.editingEnded), for: .editingDidEnd)
         return field
     }
 
     func updateUIView(_ field: UITextField, context: Context) {
-        context.coordinator.text = $text
-        if field.markedTextRange == nil, field.text != text {
+        context.coordinator.field = self
+        if !composing, field.markedTextRange == nil, field.text != text {
             field.text = text
         }
     }
 
     @MainActor final class Coordinator: NSObject {
-        var text: Binding<String>
+        var field: QuickSearchExpressionField
 
-        init(text: Binding<String>) {
-            self.text = text
+        init(field: QuickSearchExpressionField) {
+            self.field = field
         }
 
-        @objc func editingChanged(_ field: UITextField) {
-            text.wrappedValue = field.text ?? ""
+        @objc func editingChanged(_ input: UITextField) {
+            guard input.markedTextRange == nil else {
+                field.composing = true
+                return
+            }
+            field.text = input.text ?? ""
+            field.composing = false
+        }
+
+        @objc func editingBegan(_ input: UITextField) {
+            field.focused = true
+        }
+
+        @objc func editingEnded(_ input: UITextField) {
+            field.focused = false
+            editingChanged(input)
+            field.composing = false
         }
     }
 }

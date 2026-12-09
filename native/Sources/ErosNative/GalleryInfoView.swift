@@ -204,6 +204,7 @@ struct GalleryInfoView: View {
     let information: GalleryInformation
     let websiteFavorites: RemoteFavoriteEditorModel?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appAccent) private var accent
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copyFeedback: UUID?
@@ -280,7 +281,7 @@ struct GalleryInfoView: View {
             Text(field.rawValue).font(.subheadline.weight(.medium))
                 .fixedSize(horizontal: !stacked, vertical: true)
             Text(verbatim: value ?? "—").font(.subheadline)
-                .foregroundStyle(value == nil ? Color.secondary : Color(uiColor: .link))
+                .foregroundStyle(value == nil ? Color.secondary : accent.resolvedTint)
                 .multilineTextAlignment(stacked ? .leading : .trailing)
                 .frame(maxWidth: .infinity, alignment: stacked ? .leading : .trailing)
                 .fixedSize(horizontal: false, vertical: true)

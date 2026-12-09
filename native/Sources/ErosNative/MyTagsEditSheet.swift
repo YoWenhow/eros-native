@@ -154,7 +154,12 @@ struct MyTagsEditSheet: View {
         didSubmit = true
         Task {
             await model.submit(actions)
-            if let snapshot = model.snapshot { await onReadback(snapshot, model.cacheSaveFailed) }
+            guard let snapshot = model.snapshot else { return }
+            await onReadback(snapshot, model.cacheSaveFailed)
+            guard !selection.mode.isRemoval,
+                  model.batch?.steps.allSatisfy({ $0.state == .confirmed }) == true,
+                  await model.validateScope() else { return }
+            dismiss()
         }
     }
 

@@ -147,13 +147,11 @@ struct GalleryCoverSource<Content: View>: View {
     @Environment(\.libraryZoomSources) private var registry
 
     var body: some View {
-        Group {
-            if let registry, let nativeSize {
-                LibraryUIKitCover(source: source, registry: registry, size: nativeSize, content: content())
-            } else {
-                content()
-            }
-        }.matchedTransitionSource(id: source.item, in: source.namespace)
+        if let registry, let nativeSize {
+            LibraryUIKitCover(source: source, registry: registry, size: nativeSize, content: content())
+        } else {
+            content()
+        }
     }
 }
 
@@ -163,9 +161,9 @@ struct GalleryRouteTransition: ViewModifier {
     var outerOwnsTransition = false
 
     func body(content: Content) -> some View {
+        let shouldCrossFade = reduceMotion && !outerOwnsTransition && route.transitionSource != nil
         content.navigationTransition(
-            outerOwnsTransition ? AnyNavigationTransition(.automatic)
-                : route.transitionSource?.transition(reduceMotion: reduceMotion) ?? AnyNavigationTransition(.automatic)
+            shouldCrossFade ? AnyNavigationTransition(.crossFade) : AnyNavigationTransition(.automatic)
         )
     }
 }

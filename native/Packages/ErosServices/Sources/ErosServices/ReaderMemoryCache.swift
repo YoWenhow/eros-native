@@ -1,3 +1,4 @@
+import ErosCore
 /// A cost-bounded LRU. The owner supplies actual bitmap cost, not compressed size.
 public struct ReaderMemoryCache<Key: Hashable, Value> {
     private struct Item { let value: Value; let cost: Int; var tick: UInt64 }
@@ -32,18 +33,18 @@ public struct ReaderMemoryCache<Key: Hashable, Value> {
 
 /// Page fingerprints belong to one reader and survive eviction of the corresponding bitmap.
 public struct ReaderThumbnailBlockState {
-    private var digests: [Int: String] = [:]
+    private var fingerprints: [Int: ImageBlockFingerprint] = [:]
     public private(set) var blockedPages: Set<Int> = []
-    public var hasDigests: Bool { !digests.isEmpty }
+    public var hasFingerprints: Bool { !fingerprints.isEmpty }
     public init() {}
 
-    public mutating func record(page: Int, digest: String?, blocked: Bool) {
-        if digests[page] != digest { digests[page] = digest }
+    public mutating func record(page: Int, fingerprint: ImageBlockFingerprint?, blocked: Bool) {
+        if fingerprints[page] != fingerprint { fingerprints[page] = fingerprint }
         if blocked && !blockedPages.contains(page) { blockedPages.insert(page) }
         else if !blocked && blockedPages.contains(page) { blockedPages.remove(page) }
     }
 
-    public mutating func reconcile(activeDigests: Set<String>) {
-        blockedPages = Set(digests.compactMap { activeDigests.contains($0.value) ? $0.key : nil })
+    public mutating func reconcile(matcher: ImageBlockMatcher) {
+        blockedPages = Set(fingerprints.compactMap { matcher.match($0.value) != nil ? $0.key : nil })
     }
 }

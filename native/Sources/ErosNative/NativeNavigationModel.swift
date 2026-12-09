@@ -252,6 +252,7 @@ struct OnlineRouteHost:View {
     @ObservedObject var navigation:NativeNavigationModel
     let tab:Int
     @State private var linkOpener:NativeLinkOpeningModel
+    @State private var searchNavigation: NativeSearchPage.Navigation?
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.libraryNativeDetailID) private var libraryNativeDetailID
@@ -262,6 +263,9 @@ struct OnlineRouteHost:View {
     init(route:OnlineRoute,model:OnlineLibraryModel,navigation:NativeNavigationModel,tab:Int) {
         self.route=route;self.model=model;self.navigation=navigation;self.tab=tab
         _linkOpener=State(initialValue:NativeLinkOpeningModel(online:model,navigation:navigation,tab:tab))
+        if case .searchResults = route {
+            _searchNavigation = State(initialValue: NativeSearchPage.Navigation())
+        }
     }
     private var context:LinkBrowseContext? {
         guard let scope = route.scope else { return nil }
@@ -269,8 +273,14 @@ struct OnlineRouteHost:View {
     }
 
     var body:some View {
-        OnlineDestination(route: route, model: model, context: context,
+        OnlineDestination(route: route, model: model, context: context, searchNavigation: searchNavigation,
             isCoveredByChild: { navigation.hasChild(above: route, in: tab) },
+            isCurrentSearchResult: {
+                guard phase == .active, !privacy.locked, navigation.reader == nil, navigation.selectedTab == tab,
+                      navigation.paths[tab].last == route, model.canRequestNetwork,
+                      let scope = route.scope, let origin = model.state?.scope else { return false }
+                return scope == origin || navigation.context(for: scope, origin: origin) != nil
+            },
             openDownloadDetail: { item, source in
                 guard let scope = route.scope, scope == model.state?.scope else { return }
                 navigation.openDownloadDetail(item, source: source, from: route, in: tab)
@@ -310,7 +320,8 @@ struct OnlineRouteHost:View {
         .modifier(GalleryRouteTransition(route: route, reduceMotion: reduceMotion, outerOwnsTransition: outerOwnsTransition))
         .background {
             if !outerOwnsTransition {
-                NativeReturnObserver(route: route, navigation: navigation, tab: tab).frame(width: 0, height: 0)
+                NativeReturnObserver(route: route, navigation: navigation, tab: tab,
+                    searchNavigation: searchNavigation).frame(width: 0, height: 0)
             }
         }
     }

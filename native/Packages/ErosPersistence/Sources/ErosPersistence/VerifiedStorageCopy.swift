@@ -63,11 +63,14 @@ public enum VerifiedStorageCopy {
     }
     struct Block: Codable {
         let id: UUID; let algorithm: Int; let digest: String; let createdAt: Date
+        let perceptualHash: ImagePerceptualHash?
         init(_ entry: BlockImageEntry) {
             id = entry.id; algorithm = entry.algorithmVersion; digest = entry.digest; createdAt = entry.createdAt
+            perceptualHash = entry.perceptualHash
         }
         func model(owner: AccountID) throws -> BlockImageEntry {
-            try BlockImageEntry(id: id, owner: owner, algorithmVersion: algorithm, digest: digest, createdAt: createdAt)
+            try BlockImageEntry(id: id, owner: owner, algorithmVersion: algorithm, digest: digest,
+                                perceptualHash: perceptualHash, createdAt: createdAt)
         }
     }
     struct Translation: Codable {

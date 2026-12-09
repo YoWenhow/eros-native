@@ -11,6 +11,137 @@ import ErosServices
     func previewChanged() { previewRevision &+= 1 }
 }
 
+enum PageThumbnailImageRules: Sendable {
+    case loading
+    case ready(ImageBlockMatcher)
+}
+
+private struct PageThumbnailImageRulesKey: EnvironmentKey {
+    static let defaultValue: PageThumbnailImageRules? = nil
+}
+
+extension EnvironmentValues {
+    var pageThumbnailImageRules: PageThumbnailImageRules? {
+        get { self[PageThumbnailImageRulesKey.self] }
+        set { self[PageThumbnailImageRulesKey.self] = newValue }
+    }
+}
+
+extension View {
+    func matchImageBlockThumbnails(scope: SessionScope,
+        load: @escaping @MainActor () async throws -> ImageBlockMatcher) -> some View {
+        modifier(PageThumbnailImageRulesModifier(scope: scope, load: load))
+    }
+}
+
+private struct PageThumbnailImageRulesModifier: ViewModifier {
+    let scope: SessionScope
+    let load: @MainActor () async throws -> ImageBlockMatcher
+    @ObservedObject private var catalog = ImageBlockCatalog.shared
+    @State private var snapshot: Snapshot?
+
+    private struct Request: Equatable {
+        let scope: SessionScope
+        let revision: Int
+    }
+    private struct Snapshot {
+        let scope: SessionScope
+        let matcher: ImageBlockMatcher
+    }
+
+    func body(content: Content) -> some View {
+        let request = Request(scope: scope, revision: catalog.previewRevision)
+        // Keep showing the last result for this session while a changed rule set is read.
+        let rules = snapshot.flatMap { $0.scope == request.scope ? $0.matcher : nil }
+        content
+            .environment(\.pageThumbnailImageRules, rules.map(PageThumbnailImageRules.ready) ?? .loading)
+            .task(id: request) {
+                guard let matcher = try? await load(),
+                      !Task.isCancelled, catalog.previewRevision == request.revision else { return }
+                snapshot = Snapshot(scope: request.scope, matcher: matcher)
+            }
+    }
+}
+
+@MainActor final class ThumbnailImageBlockActions: ObservableObject {
+    static let shared = ThumbnailImageBlockActions()
+
+    struct Feedback: Identifiable {
+        let id = UUID()
+        let text: String
+        let symbol: String
+    }
+
+    @Published private(set) var feedback: Feedback?
+    private let jobs = ThumbnailImageBlockJobs()
+
+    func use(_ scope: SessionScope?) {
+        if jobs.use(scope) { feedback = nil }
+    }
+
+    func submit(_ page: ReaderPage, summary: GallerySummary?, reader: ReaderViewModel,
+                thumbnail: PreviewBitmapKey, previews: PreviewImageLoader) {
+        let document = reader.document
+        let key = ReaderPageKey(gallery: document.reference.key, index: page.index)
+        let cached = PreviewBitmaps.shared.memory.entry(for: thumbnail).value
+
+        jobs.submit(key, scope: document.scope) {
+            _ = try await reader.blockPageImage(page, summary: summary, prepareThumbnail: {
+                let bitmap: UIImage
+                if let cached {
+                    bitmap = cached
+                } else {
+                    let raster = try await PreviewRasterDecoder.shared.image(for: thumbnail, loader: previews)
+                    bitmap = UIImage(cgImage: raster)
+                }
+                guard let hash = await ReaderImageDecoder.perceptualHash(bitmap) else { return nil }
+                return (hash, try await ReaderImageDecoder.imageBlockPreview(bitmap))
+            }) { bytes in
+                let bitmap = try await ReaderImageDecoder.thumbnail(bytes)
+                let hash = await ReaderImageDecoder.perceptualHash(bitmap)
+                let preview = try? await ReaderImageDecoder.imageBlockPreview(bitmap)
+                return (hash, preview)
+            }
+        } completion: { [weak self] outcome in
+            let pageNumber = page.index.displayNumber
+            let receipt: Feedback
+            switch outcome {
+            case .added:
+                ImageBlockCatalog.shared.changed()
+                receipt = Feedback(text: "第 \(pageNumber) 页已加入图像屏蔽", symbol: "checkmark.circle")
+            case .failed:
+                receipt = Feedback(text: "第 \(pageNumber) 页屏蔽失败，请重试", symbol: "exclamationmark.circle")
+            }
+            self?.feedback = receipt
+            UIAccessibility.post(notification: .announcement, argument: receipt.text)
+        }
+    }
+
+    func dismiss(_ id: UUID) {
+        if feedback?.id == id { feedback = nil }
+    }
+}
+
+struct ThumbnailImageBlockFeedback: View {
+    @ObservedObject private var actions = ThumbnailImageBlockActions.shared
+
+    var body: some View {
+        if let feedback = actions.feedback {
+            Label(feedback.text, systemImage: feedback.symbol)
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .accessibilityHidden(true)
+                .task(id: feedback.id) {
+                    do { try await Task.sleep(for: .seconds(3)) }
+                    catch { return }
+                    actions.dismiss(feedback.id)
+                }
+        }
+    }
+}
+
 struct ImageBlockedPageView: View {
     let loader: ReaderViewModel
     let memory: ReaderImageMemory
@@ -20,7 +151,8 @@ struct ImageBlockedPageView: View {
     var body: some View {
         VStack(spacing: 12) {
             Text("已屏蔽").font(.headline)
-            Text("相同文件 SHA-256 精确匹配").font(.caption).foregroundStyle(.secondary)
+            Text(loader.blockedImage?.perceptualHash != nil ? "相似图片 pHash 匹配" : "相同文件 SHA-256 精确匹配")
+                .font(.caption).foregroundStyle(.secondary)
             if let note = loader.blockedImage?.note { Text(note).font(.footnote).lineLimit(3) }
             Button("本次显示") {
                 if let digest = loader.contentDigest { memory.reveal(digest); onReveal() }
@@ -81,8 +213,9 @@ struct ImageBlockSettingsView: View {
                                             revision: privacy.locked || privacy.profileTransitioning ? nil : catalog.previewRevision)
                         VStack(alignment: .leading, spacing: 5) {
                             if let note = entry.note { Text(note) }
-                            Text("SHA-256 v\(entry.algorithmVersion)").font(.caption)
-                            Text(entry.digest).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            Text(entry.perceptualHash != nil ? "感知哈希 pHash" : "SHA-256 v\(entry.algorithmVersion)").font(.caption)
+                            Text(entry.perceptualHash?.hexadecimal ?? entry.digest)
+                                .font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
@@ -97,9 +230,9 @@ struct ImageBlockSettingsView: View {
                 .swipeActions { Button("删除", role: .destructive) { deleting = entry } }
             }
             if entries.isEmpty && error == nil {
-                Text("暂无精确图像屏蔽规则").foregroundStyle(.secondary).background(NativeMainScrollAnchor())
+                Text("暂无图像屏蔽规则").foregroundStyle(.secondary).background(NativeMainScrollAnchor())
             }
-        }.navigationTitle("精确图像屏蔽").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("图像屏蔽").navigationBarTitleDisplayMode(.inline)
             .task(id: "\(owner.value)-\(catalog.revision)") { await load() }
             .refreshable { await load() }
             .sheet(item: $selectedPreview) { entry in
@@ -192,7 +325,7 @@ private struct ImageBlockPreviewSheet: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
-                Text(entry.digest)
+                Text(entry.perceptualHash?.hexadecimal ?? entry.digest)
                     .font(.caption.monospaced()).foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .padding(.horizontal, 16).padding(.vertical, 10)

@@ -91,7 +91,8 @@ public struct SiteReadTransport: HTTPTransport {
         guard page else{return false}
         let allowed:Set<String>=["p","f_search","f_cats","f_sto","f_sh","f_sfl","f_sfu","f_sft","f_sr","f_srdd","f_sp","f_spf","f_spt","advsearch","next","prev","hc","nl"]
         return (URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []).allSatisfy {
-            allowed.contains($0.name) || ($0.name=="inline_set" && $0.value=="dm_l")
+            allowed.contains($0.name) || ($0.name == "inline_set" && $0.value == "dm_l") ||
+                (url.path == "/" && ($0.name == "seek" || $0.name == "jump"))
         }
     }
     public func send(request:HTTPRequest) async throws -> HTTPResponse {

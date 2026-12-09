@@ -139,6 +139,10 @@ public final class URLSessionTransport: HTTPTransport, Sendable {
             guard [301,302,303,307,308].contains(response.status), request.method == .get,
                   let location = ResponseClassifier.header("location",in: response), let next = URL(string: location,relativeTo: finalURL)?.absoluteURL else { return response }
             if policy.isLogin(next) { return response }
+            if ImageSearchEndpoint.isImageResultRead(request),
+               !ImageSearchEndpoint.isCanonicalResultRedirect(from: url, to: next, scope: request.scope, policy: policy) {
+                return response
+            }
             // Even another trusted CDN/site cannot inherit this request's headers.
             guard next.host?.lowercased() == request.url.host?.lowercased(), hop < 3 else { throw AppError.accessDenied }
             try policy.validate(next,scope: request.scope,allowMedia: request.headers["Accept"]?.hasPrefix("image/") == true)

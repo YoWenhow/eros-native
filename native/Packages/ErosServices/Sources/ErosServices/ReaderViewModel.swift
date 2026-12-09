@@ -15,7 +15,8 @@ public final class ReaderViewModel {
     public private(set) var index: PageIndex
     public private(set) var count = 0
     public private(set) var bytes: Data?
-    public private(set) var contentDigest: String?
+    public private(set) var contentFingerprint: ImageBlockFingerprint?
+    public var contentDigest: String? { contentFingerprint?.digest }
     public private(set) var blockedImage: BlockImageEntry?
     private let imageBlocks: ImageBlockService?
     public private(set) var loading = false
@@ -65,9 +66,10 @@ public final class ReaderViewModel {
     }
     /// Native bitmap cache is scoped to this reader. Recheck session before
     /// accepting a cache hit as displayed content or writing its progress.
-    public func restoreDecoded(index: PageIndex, digest: String? = nil) async -> Bool {
+    public func restoreDecoded(index: PageIndex, digest: String? = nil,
+                               perceptualHash: ImagePerceptualHash? = nil) async -> Bool {
         let ticket = UUID(); revision = ticket; displayRevision = UUID()
-        self.index = index; bytes = nil; decodedIndex = nil; contentDigest = nil; blockedImage = nil
+        self.index = index; bytes = nil; decodedIndex = nil; contentFingerprint = nil; blockedImage = nil
         error = nil; parseFailureCode = nil; imageFailureCode = nil; loading = false
         do {
             try await sessions.check(document.scope)
@@ -75,10 +77,11 @@ public final class ReaderViewModel {
             guard revision == ticket, index.value < count else { return false }
             if let imageBlocks {
                 guard let digest else { return false }
-                let match = try await imageBlocks.match(digest: digest, owner: document.scope.storage.accountID)
+                let fingerprint = ImageBlockFingerprint(digest: digest, perceptualHash: perceptualHash)
+                let match = try await imageBlocks.match(fingerprint, owner: document.scope.storage.accountID)
                 try await sessions.check(document.scope)
                 guard revision == ticket else { return false }
-                contentDigest = digest
+                contentFingerprint = fingerprint
                 blockedImage = match
             }
             decodedIndex = index; return true
@@ -147,7 +150,7 @@ public final class ReaderViewModel {
     }
     public func load(index: PageIndex, retry: Bool = false) async {
         let ticket = UUID(); revision = ticket
-        self.index = index; decodedIndex = nil; bytes = nil; contentDigest = nil; blockedImage = nil; error = nil; parseFailureCode = nil; imageFailureCode = nil; loading = true
+        self.index = index; decodedIndex = nil; bytes = nil; contentFingerprint = nil; blockedImage = nil; error = nil; parseFailureCode = nil; imageFailureCode = nil; loading = true
         defer { if revision == ticket { loading = false } }
         do {
             try await sessions.check(document.scope)
@@ -179,6 +182,7 @@ public final class ReaderViewModel {
     /// Recover a transient response/decode failure once. No retry for cancellation,
     /// session/quota errors or known dimensions outside the decoder's limits.
     public func loadDecoded<Value: Sendable>(index: PageIndex, retry: Bool = false,
+        perceptualHash: @Sendable (Value) async -> ImagePerceptualHash? = { _ in nil },
         decode: @Sendable (Data) async throws -> Value) async -> Value? {
         let operation = UUID(); displayRevision = operation; recoveringImage = false
         defer {
@@ -205,10 +209,11 @@ public final class ReaderViewModel {
                     if let imageBlocks {
                         do {
                             let digest = try await imageBlocks.digest(data)
-                            let match = try await imageBlocks.match(digest: digest, owner: document.scope.storage.accountID)
+                            let fingerprint = ImageBlockFingerprint(digest: digest, perceptualHash: await perceptualHash(result))
+                            let match = try await imageBlocks.match(fingerprint, owner: document.scope.storage.accountID)
                             try await sessions.check(document.scope)
                             guard displayRevision == operation, self.index == index else { return nil }
-                            contentDigest = digest
+                            contentFingerprint = fingerprint
                             blockedImage = match
                         } catch is CancellationError { return nil }
                         catch AppError.cancelled { return nil }
@@ -287,8 +292,44 @@ public final class ReaderViewModel {
         try await sessions.check(document.scope)
         guard let imageBlocks, decodedIndex == index, let digest = contentDigest else { throw AppError.invalidInput }
         guard expectedDigest == nil || expectedDigest == digest else { throw AppError.invalidInput }
+        return try await saveImageBlock(service: imageBlocks, digest: digest,
+                                        hash: contentFingerprint?.perceptualHash, note: note, preview: preview)
+    }
+
+    /// A visible thumbnail can supply the rule without opening the page or recording progress.
+    public func blockPageImage(_ page: ReaderPage, summary: GallerySummary?, note: String? = nil,
+        prepareThumbnail: @Sendable () async throws -> (hash: ImagePerceptualHash, preview: Data)? = { nil },
+        prepareImage: @Sendable (Data) async throws -> (hash: ImagePerceptualHash?, preview: Data?)) async throws -> BlockImageEntry {
+        guard let imageBlocks else { throw AppError.invalidInput }
+        try await sessions.check(document.scope)
+        guard page.reference.onSite(document.reference.key.site) == document.reference else { throw AppError.scopeMismatch }
+        let thumbnail = try? await prepareThumbnail()
+        try await sessions.check(document.scope)
+        try Task.checkCancellation()
+        if let thumbnail {
+            let digest = try await imageBlocks.digest(thumbnail.preview)
+            try await sessions.check(document.scope)
+            try Task.checkCancellation()
+            return try await saveImageBlock(service: imageBlocks, digest: digest, hash: thumbnail.hash,
+                                            note: note, preview: thumbnail.preview)
+        }
+
+        // EX details may use EH thumbnails. Resolve their page through the active
+        // reader document without importing a page URL or count from the other site.
+        if page.reference == document.reference { await document.seed(page, summary: summary) }
+        let data = try await pipeline.load(document: document, index: page.index)
+        let digest = try await imageBlocks.digest(data)
+        let prepared = try await prepareImage(data)
+        try await sessions.check(document.scope)
+        try Task.checkCancellation()
+        return try await saveImageBlock(service: imageBlocks, digest: digest, hash: prepared.hash,
+                                        note: note, preview: prepared.preview)
+    }
+
+    private func saveImageBlock(service imageBlocks: ImageBlockService, digest: String, hash: ImagePerceptualHash?,
+                                note: String?, preview: Data?) async throws -> BlockImageEntry {
         let owner = document.scope.storage.accountID
-        let entry = try await imageBlocks.add(digest: digest, owner: owner, note: note)
+        let entry = try await imageBlocks.add(digest: digest, owner: owner, perceptualHash: hash, note: note)
         if let preview {
             try await sessions.check(document.scope)
             _ = try? await imageBlocks.savePreview(preview, for: entry, owner: owner)
@@ -320,13 +361,13 @@ public final class ReaderViewModel {
             return false
         }
     }
-    public func activeImageBlockDigests() async throws -> Set<String> {
+    public func activeImageBlockMatcher() async throws -> ImageBlockMatcher {
         try await sessions.check(document.scope)
-        guard let imageBlocks else { return [] }
-        let entries = try await imageBlocks.entries(owner: document.scope.storage.accountID)
+        guard let imageBlocks else { return ImageBlockMatcher([]) }
+        let matcher = try await imageBlocks.matcher(owner: document.scope.storage.accountID)
         try await sessions.check(document.scope)
         try Task.checkCancellation()
-        return Set(entries.map(\.digest))
+        return matcher
     }
 
     public func removeCurrentImageBlock() async throws {
@@ -339,11 +380,12 @@ public final class ReaderViewModel {
         guard self.index == index else { return }
         bytes = nil; error = .unsupportedContent
     }
-    public func permitsLocalThumbnail(_ data: Data) async throws -> Bool {
+    public func permitsLocalThumbnail(_ data: Data, perceptualHash: ImagePerceptualHash? = nil) async throws -> Bool {
         try await sessions.check(document.scope)
         guard let imageBlocks else { return true }
         let digest = try await imageBlocks.digest(data)
-        let match = try await imageBlocks.match(digest: digest, owner: document.scope.storage.accountID)
+        let match = try await imageBlocks.match(.init(digest: digest, perceptualHash: perceptualHash),
+                                                owner: document.scope.storage.accountID)
         try await sessions.check(document.scope)
         return match == nil
     }

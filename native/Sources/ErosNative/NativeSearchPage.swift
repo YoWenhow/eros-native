@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -10,10 +11,11 @@ struct NativeSearchPage: UIViewRepresentable {
     func updateUIView(_ view: Marker, context: Context) { view.resolve() }
     static func dismantleUIView(_ view: Marker, coordinator: ()) { view.navigation.cancel() }
 
-    @MainActor final class Navigation {
-        private weak var owner: UIViewController?
-        private weak var controller: UINavigationController?
-        private var requestID: UUID?
+    @MainActor @Observable final class Navigation {
+        var searchPresented = false
+        @ObservationIgnored private weak var owner: UIViewController?
+        @ObservationIgnored private weak var controller: UINavigationController?
+        @ObservationIgnored private var requestID: UUID?
 
         fileprivate func attach(_ page: (navigation: UINavigationController, owner: UIViewController)) {
             owner = page.owner
@@ -21,41 +23,49 @@ struct NativeSearchPage: UIViewRepresentable {
         }
         func cancel() { requestID = nil }
 
-        /// Keep the departed page's search controller from presenting on its successor.
+        /// Fallback for system-driven teardown without a native return observation.
         func finishDeparture() {
-            guard let owner, let controller, let search = owner.navigationItem.searchController else { return }
-            let clear: @MainActor () -> Void = {
-                guard !controller.viewControllers.contains(where: { $0 === owner }) else { return }
-                #if DEBUG
-                NativeUITrace.shared.event("search.cleanup.before", [
-                    "owner": String(describing: ObjectIdentifier(owner)),
-                    "search": String(describing: ObjectIdentifier(search)),
-                    "active": search.isActive, "focused": search.searchBar.searchTextField.isFirstResponder,
-                    "presenting": search.presentingViewController != nil,
-                    "beingPresented": search.isBeingPresented])
-                #endif
-                search.searchBar.searchTextField.resignFirstResponder()
-                search.isActive = false
-                if search.presentingViewController?.presentedViewController === search {
-                    search.dismiss(animated: false)
-                }
-                #if DEBUG
-                NativeUITrace.shared.event("search.cleanup.after", [
-                    "active": search.isActive, "focused": search.searchBar.searchTextField.isFirstResponder,
-                    "presenting": search.presentingViewController != nil])
-                #endif
+            guard let owner, let controller, owner.navigationItem.searchController != nil else { return }
+            let clear: @MainActor () -> Void = { [weak self, weak owner, weak controller] in
+                guard let owner, let controller,
+                      !controller.viewControllers.contains(where: { $0 === owner }) else { return }
+                self?.retireSearchPresentation(on: owner)
             }
-            Task { @MainActor in
-                if let transition = controller.transitionCoordinator,
-                   transition.viewController(forKey: .from) === owner {
-                    transition.animate(alongsideTransition: nil) { context in
-                        guard !context.isCancelled else { return }
-                        Task { @MainActor in clear() }
+            if let transition = controller.transitionCoordinator,
+               transition.viewController(forKey: .from) === owner,
+               transition.animate(alongsideTransition: nil, completion: { context in
+                   if !context.isCancelled { clear() }
+               }) { return }
+            clear()
+        }
+
+        /// UIKit and the SwiftUI binding both belong to the departing page.
+        func retireSearchPresentation(on owner: UIViewController) {
+            let search = owner.navigationItem.searchController
+            searchPresented = false
+            #if DEBUG
+            NativeUITrace.shared.event("search.cleanup.before", [
+                "owner": String(describing: ObjectIdentifier(owner)),
+                "active": search?.isActive ?? false,
+                "focused": search?.searchBar.searchTextField.isFirstResponder ?? false])
+            #endif
+            UIView.performWithoutAnimation {
+                owner.viewIfLoaded?.endEditing(true)
+                search?.searchBar.endEditing(true)
+                search?.viewIfLoaded?.endEditing(true)
+                if let search {
+                    search.isActive = false
+                    if search.presentingViewController?.presentedViewController === search {
+                        search.dismiss(animated: false)
                     }
-                } else {
-                    clear()
                 }
             }
+            #if DEBUG
+            NativeUITrace.shared.event("search.cleanup.after", [
+                "active": search?.isActive ?? false,
+                "focused": search?.searchBar.searchTextField.isFirstResponder ?? false,
+                "presenting": search?.presentingViewController != nil])
+            #endif
         }
 
         func perform(_ action: @escaping @MainActor () -> Void) {

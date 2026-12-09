@@ -78,20 +78,8 @@ struct NativeTabShell: View {
     @State private var linkOpeners:[NativeLinkOpeningModel]
     @State private var foregroundClipboard=ForegroundClipboardPrompt()
     @State private var pendingLink:IncomingLinkIntent?
-    @State private var rootSearchSheet: RootSearchSheet?
+    @State private var rootSearchSheet: SearchPageSheet?
     @State private var pendingRootSearch: SearchResultsRoute?
-
-    private enum RootSearchSheet: Identifiable {
-        case filters(SearchFilterSheetContext)
-        case quickSearch(id: UUID, scope: SessionScope, initialFilters: SearchFilterSelection)
-
-        var id: UUID {
-            switch self {
-            case .filters(let context): context.id
-            case .quickSearch(let id, _, _): id
-            }
-        }
-    }
 
     private struct IncomingLinkIntent {
         let id=UUID()
@@ -165,8 +153,7 @@ struct NativeTabShell: View {
             ),
             AnyView(
                 tabNavigation(1) {
-                    OnlineSearchView(model: online, presentFilters: presentRootSearchFilter,
-                        presentQuickSearch: presentRootQuickSearch, openResults: openRootSearchResults)
+                    OnlineSearchView(model: online, presentSheet: presentRootSearchSheet, openResults: openRootSearchResults)
                         .nativeTabPage(isRoot: true)
                         .onDisappear{linkOpeners[1].cancel()}
 
@@ -254,7 +241,7 @@ struct NativeTabShell: View {
                                 NavigationLink {
                                     ImageBlockSettingsView(owner: scope.storage.accountID, service: blocks).id(scope.storage.accountID)
                                 } label: {
-                                    RootMenuLabel("精确图像屏蔽", symbol: "photo.fill", color: .pink)
+                                    RootMenuLabel("图像屏蔽", symbol: "photo.fill", color: .pink)
                                 }
                             }
                             NavigationLink {
@@ -311,31 +298,39 @@ struct NativeTabShell: View {
             online.canRequestNetwork && online.state?.scope == scope
     }
 
-    private func presentRootSearchFilter(_ filter: SearchFilterSheetContext) {
-        guard rootSearchSheet == nil, pendingRootSearch == nil,
-              isCurrentSearchRoot(scope: filter.scope) else { return }
-        rootSearchSheet = .filters(filter)
-    }
-
-    private func presentRootQuickSearch(_ scope: SessionScope) {
-        guard rootSearchSheet == nil, pendingRootSearch == nil,
-              isCurrentSearchRoot(scope: scope), let search = online.search, search.activeScope == scope else { return }
-        rootSearchSheet = .quickSearch(id: UUID(), scope: scope, initialFilters: search.appliedFilters)
+    private func presentRootSearchSheet(_ sheet: SearchPageSheet) {
+        guard rootSearchSheet == nil, pendingRootSearch == nil, online.search?.activeScope == sheet.scope,
+              isCurrentSearchRoot(scope: sheet.scope) else { return }
+        rootSearchSheet = sheet
     }
 
     @ViewBuilder
-    private func rootSearchSheetContent(_ sheet: RootSearchSheet) -> some View {
+    private func rootSearchSheetContent(_ sheet: SearchPageSheet) -> some View {
         switch sheet {
         case .filters(let filter):
             SearchFilterSheet(context: filter, preferencesMessage: online.search?.preferencesMessage,
                 onApply: applyRootSearchFilters)
-        case .quickSearch(let id, let scope, let initialFilters):
-            let isCurrent = { @MainActor in
-                rootSearchSheet?.id == id && isCurrentSearchRoot(scope: scope)
-            }
-            QuickSearchSheet(scope: scope, initialFilters: initialFilters, isCurrent: isCurrent) { preset in
-                guard isCurrent(), pendingRootSearch == nil else { throw AppError.scopeMismatch }
-                pendingRootSearch = SearchResultsRoute(scope: scope, terms: preset.terms, filters: preset.filters)
+        case .tool(let tool):
+            if let services = online.services {
+                let isCurrent = { @MainActor in
+                    rootSearchSheet?.id == tool.id && isCurrentSearchRoot(scope: tool.scope)
+                }
+                SearchToolSheet(context: tool, services: services, isCurrent: isCurrent, onRun: { preset in
+                    guard isCurrent(), pendingRootSearch == nil else { throw AppError.scopeMismatch }
+                    pendingRootSearch = SearchResultsRoute(scope: tool.scope, terms: preset.terms, filters: preset.filters)
+                }, onJump: { target, direction in
+                    guard isCurrent(), let search = online.search else { throw AppError.scopeMismatch }
+                    let position = try await search.rootPosition(target: target, direction: direction,
+                        terms: tool.terms, filters: tool.filters, scope: tool.scope)
+                    try Task.checkCancellation()
+                    guard isCurrent(), pendingRootSearch == nil else { throw AppError.scopeMismatch }
+                    pendingRootSearch = SearchResultsRoute(scope: tool.scope, terms: tool.terms, filters: tool.filters,
+                        position: position)
+                }, onImageFound: { image in
+                    guard isCurrent(), image.scope == tool.scope, pendingRootSearch == nil else { throw AppError.scopeMismatch }
+                    pendingRootSearch = SearchResultsRoute(scope: tool.scope, terms: "", filters: SearchFilterSelection(),
+                        imageSearch: image)
+                })
             }
         }
     }
@@ -505,8 +500,23 @@ struct NativeTabShell: View {
         }
     }
 
+    private var thumbnailBlockScope: SessionScope? {
+        guard !privacy.locked, !profiles.busy, online.storagePhase == .running,
+              UIApplication.shared.isProtectedDataAvailable else { return nil }
+        return online.state?.scope
+    }
+
     var body: some View {
         activatedStorageScreen
+        .overlay(alignment: .bottom) {
+            ThumbnailImageBlockFeedback()
+                .padding(.horizontal, 16)
+                .padding(.bottom, 64)
+                .allowsHitTesting(false)
+        }
+        .onChange(of: thumbnailBlockScope, initial: true) { _, scope in
+            ThumbnailImageBlockActions.shared.use(scope)
+        }
         .onChange(of: incomingURL, initial:true) { _,value in
             if let value {
                 pendingLink=IncomingLinkIntent(value:value,tab:selectedTab,path:navigation.paths[selectedTab],generation:online.profileNavigationGeneration)
@@ -563,9 +573,11 @@ struct NativeTabShell: View {
             if phase == .background {linkOpeners.forEach{$0.cancel()};pendingLink=nil}
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            ThumbnailImageBlockActions.shared.use(thumbnailBlockScope)
             Task { await retryAfterFirstUnlock() }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.protectedDataWillBecomeUnavailableNotification)){_ in
+            ThumbnailImageBlockActions.shared.use(nil)
             libraryTabs.invalidate()
             linkOpeners.forEach{$0.cancel()};pendingLink=nil;foregroundClipboard.suppress()
         }

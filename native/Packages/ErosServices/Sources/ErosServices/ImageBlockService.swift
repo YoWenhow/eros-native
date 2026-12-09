@@ -61,8 +61,15 @@ public actor ImageBlockService {
         try Task.checkCancellation()
         return try await storage().match(digest: digest, owner: owner)
     }
-    public func add(digest: String, owner: AccountID, note: String? = nil) async throws -> BlockImageEntry {
-        try await storage().insert(BlockImageEntry(owner: owner, digest: digest, note: note))
+    public func matcher(owner: AccountID) async throws -> ImageBlockMatcher {
+        try await storage().matcher(owner: owner)
+    }
+    public func match(_ fingerprint: ImageBlockFingerprint, owner: AccountID) async throws -> BlockImageEntry? {
+        try await matcher(owner: owner).match(fingerprint)
+    }
+    public func add(digest: String, owner: AccountID, perceptualHash: ImagePerceptualHash? = nil,
+                    note: String? = nil) async throws -> BlockImageEntry {
+        try await storage().insert(BlockImageEntry(owner: owner, digest: digest, perceptualHash: perceptualHash, note: note))
     }
     public func hasPreview(_ entry: BlockImageEntry, owner: AccountID) async throws -> Bool {
         try await storage().hasPreview(entry, owner: owner)

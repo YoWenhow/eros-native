@@ -9,21 +9,10 @@ struct DetailTransitionSource: Hashable {
 
     let item: Item
     let namespace: Namespace.ID
-
-    func transition(reduceMotion: Bool) -> AnyNavigationTransition {
-        if reduceMotion { return AnyNavigationTransition(.crossFade) }
-        return AnyNavigationTransition(.zoom(sourceID: item, in: namespace))
-    }
 }
 
 extension OnlineRoute {
     var usesUIKitZoom: Bool { transitionSource != nil }
-}
-
-extension View {
-    func detailTransitionSource(_ source: DetailTransitionSource) -> some View {
-        modifier(DetailTransitionSourceModifier(source: source))
-    }
 }
 
 struct GalleryDetailRoute: Hashable {
@@ -66,11 +55,4 @@ struct DownloadDetailRoute: Hashable {
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
-}
-
-private struct DetailTransitionSourceModifier: ViewModifier {
-    let source: DetailTransitionSource
-    func body(content: Content) -> some View {
-        content.matchedTransitionSource(id: source.item, in: source.namespace)
-    }
 }

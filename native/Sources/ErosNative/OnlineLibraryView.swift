@@ -361,6 +361,10 @@ private struct NativeDownloadSite {
             if !bootstrapped {
                 LocalRulesCatalog.shared.use(storage)
                 TranslationSettingsModel.shared.use(storage)
+                // Category badges need the installed dictionary before the first list frame.
+                await TranslationSettingsModel.shared.prepare()
+                try Task.checkCancellation()
+                try storage.lease.check()
             }
             if sources == nil {
                 sources = LibrarySourcesViewModel(repository: services.galleries, preferences: LibrarySourcePreferences(),
@@ -798,20 +802,17 @@ struct OnlineFeedView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var displayedPresentation: GalleryFeedPresentation?
-    @State private var galleryViewport = GalleryFeedViewport()
+    @State private var ownedViewport = GalleryFeedViewport()
+    private var galleryViewport: GalleryFeedViewport { searchViewport ?? ownedViewport }
 
     private var preferredPresentation: GalleryFeedPresentation {
-        if let style = GalleryMosaicStyle(preferences.value.galleryListLayout) {
-            return .mosaic(style, columns: verticalSizeClass == .compact ? 6 : 3)
-        }
-        return .list
+        GalleryFeedPresentation(layout: preferences.value.galleryListLayout, compact: verticalSizeClass == .compact)
     }
 
     private var presentation: GalleryFeedPresentation { displayedPresentation ?? preferredPresentation }
 
     @State private var galleryDownloads = GalleryDownloadListState()
     @ObservedObject private var rules = LocalRulesCatalog.shared
-    @State private var showHidden = false
     @State private var hiddenBudget = HiddenPageBudget()
     @State private var budgetContext: RequestContext?
     @State private var knownRuleTags = LibraryRuleTags()
@@ -831,7 +832,6 @@ struct OnlineFeedView: View {
         let context: RequestContext?
         let pages: Int
         let versions: String
-        let showHidden: Bool
         let allHidden: Bool
         let enabled: Bool
     }
@@ -860,16 +860,17 @@ struct OnlineFeedView: View {
     var resultLabel: String? = nil
     var onResultTap: (() -> Void)? = nil
     var onResultDrag: (() -> Void)? = nil
+    var searchViewport: GalleryFeedViewport? = nil
     var body: some View {
         let hidden = hiddenKeys
         let lastPageHidden = !feed.lastPageKeys.isEmpty && feed.lastPageKeys.isSubset(of: hidden)
         let accountRules = ruleAccount.map { rules.rules($0) } ?? []
         let visibleItems = (waitsForRules || feed.needsJapaneseTitles)
-            ? [] : feed.items.filter { showHidden || !hidden.contains($0.reference.key) }
+            ? [] : feed.items.filter { !hidden.contains($0.reference.key) }
         let rowStatuses = galleryDownloads.rowStatuses(scope: feed.context?.scope)
         Group {
             if let libraryActions {
-                let rows = libraryRows(items: visibleItems, hidden: hidden.count, lastPageHidden: lastPageHidden)
+                let rows = libraryRows(items: visibleItems, lastPageHidden: lastPageHidden)
                 GeometryReader { geometry in
                     LibraryFeedTable(actions: libraryActions, safeAreaInsets: geometry.safeAreaInsets,
                         rows: rows, presentation: presentation, galleryViewport: galleryViewport,
@@ -898,7 +899,7 @@ struct OnlineFeedView: View {
             } else {
                 ScrollViewReader { proxy in
                     let first = firstSearchRow
-                    searchList(visibleItems: visibleItems, hidden: hidden, lastPageHidden: lastPageHidden, first: first, rowStatuses: rowStatuses)
+                    searchList(visibleItems: visibleItems, lastPageHidden: lastPageHidden, first: first, rowStatuses: rowStatuses)
                         .onAppear { registerSearchStart(first, with: proxy) }
                         .onChange(of: first) { _, next in registerSearchStart(next, with: proxy) }
                         .task(id: presentation) { restoreSearchGallery(with: proxy, presentation: presentation) }
@@ -934,12 +935,10 @@ struct OnlineFeedView: View {
             knownRuleTags = LibraryRuleTags()
             galleryViewport.clear()
         }
-        .onChange(of: feed.presentationRevision) { showHidden = false }
         .onChange(of: accountRules) {
             hiddenBudget.reset()
             pageEntrancePlayer.discard(feed.pageEntrance)
         }
-        .onChange(of: showHidden) { pageEntrancePlayer.discard(feed.pageEntrance) }
         .onAppear { pageEntrancePlayer.discard(feed.pageEntrance) }
         .onDisappear {
             automaticPagination.cancelPending()
@@ -955,7 +954,7 @@ struct OnlineFeedView: View {
             if let account = ruleAccount { await rules.load(account) }
         }
         .task(id: HiddenLoadID(context: feed.context, pages: feed.pagesLoaded,
-            versions: accountRules.map { $0.id.uuidString + String($0.version) }.joined(), showHidden: showHidden,
+            versions: accountRules.map { $0.id.uuidString + String($0.version) }.joined(),
             allHidden: lastPageHidden, enabled: preferences.value.automaticallyLoadsNextPage)) {
             if budgetContext != feed.context { hiddenBudget.reset(); budgetContext = feed.context }
             if !lastPageHidden { hiddenBudget.reset() }
@@ -992,7 +991,7 @@ struct OnlineFeedView: View {
         }
     }
 
-    private func searchList(visibleItems: [GallerySummary], hidden: Set<GalleryKey>,
+    private func searchList(visibleItems: [GallerySummary],
         lastPageHidden: Bool, first: SearchRow, rowStatuses: [GalleryID: GalleryDownloadStatus]) -> some View {
         let mainScroll = pageScroll
         return List {
@@ -1020,7 +1019,7 @@ struct OnlineFeedView: View {
                     .id(SearchRow.summary)
             }
             if let account = ruleAccount {
-                LocalRuleListHeader(account: account, hidden: hidden.count, showHidden: $showHidden)
+                LocalRuleListHeader(account: account)
             }
             if case let .mosaic(style, columns) = presentation, let scope = feed.context?.scope, !visibleItems.isEmpty {
                 mosaic(visibleItems, scope: scope, rowStatuses: rowStatuses, style: style, columns: columns)
@@ -1073,11 +1072,11 @@ struct OnlineFeedView: View {
     private func currentLibraryRows() -> [LibraryFeedRow] {
         // A slow response can finish before SwiftUI sends its next representable update.
         let hidden = hiddenKeys
-        return libraryRows(items: feed.items.filter { showHidden || !hidden.contains($0.reference.key) },
-            hidden: hidden.count, lastPageHidden: !feed.lastPageKeys.isEmpty && feed.lastPageKeys.isSubset(of: hidden))
+        return libraryRows(items: feed.items.filter { !hidden.contains($0.reference.key) },
+            lastPageHidden: !feed.lastPageKeys.isEmpty && feed.lastPageKeys.isSubset(of: hidden))
     }
 
-    private func libraryRows(items: [GallerySummary], hidden: Int, lastPageHidden: Bool) -> [LibraryFeedRow] {
+    private func libraryRows(items: [GallerySummary], lastPageHidden: Bool) -> [LibraryFeedRow] {
         var rows: [LibraryFeedRow] = []
         if let error = feed.initialError, feed.items.isEmpty {
             rows.append(.init(id: .initialError, value: .error(error, busy: feed.refreshing)))
@@ -1091,14 +1090,14 @@ struct OnlineFeedView: View {
         }
         if waitsForRules && feed.hasLoaded && !feed.items.isEmpty, let account = ruleAccount {
             if let error = rules.errors[account] {
-                rows.append(.init(id: .rules, value: .rules(account, hidden: 0, revealed: false, error: error)))
+                rows.append(.init(id: .rules, value: .rules(account, error: error)))
             } else if feed.refreshError == nil {
                 rows.append(.init(id: .rulesLoading, value: .rulesLoading))
             }
             return rows
         }
-        if let account = ruleAccount, hidden > 0 || rules.errors[account] != nil {
-            rows.append(.init(id: .rules, value: .rules(account, hidden: hidden, revealed: showHidden, error: rules.errors[account])))
+        if let account = ruleAccount, let error = rules.errors[account] {
+            rows.append(.init(id: .rules, value: .rules(account, error: error)))
         }
         if galleryDownloads.isUnavailable(scope: feed.context?.scope) {
             rows.append(.init(id: .downloadUnavailable, value: .downloadUnavailable))
@@ -1133,10 +1132,9 @@ struct OnlineFeedView: View {
             GalleryListLoadingStatus(title: "正在读取本地规则…").padding(12)
         case .titlesLoading:
             GalleryListLoadingStatus(title: "正在读取标题…").padding(12)
-        case let .rules(account, hidden, revealed, error):
+        case let .rules(account, error):
             VStack(alignment: .leading, spacing: 6) {
-                LocalRuleListHeaderContent(hidden: hidden, revealed: revealed, error: error,
-                    toggle: { showHidden.toggle() }, retry: { Task { await rules.load(account, force: true) } })
+                LocalRuleListHeaderContent(error: error, retry: { Task { await rules.load(account, force: true) } })
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.vertical, 8)
         case .downloadUnavailable:
             GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).padding(.horizontal, 12).padding(.vertical, 8)
@@ -1230,7 +1228,7 @@ struct OnlineFeedView: View {
 
     private func entranceCue(for key: GalleryKey) -> PageEntranceCue? {
         guard let batch = feed.pageEntrance, batch.items.contains(key) else { return nil }
-        let visible = showHidden ? Set(batch.items) : Set(batch.items).subtracting(hiddenKeys)
+        let visible = Set(batch.items).subtracting(hiddenKeys)
         return batch.cue(for: key, visible: visible)
     }
 
@@ -1253,7 +1251,7 @@ struct OnlineFeedView: View {
                 guard ownsSource(), feed.context == context,
                       feed.items.contains(where: { $0.reference.key == key }) else { return }
                 let account = scope.storage.accountID
-                if !showHidden, rules.decision(detail.summary, account: account, tags: detail.tags).hidden {
+                if rules.decision(detail.summary, account: account, tags: detail.tags).hidden {
                     galleryViewport.prepareDetailReturn(in: presentation, excluding: key)
                     galleryViewport.resumeDetailReturn(in: presentation)
                 }
@@ -1264,7 +1262,7 @@ struct OnlineFeedView: View {
     private func paginationRow(lastPageHidden: Bool) -> LibraryPaginationRow {
         LibraryPaginationRow(pages: feed.pagesLoaded, items: feed.items.count,
             loading: feed.loadingMore, refreshing: feed.refreshing, needsRefresh: feed.paginationNeedsRefresh,
-            hasNext: feed.next != nil, canLoad: feed.canLoadMore, offersContinue: lastPageHidden && !showHidden,
+            hasNext: feed.next != nil, canLoad: feed.canLoadMore, offersContinue: lastPageHidden,
             error: feed.paginationError)
     }
 
@@ -1326,7 +1324,7 @@ struct OnlineFeedView: View {
                   feed.context == cursor.context, feed.pagesLoaded == page, feed.next == cursor,
                   feed.paginationError == nil, !feed.needsJapaneseTitles, !waitsForRules,
                   libraryActions == nil || ownsSource() else { return false }
-            let hidden = !showHidden && !feed.lastPageKeys.isEmpty && feed.lastPageKeys.isSubset(of: hiddenKeys)
+            let hidden = !feed.lastPageKeys.isEmpty && feed.lastPageKeys.isSubset(of: hiddenKeys)
             if allHidden {
                 return hidden && ruleAccount.map { rules.snapshots[$0] != nil } == true
             }

@@ -18,7 +18,7 @@ public struct EndpointBuilder: Sendable {
         guard !value.isEmpty, value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { throw AppError.invalidInput };return value
     }
     public func list(_ request: GalleryListRequest) throws -> HTTPRequest {
-        if let cursor = request.cursor {
+        if request.imageSearch == nil, let cursor = request.cursor {
             var url = try policy.parsing.navigationURL(cursor: cursor,context: request.context)
             if case .toplist = request.query.source {} else {
                 var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
@@ -61,8 +61,58 @@ public struct EndpointBuilder: Sendable {
             }
             if !advanced.isEmpty { query.append(URLQueryItem(name: "advsearch",value: "1"));query += advanced }
         }
+        if let image = request.imageSearch {
+            let scope = request.context.scope
+            guard let location = URL(string: image.location.value) else { throw AppError.parseMismatch }
+            let imageItems = try ImageSearchEndpoint.imageItems(at: location, scope: scope, policy: policy)
+            query += imageItems
+            if let cursor = request.cursor {
+                let continuation = try policy.parsing.navigationURL(cursor: cursor, context: request.context)
+                query += try ImageSearchEndpoint.pageItems(at: continuation, matching: imageItems, scope: scope, policy: policy)
+            }
+        }
+        if let position = request.position {
+            let parameter = try position.parameter()
+            query.append(URLQueryItem(name: parameter.name, value: parameter.value))
+            let name = position.direction.rawValue
+            let value: String
+            if let cursor = position.anchor {
+                let anchor = try policy.parsing.navigationURL(cursor: cursor, context: cursor.context)
+                let items = URLComponents(url: anchor, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let matches = items.filter { $0.name == name }
+                guard anchor.path == "/" || anchor.path.isEmpty, matches.count == 1,
+                      let raw = matches.first?.value, raw.utf8.count <= 48,
+                      raw.range(of: #"^[0-9]+(?:-[0-9]+)?$"#, options: .regularExpression) != nil else {
+                    throw AppError.parseMismatch
+                }
+                value = raw
+            } else {
+                // Absolute seeking can start without a page GID. The empty directional
+                // parameter follows the same form as the original client's first page.
+                value = ""
+            }
+            query.append(URLQueryItem(name: name, value: value))
+        }
         return try make(path: path,scope: request.context.scope,query: query)
     }
+    public func imageSearchUpload(_ image: ImageSearchUpload, scope: SessionScope) throws -> HTTPRequest {
+        let request = ImageSearchEndpoint.upload(image, scope: scope)
+        try policy.validate(request)
+        return request
+    }
+
+    public func imageSearchResult(_ response: HTTPResponse, scope: SessionScope) throws -> GalleryImageSearch {
+        guard response.scope == scope, response.finalURL == ImageSearchEndpoint.uploadURL(for: scope.storage.site),
+              [302, 303].contains(response.status),
+              let raw = ResponseClassifier.header("location", in: response), raw.utf8.count <= 8192,
+              raw.rangeOfCharacter(from: .controlCharacters) == nil,
+              let url = URL(string: raw, relativeTo: response.finalURL)?.absoluteURL else {
+            throw AppError.parseMismatch
+        }
+        _ = try ImageSearchEndpoint.imageItems(at: url, scope: scope, policy: policy)
+        return GalleryImageSearch(scope: scope, location: try SensitiveText(url.absoluteString))
+    }
+
     public func detail(_ request: GalleryRequest, thumbnailPage: Int? = nil) throws -> HTTPRequest {
         if let thumbnailPage, thumbnailPage < 0 { throw AppError.invalidInput }
         return try make(path: "/g/\(request.reference.key.galleryID.value)/\(component(request.reference.token.value))/",scope: request.scope,

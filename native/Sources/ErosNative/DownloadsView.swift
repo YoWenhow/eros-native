@@ -89,13 +89,12 @@ struct DownloadsView: View {
     @State private var blockRefreshFailed = false
     @State private var titleQuery = ""
     @State private var filterDownloads = false
-    @State private var showHidden = false
     private var normalizedTitleQuery: String { titleQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var queriedItems: [DownloadLibraryItem] {
         model.items(matchingTitle: normalizedTitleQuery)
     }
     private var presentedItems: [DownloadLibraryItem] {
-        queriedItems.filter { !filterDownloads || showHidden || !rules.decision($0.summary, account: scope.storage.accountID).hidden }
+        queriedItems.filter { !filterDownloads || !rules.decision($0.summary, account: scope.storage.accountID).hidden }
     }
     private var selectedItems: [DownloadLibraryItem] {
         presentedItems.filter { model.selection.contains($0.jobID) }
@@ -110,7 +109,6 @@ struct DownloadsView: View {
     }
 
     private var downloadList: some View {
-        let hidden = Set(queriedItems.filter { rules.decision($0.summary, account: scope.storage.accountID).hidden }.map(\.jobID))
         let items = presentedItems
         return List(selection: Binding(get: { model.selection }, set: { ids in
             if selecting, !deletingSelection { model.setSelection(ids) }
@@ -125,7 +123,7 @@ struct DownloadsView: View {
                     .selectionDisabled()
             }
             if filterDownloads {
-                LocalRuleListHeader(account: scope.storage.accountID, hidden: hidden.count, showHidden: $showHidden)
+                LocalRuleListHeader(account: scope.storage.accountID)
             }
             if let error = model.error {
                 let message = error == .primaryHasRetainedCopies
@@ -158,7 +156,7 @@ struct DownloadsView: View {
                     openGallery(GalleryDetailRoute(reference: reference, scope: scope, source: gallerySource, download: item))
                 }, openReader: { open(item) }, controlBusy: model.busyIDs.contains(item.jobID), control: { operate(item) })
                 .modifier(GalleryListRowStyle(showsSeparator: item.jobID != items.last?.jobID, hasTrailingControl: !selecting))
-                .detailTransitionSource(detailSource).background(NativeMainScrollAnchor())
+                .background(NativeMainScrollAnchor())
                 .background {
                     if !selecting {
                         Button { open(item) } label: {
@@ -259,7 +257,7 @@ struct DownloadsView: View {
         }
         .onChange(of:metadataRequest?.id) { updateActivity() }
         .onChange(of:moveRequest?.id) { if moveRequest != nil { updateActivity() } }
-        .onChange(of:filterDownloads) { showHidden = false; setSelecting(false) }
+        .onChange(of:filterDownloads) { setSelecting(false) }
         .onChange(of:model.target) { setSelecting(false) }
         .alert("删除此任务及其已下载文件？", item: $deleting) { id in
             Button("删除下载及图片", role: .destructive) { Task { await model.operate(.delete, id: id) } }
@@ -295,7 +293,6 @@ struct DownloadsView: View {
         .task(id: scope.storage.accountID) { await rules.load(scope.storage.accountID) }
         .task(id: imageBlocks.revision) { await refreshBlockedProgress() }
         .onChange(of: titleQuery) { setSelecting(false) }
-        .onChange(of: showHidden) { setSelecting(false) }
         .onChange(of: rules.rules(scope.storage.accountID)) { setSelecting(false) }
         .background(DownloadPageActivity { active in
             visible = active

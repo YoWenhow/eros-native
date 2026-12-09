@@ -22,9 +22,18 @@ public struct GalleryListParser: Sendable {
                 try HTMLParsing.text($0) == "No hits found"
             }
             if emptyMarker {
+                let url = response.finalURL
+                let isImageResult = (url.path == "/" || url.path.isEmpty) &&
+                    URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { item in
+                        item.name == "f_shash" && item.value?.range(
+                            of: #"^[a-fA-F0-9]{40}(?:;[a-fA-F0-9]{40})*$"#, options: .regularExpression) != nil
+                    } == true
+                let searchForm = "body > div.ido #searchbox form"
+                // File-search results keep the form but omit the text-search field.
+                let searchControl = isImageResult ? searchForm : searchForm + " input[name=f_search]"
                 guard try doc.select("#nb").first() != nil,
                       try doc.select("body > div.ido #toppane").first() != nil,
-                      try doc.select("body > div.ido #searchbox form input[name=f_search]").first() != nil,
+                      try doc.select(searchControl).first() != nil,
                       try doc.select("table.itg td.gl3c.glname, .itg .glink, .itg .gl1t").isEmpty()
                 else { throw AppError.parseMismatch }
                 let navigation = try HTMLParsing.pagination(doc, response: response, context: context, policy: policy)

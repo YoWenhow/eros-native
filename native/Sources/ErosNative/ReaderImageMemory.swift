@@ -9,15 +9,15 @@ import ErosServices
     private struct Entry {
         let image: UIImage
         let displayedLoader: ReaderViewModel?
-        let digest: String?
+        let fingerprint: ImageBlockFingerprint?
     }
     @ObservationIgnored private var cache = ReaderMemoryCache<Key, Entry>(maximumCost: 96 * 1024 * 1024, maximumCount: 12)
     private var displayRevision = 0
     @ObservationIgnored private var thumbnailBlocks = ReaderThumbnailBlockState()
     private(set) var blockedThumbnailPages: Set<Int> = []
-    var hasThumbnailDigests: Bool { thumbnailBlocks.hasDigests }
-    func reconcileThumbnailBlocks(activeDigests: Set<String>) {
-        thumbnailBlocks.reconcile(activeDigests: activeDigests)
+    var hasThumbnailFingerprints: Bool { thumbnailBlocks.hasFingerprints }
+    func reconcileThumbnailBlocks(matcher: ImageBlockMatcher) {
+        thumbnailBlocks.reconcile(matcher: matcher)
         if blockedThumbnailPages != thumbnailBlocks.blockedPages { blockedThumbnailPages = thumbnailBlocks.blockedPages }
     }
     let prefetch = ReaderPrefetchSession()
@@ -28,8 +28,9 @@ import ErosServices
         displayRevision &+= 1
     }
     func isBlocked(_ loader: ReaderViewModel) -> Bool {
-        guard let entry = loader.blockedImage else { return false }
-        return !revealedDigests.contains(entry.digest)
+        guard loader.blockedImage != nil else { return false }
+        guard let digest = loader.contentDigest else { return true }
+        return !revealedDigests.contains(digest)
     }
     private(set) var aspectRatios: [Int: Double] = [:]
     private func cached(_ index: Int, continuous: Bool) -> Entry? {
@@ -50,7 +51,8 @@ import ErosServices
     func restoreCached(_ page: PageIndex, using loader: ReaderViewModel, waitForOfflinePrefetch: Bool) async -> UIImage? {
         if waitForOfflinePrefetch && loader.isOffline { await prefetch.waitForPrefetch(of: page) }
         guard !Task.isCancelled, let entry = cached(page.value, continuous: false) else { return nil }
-        guard await loader.restoreDecoded(index: page, digest: entry.digest) else { return nil }
+        guard await loader.restoreDecoded(index: page, digest: entry.fingerprint?.digest,
+                                          perceptualHash: entry.fingerprint?.perceptualHash) else { return nil }
         await restoreBlockPreview(entry.image, loader: loader)
         return entry.image
     }
@@ -63,12 +65,14 @@ import ErosServices
             if loader.isOffline { await prefetch.waitForPrefetch(of: page) }
             guard !Task.isCancelled else { return nil }
             if let cached = cached(page.value, continuous: continuous) {
-                guard await loader.restoreDecoded(index: page, digest: cached.digest) else { return nil }
+                guard await loader.restoreDecoded(index: page, digest: cached.fingerprint?.digest,
+                                                  perceptualHash: cached.fingerprint?.perceptualHash) else { return nil }
                 await restoreBlockPreview(cached.image, loader: loader)
                 return cached.image
             }
         }
-        let image = await loader.loadDecoded(index: page, retry: retry) { data in
+        let image = await loader.loadDecoded(index: page, retry: retry,
+            perceptualHash: ReaderImageDecoder.perceptualHash) { data in
             try await ReaderImageDecoder.decode(data, continuous: continuous)
         }
         if let image { await restoreBlockPreview(image, loader: loader) }
@@ -86,7 +90,7 @@ import ErosServices
     func predecodeOffline(_ page: PageIndex, using reader: ReaderViewModel, continuous: Bool) async -> Bool {
         if cached(page.value, continuous: continuous) != nil { return true }
         let loader = reader.pageModel(index: page)
-        let image = await loader.loadDecoded(index: page) { data in
+        let image = await loader.loadDecoded(index: page, perceptualHash: ReaderImageDecoder.perceptualHash) { data in
             try await ReaderImageDecoder.decode(data, continuous: continuous)
         }
         loader.releaseCompressedBytes()
@@ -107,14 +111,14 @@ import ErosServices
     func insert(_ image: UIImage, loader: ReaderViewModel, index: Int, continuous: Bool,
                 displayed: Bool = true, onlyIfSpace: Bool = false) -> Bool {
         let blocked = loader.blockedImage != nil
-        thumbnailBlocks.record(page: index, digest: loader.contentDigest, blocked: blocked)
+        thumbnailBlocks.record(page: index, fingerprint: loader.contentFingerprint, blocked: blocked)
         if blockedThumbnailPages.contains(index) != blocked { blockedThumbnailPages = thumbnailBlocks.blockedPages }
         guard let bitmap = image.cgImage else { return false }
         let cost = bitmap.bytesPerRow * bitmap.height
         guard cost <= cache.maximumCost else { return false }
         if onlyIfSpace, cache.count == cache.maximumCount || cost > cache.maximumCost - cache.cost { return false }
         aspectRatios[index] = image.size.height / max(1, image.size.width)
-        let entry = Entry(image: image, displayedLoader: displayed ? loader : nil, digest: loader.contentDigest)
+        let entry = Entry(image: image, displayedLoader: displayed ? loader : nil, fingerprint: loader.contentFingerprint)
         cache.insert(entry, for: Key(index: index, continuous: continuous), cost: cost)
         displayRevision &+= 1
         return true

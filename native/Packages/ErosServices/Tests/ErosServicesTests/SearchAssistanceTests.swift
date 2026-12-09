@@ -38,6 +38,28 @@ private actor SuggestTransport:HTTPTransport {
         store.record("ex",scope:ex);XCTAssertEqual(store.load(scope:eh).first, "ex")
         store.clear(scope:eh);XCTAssertTrue(store.load(scope:eh).isEmpty);XCTAssertTrue(store.load(scope:ex).isEmpty)
     }
+    func testPresetHistoryPreviewDoesNotMigrateLegacyHistory() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let owner = AccountID(UUID())
+        let oldKey = "native.search.history.v1." + owner.value.uuidString
+        let newKey = "native.search.history.v2." + owner.value.uuidString
+        let eh = StorageScope(accountID: owner, site: .eh)
+        let ex = StorageScope(accountID: owner, site: .ex)
+        let store = SearchHistoryStore(defaults: defaults)
+
+        XCTAssertEqual(store.load(scope: ex, migrateLegacy: false), [])
+        XCTAssertNil(defaults.object(forKey: newKey))
+        defaults.set(["shared", "eh"], forKey: oldKey + ".eh")
+        defaults.set(["shared", "ex"], forKey: oldKey + ".ex")
+
+        XCTAssertEqual(store.load(scope: ex, migrateLegacy: false), ["shared", "ex", "eh"])
+        XCTAssertNil(defaults.object(forKey: newKey))
+        XCTAssertEqual(store.load(scope: eh), ["shared", "eh", "ex"])
+        XCTAssertEqual(defaults.stringArray(forKey: newKey), ["shared", "eh", "ex"])
+    }
+
     func testMergesLegacyHistoryOnceAndClearDoesNotRestoreIt() throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

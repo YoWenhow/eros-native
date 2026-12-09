@@ -3,6 +3,7 @@ import ErosCore
 
 public struct NetworkPolicy: Sendable {
     public let allowOriginalImageRequests: Bool
+    public let allowImageSearchUpload: Bool
     public let allowArchiveWrite: Bool
     public let allowMyTagsWrite: Bool
     public let allowGalleryInteractions: Bool
@@ -17,8 +18,9 @@ public struct NetworkPolicy: Sendable {
     public let mediaHosts: Set<String>
     public let allowHathThumbnailSprites: Bool
     public let allowHathReaderImages: Bool
-    public init(parsing: ParsingPolicy = ParsingPolicy(), mediaHosts: Set<String> = [], allowHathThumbnailSprites: Bool = false, allowHathReaderImages: Bool = false, allowMPVAPI: Bool = false, allowGalleryAPI: Bool = false, allowGalleryInteractions: Bool = false, allowMyTagsWrite: Bool = false, allowOriginalImageRequests: Bool = false, allowArchiveWrite: Bool = false, allowGalleryTitleReads: Bool = false, allowForumProfileRead: Bool = false, allowForumAvatarRead: Bool = false, allowImageQuotaReset: Bool = false, allowSiteConfigurationWrite: Bool = false) {
+    public init(parsing: ParsingPolicy = ParsingPolicy(), mediaHosts: Set<String> = [], allowHathThumbnailSprites: Bool = false, allowHathReaderImages: Bool = false, allowMPVAPI: Bool = false, allowGalleryAPI: Bool = false, allowGalleryInteractions: Bool = false, allowMyTagsWrite: Bool = false, allowOriginalImageRequests: Bool = false, allowArchiveWrite: Bool = false, allowGalleryTitleReads: Bool = false, allowForumProfileRead: Bool = false, allowForumAvatarRead: Bool = false, allowImageQuotaReset: Bool = false, allowSiteConfigurationWrite: Bool = false, allowImageSearchUpload: Bool = false) {
         self.allowOriginalImageRequests = allowOriginalImageRequests
+        self.allowImageSearchUpload = allowImageSearchUpload
         self.allowArchiveWrite = allowArchiveWrite
         self.allowMyTagsWrite=allowMyTagsWrite
         self.allowGalleryInteractions=allowGalleryInteractions
@@ -51,6 +53,12 @@ public struct NetworkPolicy: Sendable {
     }
 
     public func validate(_ url: URL, scope: SessionScope, allowMedia: Bool = false) throws {
+        if url.path == ImageSearchEndpoint.path {
+            guard allowImageSearchUpload, url == ImageSearchEndpoint.uploadURL(for: scope.storage.site) else {
+                throw AppError.accessDenied
+            }
+            return
+        }
         if OriginalImageEndpoint.matchesPath(url), !allowOriginalImageRequests { throw AppError.accessDenied }
         let readerPeer = allowMedia && allowHathReaderImages && HathReaderURL.allows(url)
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
@@ -126,6 +134,10 @@ public struct NetworkPolicy: Sendable {
                   !key.contains("\r"), !key.contains("\n"), !value.contains("\r"), !value.contains("\n") else { throw AppError.accessDenied }
         }
         guard request.method != .get || request.body == nil else { throw AppError.invalidInput }
+        if request.url.path == ImageSearchEndpoint.path {
+            try ImageSearchEndpoint.validateUpload(request)
+            return
+        }
         if request.method == .post, request.url.path == SiteConfigurationEndpoint.path {
             guard allowSiteConfigurationWrite,
                   request.url == SiteConfigurationEndpoint.url(for: request.scope.storage.site),
@@ -250,7 +262,7 @@ public struct NetworkPolicy: Sendable {
     }
 }
 
-public enum ResponseKind: Sendable { case html, json, image, mpvJSON, galleryTitlesJSON, galleryMutationJSON, galleryInteractionJSON, myTagsMutationJSON }
+public enum ResponseKind: Sendable { case html, json, image, mpvJSON, galleryTitlesJSON, galleryMutationJSON, galleryInteractionJSON, myTagsMutationJSON, imageSearchRedirect }
 public struct ResponseClassifier: Sendable {
     public let policy: NetworkPolicy
     public init(policy: NetworkPolicy = NetworkPolicy()) { self.policy = policy }
@@ -271,6 +283,14 @@ public struct ResponseClassifier: Sendable {
         try policy.validate(response.finalURL,scope: request.scope,allowMedia: kind == .image)
         if (300...399).contains(response.status), let location = Self.header("location",in: response),
            let target = URL(string: location,relativeTo: response.finalURL)?.absoluteURL, policy.isLogin(target) { throw AppError.authenticationRequired }
+        if kind == .imageSearchRedirect, [302, 303].contains(response.status) {
+            guard policy.allowImageSearchUpload, request.method == .post,
+                  response.finalURL == request.url,
+                  request.url == ImageSearchEndpoint.uploadURL(for: request.scope.storage.site) else {
+                throw AppError.accessDenied
+            }
+            return
+        }
         if kind == .html, policy.isGalleryHTMLRead(request, at: response.finalURL),
            let error = GallerySiteNotice.responseError(response) {
             throw error
@@ -325,6 +345,8 @@ public struct ResponseClassifier: Sendable {
         case .json:
             guard mime == "application/json" else { throw AppError.unsupportedContent }
             do { _ = try JSONSerialization.jsonObject(with: response.body) } catch { throw AppError.parseMismatch }
+        case .imageSearchRedirect:
+            throw AppError.parseMismatch
         case .image:
             try ImageResolutionPolicy.validateImageResponse(response,scope: request.scope)
         }

@@ -15,6 +15,7 @@ public struct AppContainer: Sendable {
     public let commentMutations: CommentMutationService
     public let commentDrafts: CommentDraftStore
     public let galleries: any GalleryRepository
+    public let imageSearch: ImageSearchService
     public let galleryTitleLookup: GalleryTitleLookup?
     public let images: any ImagePageResolver
     public let sessions: any SessionProvider
@@ -34,6 +35,10 @@ public struct AppContainer: Sendable {
                 availableDownloadSites: (@Sendable (AccountID) async -> Set<Site>)? = nil,
                 galleryTitleClient: HTTPClient? = nil) {
         self.storage = storage
+        let imageSearchPolicy = NetworkPolicy(parsing: client.classifier.policy.parsing, allowImageSearchUpload: true)
+        let imageSearchClient = HTTPClient(transport: URLSessionTransport(policy: imageSearchPolicy,
+            credentials: sessions as? any RequestCredentials), policy: imageSearchPolicy)
+        self.imageSearch = ImageSearchService(client: imageSearchClient, sessions: sessions)
         self.galleryTitleLookup = galleryTitleLookup
         let support = storage?.layout.applicationSupport ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let caches = storage?.layout.caches ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]

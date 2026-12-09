@@ -100,6 +100,7 @@ struct OnlineDetailView: View {
     let downloads: DownloadCoordinator?
     let readOnly: Bool
     let websiteFavoritesAvailable: Bool
+    private let readerPipeline: ImagePipeline?
     private var reference: GalleryReference { route.reference }
     private var scope: SessionScope { route.scope }
     @ObservedObject private var rules = LocalRulesCatalog.shared
@@ -149,8 +150,9 @@ struct OnlineDetailView: View {
     @State private var localFavorites: LocalFavoritesViewModel
     init(services: AppContainer, previews: PreviewImageLoader, route: GalleryDetailRoute,
         downloads: DownloadCoordinator? = nil, readOnly: Bool = false, router: GalleryDetailRouter? = nil,
-        websiteFavoritesAvailable: Bool) {
+        websiteFavoritesAvailable: Bool, readerPipeline: ImagePipeline? = nil) {
         self.route = route
+        self.readerPipeline = readerPipeline
         self.readOnly = readOnly
         self.websiteFavoritesAvailable = websiteFavoritesAvailable && !readOnly
         self.downloads = downloads
@@ -234,8 +236,10 @@ struct OnlineDetailView: View {
                 loadStatus
             }
         }
-        .fullScreenCover(item: $selectedInformation) { information in
+        .sheet(item: $selectedInformation) { information in
             GalleryInfoView(information: information, websiteFavorites: websiteFavoritesAvailable ? websiteFavorites : nil)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(item:$downloadSheet) { selected in
             switch selected {
@@ -638,6 +642,13 @@ struct OnlineDetailView: View {
         Text("页面预览").font(.title3.bold())
             .detailSectionEntrance(firstContentEntrance?.cue(for: .previews), player: bodyEntrancePlayer)
         thumbnailGrid
+            .matchImageBlockThumbnails(scope: scope) {
+                guard let service = services.storage?.imageBlocks else { return ImageBlockMatcher([]) }
+                try await previews.validate(scope: scope)
+                let matcher = try await service.matcher(owner: scope.storage.accountID)
+                try await previews.validate(scope: scope)
+                return matcher
+            }
         thumbnailFooter
             .detailSectionEntrance(firstContentEntrance?.cue(for: .footer), player: bodyEntrancePlayer)
     }
@@ -686,30 +697,37 @@ struct OnlineDetailView: View {
                 ForEach(Array(stride(from: 0, to: items.count, by: 3)), id: \.self) { start in
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(Array(items[start..<min(start + 3, items.count)]), id: \.page.index.value) { item in
-                            thumbnailCell(item).frame(width: width, height: 176)
+                            thumbnailCell(item).frame(width: width, height: DetailPageThumbnail.height)
                         }
                         ForEach(0..<max(0, 3 - (items.count - start)), id: \.self) { _ in
-                            Color.clear.frame(width: width, height: 176)
+                            Color.clear.frame(width: width, height: DetailPageThumbnail.height)
                         }
                     }
                 }
             }
-        }.frame(height: CGFloat(rows * 176 + max(0, rows - 1) * 14))
+        }.frame(height: CGFloat(rows) * DetailPageThumbnail.height + CGFloat(max(0, rows - 1) * 14))
     }
     private func thumbnailCell(_ item: GalleryThumbnail) -> some View {
-        Button { openReader(.online(reference, item.page.index, scope, webtoonHint: readerWebtoonHint)) } label: {
-            VStack(spacing: 6) {
-                OnlinePreview(url: item.thumbnailURL, loader: previews, scope: scope,
-                    size: item.thumbnailSize, offset: item.horizontalOffset, deferUntilVisible: true,
-                    imagePageURL: item.page.reference.key.site == scope.storage.site ? item.page.pageURL : nil,
-                    fadesWhenReady: true)
-                    .frame(height: 150)
-                Text("第 \(item.page.index.displayNumber) 页").font(.caption).lineLimit(1).frame(height: 20)
-                    .pageEntranceDrawing()
-            }.frame(minWidth: 0, maxWidth: .infinity).frame(height: 176)
-        }.buttonStyle(.plain)
-            .pageEntrance(model.thumbnailEntrance?.cue(for: item.page.index.value), player: previewEntrancePlayer)
+        let allowsBlocking = !readOnly && readerPipeline != nil && services.storage?.imageBlocks != nil
+        return DetailPageThumbnail(item: item, scope: scope, previews: previews, open: {
+            openReader(.online(reference, item.page.index, scope, webtoonHint: readerWebtoonHint))
+        }, block: allowsBlocking ? { blockThumbnail(item) } : nil)
+        .pageEntrance(model.thumbnailEntrance?.cue(for: item.page.index.value), player: previewEntrancePlayer)
     }
+
+    private func blockThumbnail(_ item: GalleryThumbnail) {
+        guard phase == .active, !showsBlockedNotice, !readOnly,
+              let readerPipeline, let imageBlocks = services.storage?.imageBlocks else { return }
+        let document = ReaderDocument(reference: reference, scope: scope, repository: services.galleries)
+        let reader = ReaderViewModel(document: document, pipeline: readerPipeline, database: services.database,
+            sessions: services.sessions, index: item.page.index, imageBlocks: imageBlocks)
+        let thumbnail = PreviewBitmapKey(url: item.thumbnailURL, scope: scope,
+            size: item.thumbnailSize, offset: item.horizontalOffset,
+            imagePageURL: item.page.reference.key.site == scope.storage.site ? item.page.pageURL : nil)
+        ThumbnailImageBlockActions.shared.submit(item.page, summary: model.detail?.summary,
+            reader: reader, thumbnail: thumbnail, previews: previews)
+    }
+
     private var websiteFavoriteActionEnabled: Bool {
         websiteFavoritesAvailable && websiteFavoriteSheet == nil && websiteFavoriteTask == nil && websiteFavorites?.busy == false
     }
@@ -801,6 +819,57 @@ struct OnlineDetailView: View {
 
 }
 
+private struct DetailPageThumbnail: View {
+    private static let imageHeight: CGFloat = 150
+    private static let labelHeight: CGFloat = 20
+    private static let spacing: CGFloat = 6
+    static let height = imageHeight + labelHeight + spacing
+
+    let item: GalleryThumbnail
+    let scope: SessionScope
+    let previews: PreviewImageLoader
+    let open: () -> Void
+    let block: (() -> Void)?
+    @State private var artworkSize: PixelSize?
+
+    var body: some View {
+        Button(action: open) {
+            VStack(spacing: Self.spacing) {
+                OnlinePreview(url: item.thumbnailURL, loader: previews, scope: scope,
+                    size: item.thumbnailSize, offset: item.horizontalOffset, deferUntilVisible: true,
+                    imagePageURL: item.page.reference.key.site == scope.storage.site ? item.page.pageURL : nil,
+                    fadesWhenReady: true, preparesThumbnailBlockHash: true,
+                    onBitmapSize: { artworkSize = $0 })
+                    .frame(height: Self.imageHeight)
+                Text("第 \(item.page.index.displayNumber) 页")
+                    .font(.caption).lineLimit(1).frame(height: Self.labelHeight)
+                    .pageEntranceDrawing()
+            }
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .frame(height: Self.height)
+        }
+        .buttonStyle(.plain)
+        .contentShape(.contextMenuPreview, ArtworkShape(size: artworkSize ?? item.thumbnailSize))
+        .contextMenu {
+            if let block { Button("加入图像屏蔽", systemImage: "hand.raised", action: block) }
+        }
+    }
+
+    private struct ArtworkShape: Shape {
+        let size: PixelSize?
+
+        func path(in rect: CGRect) -> Path {
+            let imageBounds = CGRect(x: rect.minX, y: rect.minY,
+                width: rect.width, height: min(rect.height, DetailPageThumbnail.imageHeight))
+            guard let size, !imageBounds.isEmpty else { return Path(imageBounds) }
+            let fitted = GalleryMosaicGeometry.fittedImageSize(size, within: imageBounds.size)
+            return Path(roundedRect: CGRect(x: imageBounds.midX - fitted.width / 2,
+                y: imageBounds.midY - fitted.height / 2, width: fitted.width, height: fitted.height),
+                cornerRadius: 4)
+        }
+    }
+}
+
 struct OnlinePreview: View {
     let url: URL?
     let loader: PreviewImageLoader
@@ -809,9 +878,11 @@ struct OnlinePreview: View {
     let showsCachedBitmap: Bool
     let fadesWhenReady: Bool
     let placeholder: UIImage?
+    private let preparesThumbnailBlockHash: Bool
     private let mosaicArtwork: GalleryMosaicArtwork?
     private let libraryCoverSource: DetailTransitionSource?
     @Environment(\.libraryZoomSources) private var libraryZoomSources
+    @Environment(\.pageThumbnailImageRules) private var pageThumbnailImageRules
     private let onBitmapSize: ((PixelSize) -> Void)?
     private let key: PreviewBitmapKey
     private let bitmap: PreviewRenderMemory<PreviewBitmapKey, UIImage>.Entry
@@ -819,15 +890,27 @@ struct OnlinePreview: View {
     @State private var validated = false
     @State private var lastRequest: PreviewBitmapKey?
     @State private var failure: String?
+    @State private var thumbnailHash: ThumbnailHash?
+
+    private struct ThumbnailHashRequest: Equatable {
+        let key: PreviewBitmapKey
+        let image: ObjectIdentifier
+    }
+    private struct ThumbnailHash {
+        let request: ThumbnailHashRequest
+        let value: ImagePerceptualHash?
+    }
+
     private struct PreviewTask: Hashable { let key: PreviewBitmapKey; let visible: Bool; let needsBitmap: Bool }
     init(url: URL?, loader: PreviewImageLoader, scope: SessionScope, size: PixelSize? = nil,
          offset: NonnegativeCount? = nil, deferUntilVisible: Bool = false, imagePageURL: URL? = nil,
          showsCachedBitmap: Bool = false, placeholder: UIImage? = nil, fadesWhenReady: Bool = false,
-         libraryCoverSource: DetailTransitionSource? = nil,
+         preparesThumbnailBlockHash: Bool = false, libraryCoverSource: DetailTransitionSource? = nil,
          mosaicArtwork: GalleryMosaicArtwork? = nil, onBitmapSize: ((PixelSize) -> Void)? = nil) {
         self.url = url; self.loader = loader; self.scope = scope; self.deferUntilVisible = deferUntilVisible
         self.showsCachedBitmap = showsCachedBitmap
         self.fadesWhenReady = fadesWhenReady
+        self.preparesThumbnailBlockHash = preparesThumbnailBlockHash
         self.placeholder = placeholder
         self.mosaicArtwork = mosaicArtwork
         self.libraryCoverSource = libraryCoverSource
@@ -837,13 +920,25 @@ struct OnlinePreview: View {
     }
     var body: some View {
         let mayShowCached = (showsCachedBitmap || fadesWhenReady) && failure == nil
-        let renderedImage = (lastRequest == key && validated || mayShowCached) ? bitmap.value : nil
+        let loadedImage = (lastRequest == key && validated || mayShowCached) ? bitmap.value : nil
+        let hashRequest = thumbnailHashRequest(for: loadedImage)
+        let (renderedImage, blocked) = visibleImage(loadedImage, request: hashRequest)
         let needsSize = mosaicArtwork != nil || onBitmapSize != nil || (libraryCoverSource != nil && libraryZoomSources != nil)
         let renderedSize = needsSize ? renderedImage?.cgImage.flatMap {
             try? PixelSize(width: $0.width, height: $0.height)
         } : nil
         Group {
-            if fadesWhenReady {
+            if blocked {
+                VStack(spacing: 3) {
+                    Image(systemName: "eye.slash")
+                    Text("已屏蔽")
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityElement(children: .combine)
+                .pageEntranceDrawing()
+            } else if fadesWhenReady {
                 PreviewImageArrival(key: key, ready: renderedImage != nil, memory: PreviewBitmaps.shared.memory) { opacity in
                     artwork(renderedImage, size: renderedSize, opacity: opacity)
                 }
@@ -860,6 +955,12 @@ struct OnlinePreview: View {
             return frame.maxY > -700 && frame.minY < UIScreen.main.bounds.height + 700
         } action: { nearViewport in
             if deferUntilVisible { isVisible = nearViewport }
+        }
+        .task(id: hashRequest) {
+            guard let hashRequest, let loadedImage, thumbnailHash?.request != hashRequest else { return }
+            let value = await ReaderImageDecoder.perceptualHash(loadedImage)
+            guard !Task.isCancelled, bitmap.value === loadedImage else { return }
+            thumbnailHash = ThumbnailHash(request: hashRequest, value: value)
         }
         .task(id: PreviewTask(key: key, visible: !deferUntilVisible || isVisible, needsBitmap: bitmap.value == nil)) {
             // Offscreen cells keep a lightweight observable slot. Its image is
@@ -892,6 +993,24 @@ struct OnlinePreview: View {
                 }
             }
         }
+    }
+
+    private func thumbnailHashRequest(for image: UIImage?) -> ThumbnailHashRequest? {
+        guard let rules = pageThumbnailImageRules, let image else { return nil }
+        if !preparesThumbnailBlockHash {
+            guard case .ready(let matcher) = rules, matcher.hasPerceptualRules else { return nil }
+        }
+        return ThumbnailHashRequest(key: key, image: ObjectIdentifier(image))
+    }
+
+    private func visibleImage(_ image: UIImage?, request: ThumbnailHashRequest?) -> (UIImage?, Bool) {
+        guard let rules = pageThumbnailImageRules else { return (image, false) }
+        guard case .ready(let matcher) = rules else { return (nil, false) }
+        // Prepare detail thumbnails before displaying them so the first rule can be applied without blanking the grid.
+        guard preparesThumbnailBlockHash || matcher.hasPerceptualRules else { return (image, false) }
+        guard let request, let thumbnailHash, thumbnailHash.request == request else { return (nil, false) }
+        let blocked = matcher.match(.init(perceptualHash: thumbnailHash.value)) != nil
+        return (blocked ? nil : image, blocked)
     }
 
     private func artwork(_ image: UIImage?, size: PixelSize?, opacity: Double) -> some View {
@@ -968,7 +1087,9 @@ struct OnlineDestination: View {
     let route: OnlineRoute
     @ObservedObject var model: OnlineLibraryModel
     var context:LinkBrowseContext? = nil
+    var searchNavigation: NativeSearchPage.Navigation? = nil
     let isCoveredByChild: @MainActor () -> Bool
+    let isCurrentSearchResult: @MainActor () -> Bool
     let openDownloadDetail: @MainActor (DownloadLibraryItem, DetailTransitionSource?) -> Void
     let onDownloadSelectionChange: @MainActor (Bool) -> Void
     private var activeScope:SessionScope? { context?.scope ?? model.state?.scope }
@@ -999,8 +1120,9 @@ struct OnlineDestination: View {
                         .nativeTabPage(routeID: detail.id, nonScrolling: true)
                 }
             case .searchResults(let search):
-                if let services, activeScope == search.scope, model.canRequestNetwork {
-                    SearchResultsView(services: services, previews: previews, route: search).id(search.id)
+                if let services, let searchNavigation, activeScope == search.scope, model.canRequestNetwork {
+                    SearchResultsView(services: services, previews: previews, route: search,
+                        searchNavigation: searchNavigation, isCurrent: isCurrentSearchResult).id(search.id)
                 } else {
                     NativeStateView(title: "会话已变化", message: "请返回后重新搜索。", symbol: "magnifyingglass")
                         .nativeTabPage(routeID: search.id, nonScrolling: true)
@@ -1022,7 +1144,8 @@ struct OnlineDestination: View {
                     OnlineDetailView(services: services, previews: previews, route: detail,
                         downloads: context == nil ? model.downloads : nil, readOnly: context != nil,
                         router: context == nil ? model.detailRouter : nil,
-                        websiteFavoritesAvailable: model.state?.authentication == .authenticated).id(detail.id)
+                        websiteFavoritesAvailable: model.state?.authentication == .authenticated,
+                        readerPipeline: context == nil ? model.readerPipeline : nil).id(detail.id)
                 } else {
                     NativeStateView(title: "会话已变化", message: "请返回列表重新打开。", symbol: "person.crop.circle")
                         .nativeTabPage(routeID: detail.id, nonScrolling: true)

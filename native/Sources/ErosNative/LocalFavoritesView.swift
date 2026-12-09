@@ -19,15 +19,12 @@ struct LocalFavoritesView: View {
         _model = State(initialValue: LocalFavoritesViewModel(database: services.database, sessions: services.sessions, scope: scope))
     }
     @ObservedObject private var rules = LocalRulesCatalog.shared
-    @State private var showHidden = false
     var body: some View {
         let results = model.items.filter { $0.summary.titleContains(titleQuery) }
-        let hiddenKeys = Set(results.filter { rules.decision($0.summary, account: model.scope.storage.accountID).hidden }
-            .map(\.summary.reference.key))
-        let visibleItems = results.filter { showHidden || !hiddenKeys.contains($0.summary.reference.key) }
+        let visibleItems = results.filter { !rules.decision($0.summary, account: model.scope.storage.accountID).hidden }
         let rowStatuses = galleryDownloads.rowStatuses(scope: model.scope)
         GalleryCollectionList(source: titleQuery) { presentation, viewport in
-            LocalRuleListHeader(account: model.scope.storage.accountID, hidden: hiddenKeys.count, showHidden: $showHidden)
+            LocalRuleListHeader(account: model.scope.storage.accountID)
             if galleryDownloads.isUnavailable(scope: model.scope) {
                 GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).background(NativeMainScrollAnchor())
             }

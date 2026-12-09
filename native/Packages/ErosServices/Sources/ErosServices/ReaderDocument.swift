@@ -73,6 +73,15 @@ public actor ReaderDocument {
     public func seed(_ cached: GallerySummary?) {
         if summary == nil, let cached, cached.reference == reference, (cached.pageCount?.value ?? 0) > 0 { summary = cached }
     }
+    /// Reuse a page supplied by the current gallery detail.
+    public func seed(_ page: ReaderPage, summary: GallerySummary?) {
+        seed(summary)
+        guard page.reference == reference, page.reference.key.site == scope.storage.site,
+              let count = self.summary?.pageCount?.value, page.index.value < count,
+              pages[page.index] == nil else { return }
+        pages[page.index] = page
+    }
+
     public func page(at index: PageIndex) async throws -> ReaderPage {
         let summary = try await prepare()
         guard index.value < summary.pageCount!.value else { throw AppError.invalidInput }

@@ -114,21 +114,77 @@ struct ReaderThumbnailBlockStateTests {
         _ = try await service.add(digest: unrelated, owner: owner)
         _ = try await service.add(digest: repeated, owner: foreign)
         var state = ReaderThumbnailBlockState()
-        state.record(page: 0, digest: repeated, blocked: true)
-        state.record(page: 4, digest: unrelated, blocked: true)
-        state.record(page: 9, digest: repeated, blocked: true)
+        state.record(page: 0, fingerprint: .init(digest: repeated), blocked: true)
+        state.record(page: 4, fingerprint: .init(digest: unrelated), blocked: true)
+        state.record(page: 9, fingerprint: .init(digest: repeated), blocked: true)
         #expect(state.blockedPages == [0, 4, 9])
         try await service.remove(rule, owner: owner)
         let reopened = ImageBlockService(url: url)
-        state.reconcile(activeDigests: Set(try await reopened.entries(owner: owner).map(\.digest)))
+        state.reconcile(matcher: try await reopened.matcher(owner: owner))
         #expect(state.blockedPages == [4])
         #expect(try await reopened.match(digest: repeated, owner: foreign) != nil)
         // The same file may be blocked again later; a replaced page has its own fingerprint.
-        state.record(page: 9, digest: unrelated, blocked: true)
-        _ = try await reopened.add(digest: repeated, owner: owner)
-        state.reconcile(activeDigests: Set(try await reopened.entries(owner: owner).map(\.digest)))
+        state.record(page: 9, fingerprint: .init(digest: unrelated), blocked: true)
+        let repeatedAgain = try await reopened.add(digest: repeated, owner: owner)
+        state.reconcile(matcher: try await reopened.matcher(owner: owner))
         #expect(state.blockedPages == [0, 4, 9])
-        state.reconcile(activeDigests: [repeated])
+        state.reconcile(matcher: ImageBlockMatcher([repeatedAgain]))
         #expect(state.blockedPages == [0])
+    }
+}
+
+struct PerceptualImageBlockServiceTests {
+    @Test func perceptualRuleMatchesAReencodedPageAndOnlyItsOwnersThumbnails() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("rules.sqlite")
+        let service = ImageBlockService(url: url)
+        let owner = AccountID(UUID())
+        let other = AccountID(UUID())
+        let base = ImagePerceptualHash(bits: 0x425935F002015050)
+        let near = ImagePerceptualHash(bits: base.bits ^ 0x001FF800)
+        let outside = ImagePerceptualHash(bits: base.bits ^ 0x003FF800)
+        let digest = String(repeating: "a", count: 64)
+        let recompressed = String(repeating: "b", count: 64)
+        let rule = try await service.add(digest: digest, owner: owner, perceptualHash: base)
+        let duplicate = try await service.add(digest: recompressed, owner: owner, perceptualHash: base)
+        #expect(duplicate.id == rule.id)
+
+        let reopened = ImageBlockService(url: url)
+        let ownerRules = try await reopened.matcher(owner: owner)
+        let otherRules = try await reopened.matcher(owner: other)
+        #expect(ownerRules.entries.map(\.id) == [rule.id])
+        #expect(ownerRules.match(.init(digest: recompressed, perceptualHash: near))?.id == rule.id)
+        #expect(ownerRules.match(.init(perceptualHash: near))?.id == rule.id)
+        #expect(ownerRules.match(.init(perceptualHash: outside)) == nil)
+        #expect(otherRules.match(.init(perceptualHash: near)) == nil)
+
+        var state = ReaderThumbnailBlockState()
+        state.record(page: 2, fingerprint: .init(perceptualHash: near), blocked: true)
+        state.reconcile(matcher: ownerRules)
+        #expect(state.blockedPages == [2])
+        try await reopened.remove(rule, owner: owner)
+        state.reconcile(matcher: try await reopened.matcher(owner: owner))
+        #expect(state.blockedPages.isEmpty)
+    }
+
+    @Test func enrichingALegacyRulePreservesItsIdentityAndNote() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = ImageBlockService(url: root.appendingPathComponent("rules.sqlite"))
+        let owner = AccountID(UUID())
+        let digest = String(repeating: "e", count: 64)
+        let original = try await service.add(digest: digest, owner: owner, note: "legacy rule")
+        let before = try await service.matcher(owner: owner)
+        #expect(before.match(.init(digest: digest))?.id == original.id)
+        #expect(before.hasPerceptualRules == false)
+
+        let hash = ImagePerceptualHash(bits: 0x12101148F12358)
+        let updated = try await service.add(digest: digest, owner: owner, perceptualHash: hash, note: "new input")
+        #expect(updated.id == original.id)
+        #expect(updated.note == original.note)
+        #expect(updated.createdAt == original.createdAt)
+        let after = try await service.matcher(owner: owner)
+        #expect(after.match(.init(perceptualHash: hash))?.id == original.id)
     }
 }

@@ -270,24 +270,40 @@ public struct GalleryListRequest: Codable, Equatable, Sendable {
     public let query: GalleryQuery
     public let context: RequestContext
     public let cursor: PageCursor?
+    public let position: GallerySearchPosition?
+    public let imageSearch: GalleryImageSearch?
     public let requiresRankingRuleTags: Bool
     public let prefersJapaneseTitles: Bool
     public init(query: GalleryQuery, context: RequestContext, cursor: PageCursor? = nil,
-                requiresRankingRuleTags: Bool = false, prefersJapaneseTitles: Bool = false) throws {
+                position: GallerySearchPosition? = nil, imageSearch: GalleryImageSearch? = nil,
+                requiresRankingRuleTags: Bool = false,
+                prefersJapaneseTitles: Bool = false) throws {
         guard cursor == nil || cursor?.context == context else { throw AppError.scopeMismatch }
+        if let position {
+            guard cursor == nil, query.source == .browse else { throw AppError.invalidInput }
+            if let anchor = position.anchor, anchor.context.scope != context.scope { throw AppError.scopeMismatch }
+        }
+        if let imageSearch {
+            guard imageSearch.scope == context.scope else { throw AppError.scopeMismatch }
+            guard query.source == .browse, query.terms.isEmpty else { throw AppError.invalidInput }
+        }
         self.query = query
         self.context = context
         self.cursor = cursor
+        self.position = position
+        self.imageSearch = imageSearch
         self.requiresRankingRuleTags = requiresRankingRuleTags
         self.prefersJapaneseTitles = prefersJapaneseTitles
     }
-    private enum CodingKeys: String, CodingKey { case query, context, cursor, requiresRankingRuleTags, prefersJapaneseTitles = "prefersRankingJapaneseTitles" }
+    private enum CodingKeys: String, CodingKey { case query, context, cursor, position, imageSearch, requiresRankingRuleTags, prefersJapaneseTitles = "prefersRankingJapaneseTitles" }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             query: try c.decode(GalleryQuery.self, forKey: .query),
             context: try c.decode(RequestContext.self, forKey: .context),
             cursor: try c.decodeIfPresent(PageCursor.self, forKey: .cursor),
+            position: try c.decodeIfPresent(GallerySearchPosition.self, forKey: .position),
+            imageSearch: try c.decodeIfPresent(GalleryImageSearch.self, forKey: .imageSearch),
             requiresRankingRuleTags: try c.decodeIfPresent(Bool.self, forKey: .requiresRankingRuleTags) ?? false,
             prefersJapaneseTitles: try c.decodeIfPresent(Bool.self, forKey: .prefersJapaneseTitles) ?? false
         )

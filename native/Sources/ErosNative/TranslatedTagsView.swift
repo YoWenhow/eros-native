@@ -107,20 +107,10 @@ struct TranslatedCategoryText<Content: View>: View {
     @ViewBuilder let content: (Text) -> Content
     @ObservedObject private var preferences = PreferencesStore.shared
     @ObservedObject private var catalog = TranslationSettingsModel.shared
-    @State private var translated: String?
-
     var body: some View {
-        let key = TagTranslationPresentation.categoryKey(category)
-        let lookupID = TranslationLookupID(keys: key.map { [$0] } ?? [], version: catalog.installed?.hash)
-        let label = TagTranslationPresentation.text(original: category, translated: translated,
+        let label = TagTranslationPresentation.text(original: category, translated: catalog.categoryTranslation(category),
             mode: preferences.value.tagTranslationDisplay)
         content(Text(verbatim: label))
-            .task(id: lookupID) {
-                translated = nil
-                guard let key else { return }
-                let snapshot = await catalog.lookup(lookupID.keys)
-                if !Task.isCancelled { translated = snapshot?.entries[key]?.localizedText }
-            }
     }
 }
 

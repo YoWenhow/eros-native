@@ -3,10 +3,18 @@ import ErosCore
 import ErosServices
 
 private struct MyTagsTranslationID: Hashable {
-    let setID: String?
-    let fetchedAt: Date?
-    let version: String?
-    let showsTranslations: Bool
+    let keys: Set<TagTranslationKey>
+    let version: String
+}
+
+private struct MyTagsRows {
+    let snapshot: MyTagsSnapshot
+    let translations: [TagTranslationKey: TagTranslationEntry]
+}
+
+private struct MyTagsTranslatedRows {
+    let lookup: MyTagsTranslationID
+    let rows: MyTagsRows
 }
 
 struct MyTagsReadView: View {
@@ -32,8 +40,9 @@ struct MyTagsReadView: View {
     @State private var reconciler: MyTagsWriteModel
     @ObservedObject private var catalog = TranslationSettingsModel.shared
     @ObservedObject private var preferences = PreferencesStore.shared
-    @State private var translations: [TagTranslationKey: TagTranslationEntry] = [:]
+    @State private var translatedRows: MyTagsTranslatedRows?
     @ScaledMetric(relativeTo: .body) private var statusIconWidth: CGFloat = 24
+    @Environment(\.appAccent) private var accent
 
     init(services: AppContainer, scope: SessionScope) {
         self.services = services
@@ -50,12 +59,9 @@ struct MyTagsReadView: View {
     var body: some View {
         let snapshot = visibleSnapshot
         let selectionRequest = requestedSelection
-        let translationLookup = MyTagsTranslationID(
-            setID: snapshot?.page.selectedSetID,
-            fetchedAt: snapshot?.fetchedAt,
-            version: catalog.installed?.hash,
-            showsTranslations: preferences.value.tagTranslationDisplay != .original
-        )
+        let lookup = translationLookup(for: snapshot)
+        let rows = visibleRows(for: snapshot, lookup: lookup)
+        let canEditRows = !model.loading && rows?.snapshot == snapshot
         let freshSnapshot = model.fromCache ? nil : snapshot
         List {
             if !model.collections.isEmpty {
@@ -67,8 +73,12 @@ struct MyTagsReadView: View {
                     Text("当前标签集为空").frame(maxWidth: .infinity, minHeight: 180).listRowBackground(Color.clear)
                 } else {
                     Section("网站标签") {
-                        ForEach(snapshot.page.entries) { entry in
-                            row(entry, snapshot: snapshot)
+                        if let rows {
+                            ForEach(rows.snapshot.page.entries) { entry in
+                                row(entry, rows: rows).disabled(!canEditRows)
+                            }
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity)
                         }
                     }
                 }
@@ -92,14 +102,20 @@ struct MyTagsReadView: View {
         }
         .navigationTitle("我的标签")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(selecting)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button(selecting ? "取消选择" : "选择") {
-                    selecting.toggle()
-                    selected = []
-                }.disabled(visibleSnapshot == nil || model.loading)
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                tagActions
+                if selecting {
+                    Button(role: .confirm) {
+                        selecting = false
+                        selected = []
+                    } label: {
+                        Label("完成选择", systemImage: "checkmark").labelStyle(.iconOnly)
+                    }
+                    .tint(accent.resolvedTint)
+                }
             }
-            ToolbarItem(placement: .topBarTrailing) { tagActions }
         }
         .sheet(item: $editor) { editor in
             switch editor {
@@ -134,8 +150,8 @@ struct MyTagsReadView: View {
         .task(id: freshSnapshot?.fetchedAt) {
             if let freshSnapshot { await reconciler.reconcile(freshSnapshot) }
         }
-        .task(id: translationLookup) {
-            await loadTranslations(translationLookup, entries: snapshot?.page.entries ?? [])
+        .task(id: lookup) {
+            if let lookup, let snapshot { await loadTranslations(lookup, snapshot: snapshot) }
         }
         .onDisappear { model.cancel() }
         .nativeTabPage()
@@ -156,6 +172,7 @@ struct MyTagsReadView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
+            .appAccentTint()
             .lineLimit(1)
             .accessibilityIdentifier("my-tags.set-picker")
 
@@ -169,7 +186,8 @@ struct MyTagsReadView: View {
                         }
                     }
                 } label: {
-                    Label("管理标签集", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                    Label("管理标签集", systemImage: "ellipsis").labelStyle(.iconOnly)
+                        .appAccentForeground()
                         .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.borderless)
@@ -194,6 +212,10 @@ struct MyTagsReadView: View {
 
     private var tagActions: some View {
         Menu {
+            if !selecting {
+                Button("选择", systemImage: "checkmark.circle") { selecting = true }
+                    .disabled(model.loading || (visibleSnapshot?.page.entries.isEmpty ?? true))
+            }
             if let snapshot = visibleSnapshot, !model.loading {
                 if selecting {
                     let entries = snapshot.page.entries.filter { selected.contains($0.id) }
@@ -208,11 +230,14 @@ struct MyTagsReadView: View {
             }
             Button("刷新", systemImage: "arrow.clockwise") { Task { await model.refresh() } }.disabled(model.loading)
         } label: {
-            Label("标签操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
-        }.accessibilityIdentifier("my-tags.actions")
+            Label("标签操作", systemImage: "ellipsis").labelStyle(.iconOnly)
+        }
+        .menuOrder(.fixed)
+        .accessibilityIdentifier("my-tags.actions")
     }
 
-    private func row(_ entry: MyTagsEntry, snapshot: MyTagsSnapshot) -> some View {
+    private func row(_ entry: MyTagsEntry, rows: MyTagsRows) -> some View {
+        let snapshot = rows.snapshot
         let status = tagStatus(for: entry)
         return HStack(spacing: 12) {
             Button {
@@ -236,7 +261,7 @@ struct MyTagsReadView: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: entry.canonicalName).font(.subheadline)
-                        if let localized = translatedName(entry) {
+                        if let localized = translatedName(entry, translations: rows.translations) {
                             Text(verbatim: localized).font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -255,10 +280,11 @@ struct MyTagsReadView: View {
                     Button("移除", systemImage: "trash", role: .destructive) { editTags(.remove, snapshot: snapshot, entries: [entry]) }
                 } label: {
                     Label("标签操作", systemImage: "ellipsis").labelStyle(.iconOnly)
+                        .appAccentForeground()
                         .frame(minWidth: 44, minHeight: 44)
                 }.buttonStyle(.borderless)
             }
-        }.disabled(model.loading)
+        }
     }
 
     private func tagStatus(for entry: MyTagsEntry) -> (symbol: String, color: Color, label: Text) {
@@ -286,28 +312,45 @@ struct MyTagsReadView: View {
         entry.namespace.flatMap { try? TagTranslationKey(namespace: $0, original: entry.original) }
     }
 
-    private func translatedName(_ entry: MyTagsEntry) -> String? {
-        guard preferences.value.tagTranslationDisplay != .original,
-              let name = translationKey(entry).flatMap({ translations[$0]?.localizedText })?
+    private func translatedName(_ entry: MyTagsEntry, translations: [TagTranslationKey: TagTranslationEntry]) -> String? {
+        guard let name = translationKey(entry).flatMap({ translations[$0]?.localizedText })?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
-              name != entry.original, name != entry.canonicalName else { return nil }
+              !name.isEmpty, name != entry.original, name != entry.canonicalName else { return nil }
         return name
     }
 
-    private func loadTranslations(_ lookup: MyTagsTranslationID, entries: [MyTagsEntry]) async {
-        guard !Task.isCancelled else { return }
-        translations = [:]
-        guard lookup.showsTranslations else { return }
-        let keys = entries.compactMap(translationKey)
-        var result: [TagTranslationKey: TagTranslationEntry] = [:]
+    private func translationLookup(for snapshot: MyTagsSnapshot?) -> MyTagsTranslationID? {
+        guard preferences.value.tagTranslationDisplay != .original, let version = catalog.installed?.hash,
+              let snapshot else { return nil }
+        let keys = Set(snapshot.page.entries.compactMap(translationKey))
+        return keys.isEmpty ? nil : MyTagsTranslationID(keys: keys, version: version)
+    }
+
+    private func visibleRows(for snapshot: MyTagsSnapshot?, lookup: MyTagsTranslationID?) -> MyTagsRows? {
+        guard let snapshot else { return nil }
+        guard let lookup else { return MyTagsRows(snapshot: snapshot, translations: [:]) }
+        guard let translatedRows else { return nil }
+        if translatedRows.lookup == lookup {
+            return MyTagsRows(snapshot: snapshot, translations: translatedRows.rows.translations)
+        }
+        // Keep the displayed rows during a refresh of the current collection.
+        return translatedRows.rows.snapshot.page.selectedSetID == snapshot.page.selectedSetID ? translatedRows.rows : nil
+    }
+
+    private func loadTranslations(_ lookup: MyTagsTranslationID, snapshot: MyTagsSnapshot) async {
+        let keys = Array(lookup.keys)
+        var entries: [TagTranslationKey: TagTranslationEntry] = [:]
         // The catalog accepts up to 512 keys per snapshot.
         for start in stride(from: 0, to: keys.count, by: 512) {
+            guard !Task.isCancelled else { return }
             let batch = Array(keys[start..<min(start + 512, keys.count)])
-            guard !Task.isCancelled, let value = await catalog.lookup(batch),
-                  value.installation?.hash == lookup.version else { return }
-            result.merge(value.entries) { _, latest in latest }
+            if let value = await catalog.lookup(batch) {
+                guard value.installation?.hash == lookup.version else { return }
+                entries.merge(value.entries) { _, latest in latest }
+            }
         }
-        if !Task.isCancelled { translations = result }
+        guard !Task.isCancelled, translationLookup(for: visibleSnapshot) == lookup else { return }
+        translatedRows = MyTagsTranslatedRows(lookup: lookup, rows: MyTagsRows(snapshot: snapshot, translations: entries))
     }
 
     private func toggleSelection(_ id: String) {

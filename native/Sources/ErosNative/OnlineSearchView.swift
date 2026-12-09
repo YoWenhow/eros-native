@@ -8,11 +8,16 @@ struct SearchResultsRoute: Hashable {
     let scope: SessionScope
     let terms: String
     let filters: SearchFilterSelection?
+    let position: GallerySearchPosition?
+    let imageSearch: GalleryImageSearch?
 
-    init(scope: SessionScope, terms: String, filters: SearchFilterSelection? = nil) {
+    init(scope: SessionScope, terms: String, filters: SearchFilterSelection? = nil,
+         position: GallerySearchPosition? = nil, imageSearch: GalleryImageSearch? = nil) {
         self.scope = scope
         self.terms = terms
         self.filters = filters
+        self.position = position
+        self.imageSearch = imageSearch
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
@@ -30,10 +35,78 @@ extension EnvironmentValues {
     }
 }
 
+struct SearchToolContext: Identifiable {
+    enum Action { case quickSearch, saveQuickSearch, jump, imageSearch }
+
+    let id = UUID()
+    let action: Action
+    let scope: SessionScope
+    let terms: String
+    let filters: SearchFilterSelection
+    let submission: UUID
+    let visibleGallery: GalleryKey?
+}
+
+enum SearchPageSheet: Identifiable {
+    case filters(SearchFilterSheetContext)
+    case tool(SearchToolContext)
+
+    var id: UUID {
+        switch self {
+        case .filters(let context): context.id
+        case .tool(let context): context.id
+        }
+    }
+
+    var scope: SessionScope {
+        switch self {
+        case .filters(let context): context.scope
+        case .tool(let context): context.scope
+        }
+    }
+}
+
+struct SearchToolSheet: View {
+    let context: SearchToolContext
+    let services: AppContainer
+    let isCurrent: @MainActor () -> Bool
+    let onRun: @MainActor (QuickSearchPreset) throws -> Void
+    let onJump: @MainActor (GallerySearchPosition.Target, GallerySearchPosition.Direction) async throws -> Void
+    var onImageFound: (@MainActor (GalleryImageSearch) throws -> Void)? = nil
+
+    var body: some View {
+        switch context.action {
+        case .quickSearch:
+            QuickSearchSheet(scope: context.scope, services: services, initialFilters: context.filters,
+                isCurrent: isCurrent, onRun: onRun)
+        case .saveQuickSearch:
+            QuickSearchEditor(scope: context.scope, services: services, terms: context.terms,
+                filters: context.filters, isCurrent: isCurrent)
+        case .jump:
+            SearchJumpSheet(isCurrent: isCurrent, onJump: onJump)
+        case .imageSearch:
+            if let onImageFound {
+                SearchImageSheet(scope: context.scope, service: services.imageSearch,
+                    isCurrent: isCurrent, onFound: onImageFound)
+            }
+        }
+    }
+}
+
+private enum SearchPage {
+    case root(present: @MainActor (SearchPageSheet) -> Void, openResults: @MainActor (SearchResultsRoute) -> Void)
+    case results(isCurrent: @MainActor () -> Bool)
+
+    var isRoot: Bool {
+        if case .root = self { return true }
+        return false
+    }
+}
+
 struct OnlineSearchView: View {
     @ObservedObject var model: OnlineLibraryModel
-    let presentFilters: @MainActor (SearchFilterSheetContext) -> Void
-    let presentQuickSearch: @MainActor (SessionScope) -> Void
+    @State private var searchNavigation = NativeSearchPage.Navigation()
+    let presentSheet: @MainActor (SearchPageSheet) -> Void
     let openResults: @MainActor (SearchResultsRoute) -> Void
 
     var body: some View {
@@ -44,8 +117,8 @@ struct OnlineSearchView: View {
                 NativeStateView(title: "暂时无法搜索", message: error, symbol: "exclamationmark.triangle",
                     action: { Task { await model.refresh() } })
             } else if let search = model.search, let scope = model.state?.scope, let services = model.services {
-                SearchContentView(search: search, scope: scope, previews: model.previews, services: services,
-                    presentFilters: presentFilters, presentQuickSearch: presentQuickSearch, openResults: openResults)
+                SearchContentView(search: search, searchNavigation: searchNavigation, scope: scope,
+                    previews: model.previews, services: services, page: .root(present: presentSheet, openResults: openResults))
                     .onAppear { search.reloadSavedFilters(scope: scope) }
             } else {
                 StartupActivity()
@@ -60,20 +133,30 @@ struct SearchResultsView: View {
     let previews: PreviewImageLoader
     let services: AppContainer
     let route: SearchResultsRoute
+    let searchNavigation: NativeSearchPage.Navigation
+    let isCurrent: @MainActor () -> Bool
 
-    init(services: AppContainer, previews: PreviewImageLoader, route: SearchResultsRoute) {
+    init(services: AppContainer, previews: PreviewImageLoader, route: SearchResultsRoute,
+         searchNavigation: NativeSearchPage.Navigation, isCurrent: @escaping @MainActor () -> Bool) {
         self.services = services
         self.previews = previews
         self.route = route
+        self.searchNavigation = searchNavigation
+        self.isCurrent = isCurrent
         _search = State(initialValue: SearchViewModel(repository: services.galleries, preferences: SearchFilterPreferences(),
             galleryTitleStyle: { PreferencesStore.shared.value.galleryTitleStyle }))
     }
 
     var body: some View {
-        SearchContentView(search: search, scope: route.scope, previews: previews, services: services)
+        SearchContentView(search: search, searchNavigation: searchNavigation, scope: route.scope,
+            previews: previews, services: services,
+            page: .results(isCurrent: isCurrent))
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { search.startResults(terms: route.terms, scope: route.scope, filters: route.filters) }
+            .onAppear {
+                search.startResults(terms: route.terms, scope: route.scope, filters: route.filters,
+                    position: route.position, imageSearch: route.imageSearch)
+            }
             .nativeTabPage(routeID: route.id,
                 nonScrolling: search.submittedTerms == nil ||
                     (search.results.hasLoaded && search.results.items.isEmpty && search.results.initialError == nil))
@@ -87,33 +170,34 @@ private struct SearchContentView: View {
     }
 
     @Bindable var search: SearchViewModel
+    @Bindable var searchNavigation: NativeSearchPage.Navigation
     @ObservedObject private var preferences = PreferencesStore.shared
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var resultViewport = GalleryFeedViewport()
     let scope: SessionScope
     let previews: PreviewImageLoader
     let services: AppContainer
-    var presentFilters: (@MainActor (SearchFilterSheetContext) -> Void)? = nil
-    var presentQuickSearch: (@MainActor (SessionScope) -> Void)? = nil
-    var openResults: (@MainActor (SearchResultsRoute) -> Void)? = nil
+    let page: SearchPage
     @FocusState private var inputFocused: Bool
-    @State private var searchPresented = false
     @State private var showingAssistance = false
     @State private var draftOnDeparture: String?
-    @State private var searchNavigation = NativeSearchPage.Navigation()
-    @State private var filterSheet: SearchFilterSheetContext?
+    @State private var resultSheet: SearchPageSheet?
     @State private var filterError: String?
 
     var body: some View {
         Group {
-            if let terms = search.submittedTerms {
+            if search.submittedTerms != nil {
                 let submission = search.submissionID
                 OnlineFeedView(feed: search.results, site: scope.storage.site, previews: previews,
                     downloadLibrary: services.downloadLibrary,
                     refresh: { await search.refresh(scope: scope) },
-                    emptyTitle: "没有搜索结果", emptyMessage: "请调整关键词或搜索表达式后重新提交。",
+                    emptyTitle: "没有搜索结果",
+                    emptyMessage: search.imageSearch == nil ? "请调整关键词或搜索表达式后重新提交。" : "网站没有返回匹配的画廊。",
                     resultLabel: search.validationMessage ??
-                        ("当前搜索：" + (terms.isEmpty ? "仅筛选" : terms) + " · 筛选 \(search.appliedFilters.activeCount) · 结果 \(search.results.resultCountText)"),
+                        "筛选 \(search.appliedFilters.activeCount) · 结果 \(search.results.resultCountText)",
                     onResultTap: finishEditing,
-                    onResultDrag: finishEditing)
+                    onResultDrag: finishEditing,
+                    searchViewport: resultViewport)
                     .task(id: ResultLoad(submission: submission, japaneseTitles: preferences.value.galleryTitleStyle == .japanese)) {
                         await search.loadResultsIfNeeded(scope: scope, submission: submission)
                     }
@@ -135,8 +219,8 @@ private struct SearchContentView: View {
         }
         .background { Color(uiColor: .systemBackground).ignoresSafeArea() }
         .background(NativeSearchPage(navigation: searchNavigation))
-        .searchable(text: $search.draft, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "关键词或搜索表达式")
-        .searchPresentationToolbarBehavior(openResults == nil ? .avoidHidingContent : .automatic)
+        .searchable(text: $search.draft, isPresented: $searchNavigation.searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "关键词或搜索表达式")
+        .searchPresentationToolbarBehavior(page.isRoot ? .automatic : .avoidHidingContent)
         .searchFocused($inputFocused)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -145,7 +229,7 @@ private struct SearchContentView: View {
             // System interruptions can remove focus without cancelling the search.
             if focused { showingAssistance = true }
         }
-        .onChange(of: searchPresented) { _, presented in
+        .onChange(of: searchNavigation.searchPresented) { _, presented in
             if !presented { showingAssistance = false; searchNavigation.cancel() }
         }
         .onAppear(perform: restoreDraft)
@@ -153,40 +237,35 @@ private struct SearchContentView: View {
         .onChange(of: scope) {
             draftOnDeparture = nil
             finishEditing()
-            searchPresented = false
-            filterSheet = nil
+            searchNavigation.searchPresented = false
+            resultSheet = nil
             filterError = nil
         }
-        .sheet(item: $filterSheet) { sheet in
-            SearchFilterSheet(context: sheet, preferencesMessage: search.preferencesMessage, onApply: applyFilters)
+        .onChange(of: currentResultPage) { _, isCurrent in
+            // The existing filter sheet owns its draft and scroll while inactive.
+            if !isCurrent, case .tool? = resultSheet { resultSheet = nil }
         }
+        .sheet(item: $resultSheet, content: resultSheetContent)
         .alert("无法打开筛选", isPresented: Binding(get: { filterError != nil }, set: { if !$0 { filterError = nil } })) {
             Button("好", role: .cancel) { filterError = nil }
         } message: { Text(filterError ?? "") }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if let presentQuickSearch {
-                    Button("快速搜索", systemImage: "sparkle.magnifyingglass") {
-                        finishEditing()
-                        presentQuickSearch(scope)
-                    }
-                }
-                Button {
-                    finishEditing()
-                    do {
-                        let sheet = SearchFilterSheetContext(scope: scope, draft: try search.filterDraft())
-                        if let presentFilters {
-                            presentFilters(sheet)
-                        } else {
-                            filterSheet = sheet
-                        }
-                    } catch {
-                        filterError = "当前筛选无法编辑，请重新打开搜索页。"
-                    }
-                } label: {
+                Button(action: presentFilter) {
                     Label("筛选 \(search.appliedFilters.activeCount)", systemImage: "line.3.horizontal.decrease")
                 }
                 .accessibilityLabel("高级筛选，已应用 \(search.appliedFilters.activeCount) 项")
+                Menu {
+                    Button("跳转至日期", systemImage: "calendar") { presentTool(.jump) }
+                    if page.isRoot {
+                        Button("图片搜索", systemImage: "photo") { presentTool(.imageSearch) }
+                    }
+                    Button("快速搜索", systemImage: "sparkle.magnifyingglass") { presentTool(.quickSearch) }
+                    Button("添加至快速搜索", systemImage: "plus") { presentTool(.saveQuickSearch) }
+                } label: {
+                    Label("更多搜索操作", systemImage: "ellipsis").labelStyle(.iconOnly)
+                }
+                .accessibilityLabel("更多搜索操作")
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -197,12 +276,12 @@ private struct SearchContentView: View {
 
     private func submit(_ terms: String) {
         #if DEBUG
-        NativeUITrace.shared.event("search.submit", ["root": openResults != nil,
+        NativeUITrace.shared.event("search.submit", ["root": page.isRoot,
             "scopeMatches": search.activeScope == scope, "length": terms.count,
-            "focused": inputFocused, "presented": searchPresented])
+            "focused": inputFocused, "presented": searchNavigation.searchPresented])
         #endif
         search.draft = terms
-        if let openResults {
+        if case .root(_, let openResults) = page {
             guard search.validateDraft(scope: scope) else { return }
             let route = SearchResultsRoute(scope: scope, terms: terms, filters: search.appliedFilters)
             searchNavigation.perform {
@@ -246,7 +325,60 @@ private struct SearchContentView: View {
         }
     }
 
-    private func applyFilters(_ draft: SearchFilterDraft, scope: SessionScope) throws {
-        try search.applyFilters(draft, scope: scope)
+    private var currentResultPage: Bool {
+        guard case .results(let isCurrent) = page else { return false }
+        return search.activeScope == scope && isCurrent()
+    }
+
+    private func presentFilter() {
+        do {
+            present(.filters(SearchFilterSheetContext(scope: scope, draft: try search.filterDraft())))
+        } catch {
+            filterError = "当前筛选无法编辑，请重新打开搜索页。"
+        }
+    }
+
+    private func presentTool(_ action: SearchToolContext.Action) {
+        let editing = inputFocused || showingAssistance
+        let terms = page.isRoot || editing ? search.draft : search.submittedTerms ?? ""
+        let presentation = GalleryFeedPresentation(layout: preferences.value.galleryListLayout,
+            compact: verticalSizeClass == .compact)
+        let visible = action == .jump ? resultViewport.firstVisibleGallery(in: presentation) : nil
+        present(.tool(SearchToolContext(action: action, scope: scope, terms: terms, filters: search.appliedFilters,
+            submission: search.submissionID, visibleGallery: visible)))
+    }
+
+    private func present(_ sheet: SearchPageSheet) {
+        switch page {
+        case .root(let present, _):
+            finishEditing()
+            present(sheet)
+        case .results:
+            guard currentResultPage, resultSheet == nil else { return }
+            finishEditing()
+            resultSheet = sheet
+        }
+    }
+
+    @ViewBuilder private func resultSheetContent(_ sheet: SearchPageSheet) -> some View {
+        let isCurrent = { @MainActor in
+            resultSheet?.id == sheet.id && currentResultPage
+        }
+        switch sheet {
+        case .filters(let filter):
+            SearchFilterSheet(context: filter, preferencesMessage: search.preferencesMessage) { draft, scope in
+                guard isCurrent() else { throw AppError.scopeMismatch }
+                try search.applyFilters(draft, scope: scope)
+            }
+        case .tool(let tool):
+            SearchToolSheet(context: tool, services: services, isCurrent: isCurrent, onRun: { preset in
+                guard isCurrent(), search.submissionID == tool.submission else { throw AppError.scopeMismatch }
+                try search.replay(preset, scope: tool.scope)
+            }, onJump: { target, direction in
+                guard isCurrent(), search.submissionID == tool.submission else { throw AppError.scopeMismatch }
+                try await search.jump(target: target, direction: direction, visibleGallery: tool.visibleGallery,
+                    scope: tool.scope, canApply: isCurrent)
+            })
+        }
     }
 }
