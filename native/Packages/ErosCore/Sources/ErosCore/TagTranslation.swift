@@ -18,19 +18,22 @@ public struct TagTranslationKey: Hashable, Sendable {
     }
 }
 
-/// Text-only presentation values. Render with plain Text, never HTML/WebView/Markdown.
+/// Render plain text and explicitly structured illustration references.
 /// Import-time sanitization and attribution retention belong to F08b.
 public struct TagTranslationEntry: Equatable, Sendable {
     public let key: TagTranslationKey
     public let localizedText: String
     public let description: String?
-    public init(namespace: String, original: String, localizedText: String, description: String? = nil) throws {
+    public let descriptionParts: [TagDescriptionPart]
+    public init(namespace: String, original: String, localizedText: String, description: String? = nil,
+                descriptionParts: [TagDescriptionPart] = []) throws {
         key = try TagTranslationKey(namespace: namespace, original: original)
         guard !localizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               localizedText.utf8.count <= 4096, (description?.utf8.count ?? 0) <= 65536 else {
             throw TagTranslationError.invalidText
         }
         self.localizedText = localizedText; self.description = description?.isEmpty == true ? nil : description
+        self.descriptionParts = descriptionParts
     }
 
     /// Builds an exact-key contract index, rejecting conflicting duplicates rather than overwriting.
@@ -53,7 +56,20 @@ public struct TranslationManifest: Equatable, Sendable {
     public let schemaVersion: Int
     public let byteCount: Int
     public let sourceURL: URL
-    public init(version: String, hash: String, schemaVersion: Int, byteCount: Int, sourceURL: URL) throws {
+    public struct IllustrationAsset: Equatable, Sendable {
+        public let hash: String
+        public let byteCount: Int
+        public let sourceURL: URL
+
+        public init(hash: String, byteCount: Int, sourceURL: URL) {
+            self.hash = hash
+            self.byteCount = byteCount
+            self.sourceURL = sourceURL
+        }
+    }
+    public let illustrations: IllustrationAsset?
+    public init(version: String, hash: String, schemaVersion: Int, byteCount: Int, sourceURL: URL,
+                illustrations: IllustrationAsset? = nil) throws {
         guard schemaVersion == 7 else { throw TagTranslationError.unsupportedSchema }
         guard version.range(of: #"^v[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
               hash.count == 64, hash.allSatisfy({ "0123456789abcdef".contains($0) }),
@@ -61,6 +77,14 @@ public struct TranslationManifest: Equatable, Sendable {
               sourceURL.absoluteString == "https://github.com/EhTagTranslation/Database/releases/download/\(version)/db.text.json" else {
             throw TagTranslationError.invalidManifest
         }
+        if let illustrations {
+            guard illustrations.hash.count == 64, illustrations.hash.allSatisfy({ "0123456789abcdef".contains($0) }),
+                  (1...Self.maximumByteCount).contains(illustrations.byteCount),
+                  illustrations.sourceURL.absoluteString == "https://github.com/EhTagTranslation/Database/releases/download/\(version)/db.raw.json" else {
+                throw TagTranslationError.invalidManifest
+            }
+        }
+        self.illustrations = illustrations
         self.version = version; self.hash = hash; self.schemaVersion = schemaVersion
         self.byteCount = byteCount; self.sourceURL = sourceURL
     }

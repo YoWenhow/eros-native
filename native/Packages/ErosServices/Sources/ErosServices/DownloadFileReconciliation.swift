@@ -182,7 +182,7 @@ public struct DownloadFileReconciliation: Sendable {
     private func renamedFiles(in directory: URL, pageCount: Int, sizes: Set<Int>) throws -> [String: [URL]] {
         let filenames = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         let candidates = filenames.sorted().lazy.filter { name in
-            guard !name.hasPrefix("."), !name.hasSuffix(".partial"), name != "receipt.json" else { return false }
+            guard !name.hasPrefix("."), !name.hasSuffix(".partial"), name != "receipt.json", !DownloadGalleryInfoStore.isMetadata(name) else { return false }
             if name.hasSuffix(".img"), let index = Int(name.dropLast(4)), index >= 0, index < pageCount,
                name == "\(index).img" { return false }
             return true

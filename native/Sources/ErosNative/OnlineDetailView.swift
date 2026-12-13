@@ -120,6 +120,7 @@ struct OnlineDetailView: View {
     @Environment(\.openReader) private var openReader
     @Environment(\.openDetailSearch) private var openDetailSearch
     @State private var showMissingSimilarTitle = false
+    @State private var uploaderFeedback: String?
     private enum DownloadSheet: String, Identifiable {
         case destination, archiveQuote
         var id:String { rawValue }
@@ -127,6 +128,8 @@ struct OnlineDetailView: View {
     @State private var downloadSheet:DownloadSheet?
     @State private var model: GalleryDetailViewModel
     @State private var retry = UUID()
+    @State private var detailIsVisible = false
+    @State private var detailRefreshTask: (id: UUID, work: Task<Void, Never>)?
     @State private var thumbnailRefreshRevision = 0
     @State private var loadedTicket: UUID?
     @State private var prefersListCover = true
@@ -213,7 +216,7 @@ struct OnlineDetailView: View {
                                 HStack {
                                     Text(detailError(error)).font(.footnote).foregroundStyle(.secondary)
                                     Spacer()
-                                    Button("重试刷新") { Task { await refreshDetail() } }
+                                    Button("重试刷新") { Task { await refreshVisibleDetail() } }
                                 }
                             }
                             detailContent(detail)
@@ -222,7 +225,7 @@ struct OnlineDetailView: View {
                         }
                     }
                     .padding().background(NativeMainScrollAnchor())
-                }.background(Color(uiColor:.systemGroupedBackground)).refreshable { await refreshDetail() }
+                }.background(Color(uiColor:.systemGroupedBackground)).refreshable { await refreshVisibleDetail() }
                 .onScrollPhaseChange { _, phase in
                     if phase == .tracking || phase == .interacting { detailScrolled = true; loadThumbnailsNearEnd() }
                 }
@@ -246,12 +249,12 @@ struct OnlineDetailView: View {
             switch selected {
             case .destination:
                 if let downloads,let detail=model.detail {
-                    DownloadDestinationSheet(summary:detail.summary,metadata:model.downloadMetadata ?? .unknown,coordinator:downloads,database:services.database,sessions:services.sessions,scope:scope)
+                    DownloadDestinationSheet(summary:detail.summary,metadata:model.downloadMetadata ?? .unknown,galleryInfo:model.downloadGalleryInfo,coordinator:downloads,database:services.database,sessions:services.sessions,scope:scope)
                 }
             case .archiveQuote:
                 if let request=try? GalleryRequest(reference:reference,scope:scope),let detail=model.detail {
                     ArchiveQuoteSheet(services:services,request:request,summary:detail.summary,
-                                      metadata:model.downloadMetadata ?? .unknown)
+                                      metadata:model.downloadMetadata ?? .unknown,galleryInfo:model.downloadGalleryInfo)
                 }
             }
         }
@@ -268,7 +271,10 @@ struct OnlineDetailView: View {
             if enabled { loadThumbnailsNearEnd() }
             else { thumbnailPagination.cancelPending() }
         }
+        .onAppear { detailIsVisible = true }
         .onDisappear {
+            detailIsVisible = false
+            cancelDetailRefresh()
             thumbnailPagination.cancel()
             summaryEntrancePlayer.discard(firstSummaryEntrance)
             bodyEntrancePlayer.discard(firstContentEntrance)
@@ -363,6 +369,13 @@ struct OnlineDetailView: View {
         .alert("暂无可搜索标题", isPresented: $showMissingSimilarTitle) {
             Button("好", role: .cancel) {}
         }
+        .alert("上传者", isPresented: Binding(
+            get: { uploaderFeedback != nil }, set: { if !$0 { uploaderFeedback = nil } }
+        )) {
+            Button("好", role: .cancel) { uploaderFeedback = nil }
+        } message: {
+            Text(uploaderFeedback ?? "")
+        }
         .nativeTabPage(routeID: route.id, nonScrolling: model.detail == nil || showsBlockedNotice)
     }
     private var activeRatingContext: RequestContext? {
@@ -393,10 +406,39 @@ struct OnlineDetailView: View {
         }
     }
 
+    private func refreshVisibleDetail() async {
+        guard detailIsVisible else { return }
+        if let running = detailRefreshTask {
+            await running.work.value
+            return
+        }
+
+        // The refresh control can cancel its action while the detail is still visible.
+        let id = UUID()
+        let work = Task { @MainActor in
+            guard detailIsVisible, detailRefreshTask?.id == id else { return }
+            await refreshDetail()
+        }
+        detailRefreshTask = (id, work)
+        await work.value
+        if detailRefreshTask?.id == id { detailRefreshTask = nil }
+    }
+
+    private func cancelDetailRefresh() {
+        let work = detailRefreshTask?.work
+        detailRefreshTask = nil
+        work?.cancel()
+    }
+
+    private func retryDetailLoad() {
+        cancelDetailRefresh()
+        retry = UUID()
+    }
+
     private func refreshDetail() async {
         let previous = model.detail
         await model.refresh(reference: reference, scope: scope)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, detailIsVisible else { return }
         thumbnailRefreshRevision += 1
         if let previous, let current = model.detail, previous.summary.coverURL != current.summary.coverURL {
             prefersListCover = false
@@ -406,7 +448,7 @@ struct OnlineDetailView: View {
     @ViewBuilder private var loadStatus: some View {
         if let error = model.error {
             NativeStateView(title: "无法打开画廊", message: detailError(error), symbol: "book.closed",
-                action: { retry = UUID() })
+                action: { retryDetailLoad() })
         } else {
             GalleryListLoadingStatus(title: "正在加载详情…")
         }
@@ -431,6 +473,32 @@ struct OnlineDetailView: View {
             .frame(width: 108, height: 156)
     }
 
+    @ViewBuilder private func uploaderName(_ name: String) -> some View {
+        let label = Text(verbatim: name).font(.caption).foregroundStyle(.secondary)
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            label
+        } else {
+            Button {
+                guard let terms = UploaderSearch.terms(for: name) else {
+                    uploaderFeedback = "此姓名含有站点搜索无法准确匹配的字符。"
+                    return
+                }
+                openDetailSearch(terms, scope)
+            } label: { label }
+            .buttonStyle(.plain)
+            .accessibilityHint("搜索这位上传者的画廊")
+            .contextMenu {
+                Button("屏蔽此上传者", systemImage: "person.crop.circle.badge.minus") {
+                    Task {
+                        let saved = await LocalRulesCatalog.shared.enableName(name, as: .uploader,
+                            scope: scope, sessions: services.sessions)
+                        if !saved { uploaderFeedback = "无法保存本地屏蔽规则，请刷新规则后重试。" }
+                    }
+                }
+            }
+        }
+    }
+
     private func detailHeader(_ summary: GallerySummary, detail: GalleryDetail?) -> some View {
         let preferred = preferences.value.galleryTitleStyle
         let sourceTitles = detail?.sourceTitles ?? summary.sourceTitles
@@ -447,7 +515,7 @@ struct OnlineDetailView: View {
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                     if hasPresentedSummary, let uploader = summary.uploader {
-                        Text(uploader).font(.caption).foregroundStyle(.secondary)
+                        uploaderName(uploader)
                             .detailSectionEntrance(firstSummaryEntrance?.cue(for: .uploader), player: summaryEntrancePlayer)
                     }
                     Spacer(minLength: 8)
@@ -671,9 +739,10 @@ struct OnlineDetailView: View {
                 if model.loading || model.loadingMore { GalleryListLoadingStatus(title: "正在加载页面预览…") }
                 else if model.thumbnailError != nil {
                     Button {
-                        Task {
-                            if model.next == nil && !model.thumbnails.isEmpty { retry = UUID() }
-                            else { await model.loadMore() }
+                        if model.next == nil && !model.thumbnails.isEmpty {
+                            retryDetailLoad()
+                        } else {
+                            Task { await model.loadMore() }
                         }
                     } label: {
                         Text("重试页面预览").appAccentForeground()

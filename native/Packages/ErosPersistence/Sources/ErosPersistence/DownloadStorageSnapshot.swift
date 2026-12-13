@@ -12,6 +12,7 @@ public struct DownloadStorageSnapshot: Sendable {
         public let sourceKind: DownloadSourceKind
         public let pageCount: Int
         public let publishedPages: [Int: DownloadPage]
+        public let galleryInfoDigest: String?
     }
 
     public let jobs: [Job]
@@ -38,6 +39,9 @@ public struct DownloadStorageSnapshot: Sendable {
             WHERE j.account!=s.account OR j.gid!=s.gid OR j.sourceKind!='pages' LIMIT 1
             """).isEmpty else { throw PersistenceError.corruptRecord }
 
+        let hasGalleryInfo = try !database.rows(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_gallery_info'"
+        ).isEmpty
         let decoder = JSONDecoder()
         var downloadKeys: [UUID: DownloadContentKey] = [:]
         let jobs = try database.rows("""
@@ -70,9 +74,15 @@ public struct DownloadStorageSnapshot: Sendable {
                   pages.count == job.completedPages.value + job.skippedPages.value else {
                 throw PersistenceError.corruptRecord
             }
+            let galleryInfoDigest: String?
+            if hasGalleryInfo, let row = try database.rows(
+                "SELECT publishedDigest FROM download_gallery_info WHERE jobID=?", [.text(job.id.uuidString)]
+            ).first, case .text(let digest) = row[0] { galleryInfoDigest = digest }
+            else { galleryInfoDigest = nil }
             return Job(id: job.id, owner: job.scope.accountID, galleryID: job.reference.key.galleryID, site: job.scope.site,
                        generation: job.generation, sourceKind: job.sourceKind, pageCount: job.totalPages.value,
-                       publishedPages: Dictionary(uniqueKeysWithValues: pages.map { ($0.index.value, $0) }))
+                       publishedPages: Dictionary(uniqueKeysWithValues: pages.map { ($0.index.value, $0) }),
+                       galleryInfoDigest: galleryInfoDigest)
         }
         for row in try archiveJournal.rows("SELECT owner,gallery,variant,id,payload FROM archive_operations") {
             guard case .blob(let data) = row[4], let operation = try? decoder.decode(ArchiveOperation.self, from: data),

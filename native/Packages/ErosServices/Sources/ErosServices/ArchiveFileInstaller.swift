@@ -1,5 +1,6 @@
 import Foundation
 import ErosCore
+import ErosPersistence
 import ErosNetworking
 import F21ArchiveExtraction
 
@@ -179,7 +180,7 @@ public struct ArchiveFileInstaller: Sendable {
         if !allowExtraFiles {
             let actual = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
             let expected = Set(["receipt.json"] + (0..<expectedPages).map { "\($0).img" })
-            guard actual == expected else { throw AppError.unsupportedContent }
+            guard actual.filter({ !DownloadGalleryInfoStore.isMetadata($0) }) == expected else { throw AppError.unsupportedContent }
         }
         try publicRoot?.check()
         return result
@@ -243,6 +244,10 @@ public struct ArchiveFileInstaller: Sendable {
         }
         if publicRoot == nil { try? removeStaging(jobID: jobID) }
         return pages
+    }
+
+    func galleryInfoStore(database: SQLiteDatabase) -> DownloadGalleryInfoStore {
+        DownloadGalleryInfoStore(database: database, root: downloadsRoot, publicRoot: publicRoot)
     }
 
     func checkPublishedRoot() throws { try publicRoot?.check() }

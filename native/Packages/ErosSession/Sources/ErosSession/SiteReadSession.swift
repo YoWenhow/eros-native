@@ -23,7 +23,12 @@ public actor SiteReadSession: SessionProvider, RequestCredentials {
     }
     public func current() async throws -> SessionState {
         guard !revoked else { throw AppError.staleSession }
-        try await parent.checkReadAuthorization(origin:origin, identity:identity)
+        if !state.permitsNetwork {
+            try await parent.checkOfflinePreferredEHDetails(origin: origin, authority: state.pageCacheAuthority)
+        } else {
+            let authority: PageCacheAccess? = if case .persistent = state.pageCacheAuthority { state.pageCacheAuthority } else { nil }
+            try await parent.checkReadAuthorization(origin: origin, identity: identity, cacheAuthority: authority)
+        }
         try Task.checkCancellation()
         guard !revoked else { throw AppError.staleSession }
         if SessionCookie.hasExpiredLogin(in: cookies, site: state.scope.storage.site, now: Date(), includeIgneous: true) {
@@ -32,7 +37,9 @@ public actor SiteReadSession: SessionProvider, RequestCredentials {
         return state
     }
     private func check(_ scope: SessionScope) async throws {
-        guard try await current().scope == scope else { throw AppError.staleSession }
+        let active = try await current()
+        guard active.scope == scope else { throw AppError.staleSession }
+        guard active.permitsNetwork else { throw AppError.authenticationRequired }
     }
     public func register(id:UUID,scope:SessionScope,cancel:@escaping @Sendable () -> Void) async throws {
         try await check(scope)

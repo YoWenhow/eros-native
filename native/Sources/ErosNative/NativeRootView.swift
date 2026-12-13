@@ -492,12 +492,21 @@ struct NativeTabShell: View {
             let scope = privacy.locked ? nil : online.downloadScope
             await online.downloads?.activate(scope: scope, foreground: scenePhase == .active && scope != nil)
         }
+        .onChange(of: online.state?.scope) { previous, _ in
+            if let account = previous?.storage.accountID, let pageCache = online.services?.storage?.pageCache {
+                Task { await pageCache.revokeInFlight(account: account) }
+            }
+        }
         .onChange(of: preferences.value) { old, new in
-            guard old.cacheMiB != new.cacheMiB || old.downloadConcurrency != new.downloadConcurrency ||
-                    old.downloadPagesPerGallery != new.downloadPagesPerGallery ||
-                    old.archiveDownloadConcurrency != new.archiveDownloadConcurrency ||
-                    old.archiveDownloadThreads != new.archiveDownloadThreads else { return }
-            Task { await online.applyPreferences() }
+            let downloadsChanged = old.downloadConcurrency != new.downloadConcurrency ||
+                old.downloadPagesPerGallery != new.downloadPagesPerGallery ||
+                old.archiveDownloadConcurrency != new.archiveDownloadConcurrency ||
+                old.archiveDownloadThreads != new.archiveDownloadThreads
+            let imagesChanged = old.cacheMiB != new.cacheMiB
+            let pagesChanged = old.pageCacheMiB != new.pageCacheMiB
+            guard downloadsChanged || imagesChanged || pagesChanged else { return }
+            Task { await online.applyPreferences(downloadsChanged: downloadsChanged, imagesChanged: imagesChanged,
+                                                 pagesChanged: pagesChanged) }
         }
     }
 

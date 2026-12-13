@@ -89,6 +89,7 @@ public actor SQLiteDatabase {
         // Recovery only inserts absent rows. Never rewrite existing user metadata.
         try connection.transaction {
             try connection.execute(Self.recoverLibrarySQL)
+            try connection.execute(Self.downloadGalleryInfoTable)
         }
     }
     public func close() {
@@ -142,7 +143,7 @@ public actor SQLiteDatabase {
     private func partition(_ scope: StorageScope) -> [SQLValue] { [.text(scope.accountID.value.uuidString), .text(scope.site.rawValue)] }
     private func key(_ scope: StorageScope, _ gid: GalleryID) -> [SQLValue] { partition(scope) + [.integer(gid.value)] }
     private func blob<T: Encodable>(_ value: T) throws -> SQLValue { .blob(try JSONEncoder().encode(value)) }
-    private func decode<T: Decodable>(_ row: [SQLValue], as type: T.Type) throws -> T {
+    func decode<T: Decodable>(_ row: [SQLValue], as type: T.Type) throws -> T {
         #if DEBUG
         if ObjectIdentifier(type) == ObjectIdentifier(DownloadPage.self) { diagnosticPageDecodeAttempts += 1 }
         #endif
@@ -467,7 +468,8 @@ public actor SQLiteDatabase {
     private static let recoverLibrarySQL = "INSERT INTO download_library_items(jobID,account,folderID,addedAtMs,firstCompletedAtMs,completionTimePolicy,completionTimeOrigin,metadataState,artistsPayload,groupsPayload,metadataSite,metadataFetchedAtMs,membershipRevision,metadataRevision) SELECT id,account,NULL,NULL,NULL,CASE WHEN state='completed' THEN 'preserveLegacyUnknown' ELSE 'recordFirstObserved' END,'unknown','unknown',CAST('{\"version\":1,\"values\":[]}' AS BLOB),CAST('{\"version\":1,\"values\":[]}' AS BLOB),NULL,NULL,1,1 FROM download_jobs j WHERE NOT EXISTS(SELECT 1 FROM download_library_items i WHERE i.jobID=j.id)"
 
     /// One transaction owns deduplication and all four record families. No network/file I/O.
-    public func insertDownloadWithLibrary(summary: GallerySummary, snapshot: DownloadSnapshot, destinationFolderID: DownloadFolderID? = nil, metadata: DownloadLibraryMetadata = .unknown, inheritDisplayFolder: Bool = false, addedAt: DownloadLibraryTimestamp? = nil) throws -> EnqueueResult {
+    public func insertDownloadWithLibrary(summary: GallerySummary, snapshot: DownloadSnapshot, destinationFolderID: DownloadFolderID? = nil, metadata: DownloadLibraryMetadata = .unknown, inheritDisplayFolder: Bool = false, addedAt: DownloadLibraryTimestamp? = nil,
+                                          galleryInfo: DownloadGalleryInfo? = nil) throws -> EnqueueResult {
         try Task.checkCancellation()
         let job = snapshot.job, account = job.scope.accountID
         guard summary.reference.key == job.reference.key, job.scope.site == summary.reference.key.site else { throw AppError.scopeMismatch }
@@ -494,6 +496,11 @@ public actor SQLiteDatabase {
             try writeDownloadSnapshot(snapshot)
             try Task.checkCancellation()
             try connection.execute("INSERT INTO download_library_items(jobID,account,folderID,addedAtMs,firstCompletedAtMs,completionTimePolicy,completionTimeOrigin,metadataState,artistsPayload,groupsPayload,metadataSite,metadataFetchedAtMs,membershipRevision,metadataRevision) VALUES(?,?,?,?,NULL,'recordFirstObserved','unknown',?,?,?,?,?,1,1)", [.text(job.id.uuidString), .text(account.value.uuidString), destinationFolderID.map { .text($0.value.uuidString) } ?? .null, .integer(addedAt?.value ?? libraryNow().value), .text(metadata.state.rawValue), try tagsBlob(metadata.artists, unknown: metadata.state == .unknown), try tagsBlob(metadata.groups, unknown: metadata.state == .unknown), metadata.sourceSite.map { .text($0.rawValue) } ?? .null, metadata.fetchedAt.map { .integer($0.value) } ?? .null])
+            if let galleryInfo {
+                do { try stageGalleryInfo(galleryInfo, for: job) }
+                catch AppError.unsupportedContent {}
+                catch AppError.invalidInput {}
+            }
             return .inserted(job.id)
         }
         if case .inserted = result { galleryDownloadChanged(job) }

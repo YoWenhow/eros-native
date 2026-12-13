@@ -1,7 +1,7 @@
 import Foundation
 
 public enum LocalRuleKind: String, Codable, CaseIterable, Sendable {
-    case tag, uploader, category, language
+    case tag, uploader, category, language, commentAuthor
 }
 
 public struct LocalDisplayRule: Codable, Equatable, Identifiable, Sendable {
@@ -60,6 +60,17 @@ public enum LocalRuleEvaluator {
         }.map(\.reference.key))
     }
 
+    public static func visibleComments(_ comments: [GalleryComment], rules: [LocalDisplayRule],
+                                       account: AccountID, revealing commentID: String? = nil) -> [GalleryComment] {
+        let names = Set(rules.lazy.filter { $0.enabled && $0.account == account && $0.kind == .commentAuthor }.map(\.value))
+        guard !names.isEmpty else { return comments }
+        return comments.filter { comment in
+            if comment.id == commentID { return true }
+            guard let author = comment.author else { return true }
+            return !names.contains(LocalDisplayRule.normalized(author))
+        }
+    }
+
     /// Sparse list tags can prove a match. A complete metadata or detail response can also prove absence.
     public static func evaluate(_ summary: GallerySummary, rules: [LocalDisplayRule], account: AccountID,
                                 completeTags: [TagGroup]? = nil) -> LocalRuleDecision {
@@ -69,6 +80,7 @@ public enum LocalRuleEvaluator {
         for rule in rules where rule.enabled && rule.account == account {
             let matched: Bool?
             switch rule.kind {
+            case .commentAuthor: continue
             case .uploader: matched = summary.uploader.map { LocalDisplayRule.normalized($0) == rule.value }
             case .category: matched = summary.category.map { LocalDisplayRule.normalized($0) == rule.value }
             case .tag, .language:

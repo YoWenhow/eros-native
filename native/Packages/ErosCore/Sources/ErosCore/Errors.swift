@@ -45,4 +45,10 @@ public enum AppError: Error, Codable, Equatable, Sendable {
     case originalUnavailable
     case originalOutcomeUnknown
     case gallerySite(GallerySiteIssue)
+
+    public var isConnectionUnavailable: Bool {
+        guard case .transport(let code) = self else { return false }
+        return code == URLError.notConnectedToInternet.rawValue ||
+            code == URLError.networkConnectionLost.rawValue || code == URLError.dataNotAllowed.rawValue
+    }
 }

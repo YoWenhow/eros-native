@@ -723,22 +723,40 @@ public struct HTTPResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// Independent of task generations. Only an authorized session can reuse persistent pages.
+public enum PageCacheAccess: Codable, Equatable, Sendable {
+    case session
+    case persistent(UUID)
+    case offline(UUID)
+    case unavailable
+
+    public var isOfflineOnly: Bool {
+        if case .offline = self { return true }
+        return false
+    }
+}
+
 public struct SessionState: Codable, Equatable, Sendable {
     public let scope: SessionScope
     public let authentication: AuthenticationState
-    public let permitsNetwork:Bool
-    public init(scope: SessionScope, authentication: AuthenticationState,permitsNetwork:Bool=true) {
+    public let permitsNetwork: Bool
+    public let pageCacheAuthority: PageCacheAccess
+
+    public init(scope: SessionScope, authentication: AuthenticationState, permitsNetwork: Bool = true,
+                pageCacheAuthority: PageCacheAccess = .session) {
         self.scope = scope
         self.authentication = authentication
-        self.permitsNetwork=permitsNetwork
+        self.permitsNetwork = permitsNetwork
+        self.pageCacheAuthority = pageCacheAuthority
     }
-    private enum CodingKeys: String, CodingKey { case scope, authentication, permitsNetwork }
+    private enum CodingKeys: String, CodingKey { case scope, authentication, permitsNetwork, pageCacheAuthority }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             scope: try c.decode(SessionScope.self, forKey: .scope),
             authentication: try c.decode(AuthenticationState.self, forKey: .authentication),
-            permitsNetwork:try c.decodeIfPresent(Bool.self,forKey:.permitsNetwork) ?? true
+            permitsNetwork: try c.decodeIfPresent(Bool.self, forKey: .permitsNetwork) ?? true,
+            pageCacheAuthority: try c.decodeIfPresent(PageCacheAccess.self, forKey: .pageCacheAuthority) ?? .session
         )
     }
 }

@@ -6,9 +6,14 @@ import ErosCore
     public private(set) var detail: GalleryDetail?
     public private(set) var unavailableSummary: GallerySummary?
     public private(set) var downloadMetadata: DownloadLibraryMetadata?
+    public var downloadGalleryInfo: DownloadGalleryInfo? {
+        guard let detail, let detailSite, let capturedAt = detailCapturedAt else { return nil }
+        return DownloadGalleryInfo(detail: detail, sourceSite: detailSite, capturedAt: capturedAt)
+    }
     public private(set) var metadataSaveFailed = false
     public private(set) var thumbnails: [GalleryThumbnail] = []
     public private(set) var thumbnailEntrance: PageEntranceBatch<Int>?
+    private var detailCapturedAt: DownloadLibraryTimestamp?
     private var initialPreviewReference: GalleryReference?
     public private(set) var loading = false
     public private(set) var loadingMore = false
@@ -36,21 +41,21 @@ import ErosCore
     }
     public func reset() {
         revision = UUID(); work?.cancel(); work = nil; detail = nil; thumbnails = []; next = nil
-        unavailableSummary = nil; downloadMetadata = nil; metadataSaveFailed = false; lastRatingReceipt = nil
+        unavailableSummary = nil; downloadMetadata = nil; detailCapturedAt = nil; metadataSaveFailed = false; lastRatingReceipt = nil
         context = nil; detailSite = nil; previewSource = nil; activeRating = nil
         thumbnailEntrance = nil
         error = nil; thumbnailError = nil; loading = false; loadingMore = false; consumed = []
     }
     public func load(reference: GalleryReference, scope: SessionScope) async {
-        await load(reference: reference, scope: scope, keepingSnapshot: false)
+        await load(reference: reference, scope: scope, keepingSnapshot: false, policy: .preferCache)
     }
 
     public func refresh(reference: GalleryReference, scope: SessionScope) async {
         let sameGallery = detail?.summary.reference == reference && context?.scope == scope
-        await load(reference: reference, scope: scope, keepingSnapshot: sameGallery)
+        await load(reference: reference, scope: scope, keepingSnapshot: sameGallery, policy: .refresh)
     }
 
-    private func load(reference: GalleryReference, scope: SessionScope, keepingSnapshot: Bool) async {
+    private func load(reference: GalleryReference, scope: SessionScope, keepingSnapshot: Bool, policy: PageReadPolicy) async {
         guard !Task.isCancelled else { return }
         if keepingSnapshot {
             thumbnailEntrance = nil
@@ -64,6 +69,7 @@ import ErosCore
         loading = true
         let ticket = revision
         let startedAt = ContinuousClock.now
+        let capturedAt = now()
         let requested = RequestContext(scope: scope, queryID: UUID())
         if !keepingSnapshot { context = requested }
         let task = Task { [self] in
@@ -83,18 +89,18 @@ import ErosCore
                 let source = GalleryDetailReadSource(request: request, repository: repository)
                 let read: RoutedGalleryDetail
                 if let router {
-                    read = try await router.load(source)
+                    read = try await router.load(source, policy: policy)
                 } else {
-                    read = RoutedGalleryDetail(detail: try await repository.detail(request: request), source: source)
+                    read = RoutedGalleryDetail(read: try await repository.readDetail(request: request, policy: policy), source: source)
                 }
                 let value = read.detail
                 try Task.checkCancellation()
                 guard revision == ticket else { return }
                 guard value.summary.reference == reference else { throw AppError.parseMismatch }
-                let metadata = try DownloadLibraryMetadata.from(detail: value, fetchedAt: now())
+                let metadata = try DownloadLibraryMetadata.from(detail: value, fetchedAt: read.read.fromCache ? read.read.capturedAt : now())
                 let replacement: PagedResult<GalleryThumbnail>? = if keepingSnapshot {
                     try await readThumbnails(source: read.source, queryID: requested.queryID,
-                        pageCount: value.summary.pageCount, cursor: nil)
+                        pageCount: value.summary.pageCount, cursor: nil, policy: policy)
                 } else {
                     nil
                 }
@@ -106,6 +112,7 @@ import ErosCore
                 guard acceptsRead(startedAt: startedAt) else { return }
                 // A pull keeps the visible detail and its cursor until the new first page is ready.
                 detail = value
+                detailCapturedAt = read.read.fromCache ? read.read.capturedAt : capturedAt
                 context = requested
                 downloadMetadata = metadata
                 metadataSaveFailed = captureFailed
@@ -118,7 +125,7 @@ import ErosCore
                     initialPreviewReference = reference
                 }
 
-                if let downloadLibrary, let metadataTicket, detailSite == scope.storage.site {
+                if let downloadLibrary, let metadataTicket, !read.read.fromCache, detailSite == scope.storage.site {
                     do { try await downloadLibrary.apply(metadata, reference: reference, ticket: metadataTicket) }
                     catch is CancellationError { return }
                     catch { if revision == ticket { metadataSaveFailed = true } }
@@ -176,11 +183,11 @@ import ErosCore
     }
 
     private func readThumbnails(source: GalleryDetailReadSource, queryID: UUID,
-                                pageCount: NonnegativeCount?, cursor: PageCursor?) async throws -> PagedResult<GalleryThumbnail> {
+                                pageCount: NonnegativeCount?, cursor: PageCursor?, policy: PageReadPolicy = .preferCache) async throws -> PagedResult<GalleryThumbnail> {
         let reference = source.request.reference
         let requested = RequestContext(scope: source.request.scope, queryID: queryID)
         let request = try ReaderPagesRequest(reference: reference, context: requested, cursor: cursor)
-        let result = try await source.repository.thumbnails(request: request)
+        let result = try await source.repository.readThumbnails(request: request, policy: policy)
         try Task.checkCancellation()
         try result.validate(current: requested)
         guard result.items.allSatisfy({ item in
@@ -211,6 +218,7 @@ import ErosCore
         guard context?.scope == scope, detail?.summary.reference == value.summary.reference,
               acceptsRead(startedAt: readback.startedAt) else { return }
         detail = value
+        detailCapturedAt = now()
         downloadMetadata = try? DownloadLibraryMetadata.from(detail: value, fetchedAt: now())
         metadataSaveFailed = readback.metadataSaveFailed
     }

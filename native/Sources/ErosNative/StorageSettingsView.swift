@@ -7,17 +7,21 @@ struct StorageSettingsView: View {
     let coordinator: DownloadCoordinator
     let pipeline: ImagePipeline?
     let previews: PreviewImageLoader
+    let pageCache: PageCache?
     let sessions: any SessionProvider
     let scope: SessionScope
     let refreshDownloadFiles: (() async -> Void)?
     let missingPagesAtRegistration: Int?
     @State private var downloadBytes: Int64?
     @State private var cacheBytes: Int64?
+    @State private var pageCacheBytes: Int64?
     @State private var logBytes: Int64?
     @State private var spaceBusy = false
     @State private var spaceError: String?
     @State private var logError: String?
     @State private var clearCache = false
+    @State private var clearPages = false
+    @State private var pageCacheError: String?
     @State private var clearLogs = false
 
     var body: some View {
@@ -25,6 +29,7 @@ struct StorageSettingsView: View {
             Section {
                 LabeledContent("本地下载", value: format(downloadBytes)).background(NativeMainScrollAnchor())
                 LabeledContent("图片缓存", value: format(cacheBytes))
+                LabeledContent("页面缓存", value: format(pageCacheBytes))
                 LabeledContent("日志文件", value: format(logBytes))
                 Button {
                     Task { await refreshSpace() }
@@ -36,9 +41,15 @@ struct StorageSettingsView: View {
                 } label: {
                     Text("清理图片缓存").appAccentForeground()
                 }.disabled(pipeline == nil || spaceBusy)
+                Button {
+                    clearPages = true
+                } label: {
+                    Text("清理页面缓存").appAccentForeground()
+                }.disabled(pageCache == nil || spaceBusy)
                 Button("清理日志文件", role: .destructive) { clearLogs = true }.disabled(spaceBusy)
                 if spaceBusy { ProgressView() }
                 if let spaceError { Text(spaceError).foregroundStyle(.red) }
+                if let pageCacheError { Text(pageCacheError).foregroundStyle(.red) }
                 if let logError { Text(logError).foregroundStyle(.red) }
             }
             if let refreshDownloadFiles {
@@ -61,6 +72,10 @@ struct StorageSettingsView: View {
             Button("清理缓存", role: .destructive) { Task { await clearReadingCache() } }
             Button("取消", role: .cancel) {}
         } message: { Text("永久下载、阅读历史和收藏会保留。") }
+        .alert("清理当前账号的页面缓存？", isPresented: $clearPages) {
+            Button("清理缓存", role: .destructive) { Task { await clearPageSpace() } }
+            Button("取消", role: .cancel) {}
+        }
         .alert("清理日志文件？", isPresented: $clearLogs) {
             Button("清理日志文件", role: .destructive) { Task { await clearLogFiles() } }
             Button("取消", role: .cancel) {}
@@ -84,6 +99,7 @@ struct StorageSettingsView: View {
         defer { spaceBusy = false }
         await refreshLogSpace()
         await refreshImageSpace()
+        await refreshPageSpace()
     }
 
     private func refreshLogSpace() async {
@@ -111,6 +127,29 @@ struct StorageSettingsView: View {
         } catch {
             spaceError = "无法读取下载或图片缓存占用，请重试。"
         }
+    }
+
+    private func refreshPageSpace() async {
+        do {
+            try await checkScope()
+            let bytes = try await pageCache?.bytes(account: scope.storage.accountID)
+            try await checkScope()
+            pageCacheBytes = bytes
+            pageCacheError = nil
+        } catch is CancellationError {
+        } catch { pageCacheError = "无法读取页面缓存占用，请重试。" }
+    }
+
+    private func clearPageSpace() async {
+        guard !spaceBusy, let pageCache else { return }
+        spaceBusy = true
+        defer { spaceBusy = false }
+        do {
+            try await checkScope()
+            try await pageCache.clear(account: scope.storage.accountID)
+            await refreshPageSpace()
+        } catch is CancellationError {
+        } catch { pageCacheError = "页面缓存未能清理，请重试。" }
     }
 
     private func clearReadingCache() async {

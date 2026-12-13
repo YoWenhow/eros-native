@@ -52,14 +52,16 @@ public actor DownloadMetadataRefreshService {
     private let repository: any GalleryRepository
     private let sessions: any SessionProvider
     private let storageLease: StorageLease?
+    private let galleryInfo: DownloadGalleryInfoStore?
     private let now: @Sendable () -> DownloadLibraryTimestamp
     private var running = false
     private var activeTask: Task<DownloadMetadataRefreshProgress, Never>?
     public init(database: SQLiteDatabase, repository: any GalleryRepository, sessions: any SessionProvider,
-                storageLease: StorageLease? = nil,
+                storageLease: StorageLease? = nil, downloadsRoot: URL? = nil, publicRoot: PublicDownloadRoot? = nil,
                 now: @escaping @Sendable () -> DownloadLibraryTimestamp = { DownloadLibraryTimestamp(Int64(Date().timeIntervalSince1970 * 1000)) }) {
         self.database = database; self.repository = repository; self.sessions = sessions
         self.storageLease = storageLease; self.now = now
+        galleryInfo = downloadsRoot.map { DownloadGalleryInfoStore(database: database, root: $0, publicRoot: publicRoot) }
     }
     private func check(_ scope: SessionScope) async throws {
         try Task.checkCancellation()
@@ -74,7 +76,16 @@ public actor DownloadMetadataRefreshService {
         let all = try await database.listItems(target: .all, account: scope.storage.accountID)
         let selected = all.filter { jobIDs.contains($0.jobID) }.sorted { $0.jobID.uuidString < $1.jobID.uuidString }
         guard selected.count == jobIDs.count else { throw DownloadLibraryError.jobNotFound }
-        let eligibleItems = refreshKnown ? selected : selected.filter(\.hasUnknownInformation)
+        var eligibleItems: [DownloadLibraryItem] = []
+        for item in selected {
+            if refreshKnown || item.hasUnknownInformation {
+                eligibleItems.append(item)
+            } else if item.state == .completed, let galleryInfo,
+                      (try? await galleryInfo.read(jobID: item.jobID, account: scope.storage.accountID,
+                                                   gid: item.summary.reference.key.galleryID)) == nil {
+                eligibleItems.append(item)
+            }
+        }
         try await check(scope)
         return DownloadMetadataRefreshPlan(id: UUID(), selectedCount: selected.count,
             batchSize: batchSize, scope: scope, refreshKnown: refreshKnown, eligibleItems: eligibleItems)
@@ -137,11 +148,19 @@ public actor DownloadMetadataRefreshService {
         try await check(scope)
         let fetchTags = plan.refreshKnown || current.metadata.state == .unknown
         let fillTitles = !plan.refreshKnown && current.summary.sourceTitles == nil
-        guard fetchTags || fillTitles else { return }
+        let job = galleryInfo == nil ? nil : try await database.storedDownloadJob(jobID: item.jobID, account: account)
+        try await check(scope)
+        if !fetchTags, !fillTitles {
+            guard let galleryInfo, let job, job.state == .completed else { return }
+            try await galleryInfo.publish(job)
+            if (try? await galleryInfo.read(jobID: job.id, account: account, gid: job.reference.key.galleryID)) != nil { return }
+            try await check(scope)
+        }
 
         // Match the existing detail lookup on the active site, then store titles under the job's own reference.
         let reference = GalleryReference(
             key: GalleryKey(site: scope.storage.site, galleryID: savedReference.key.galleryID), token: savedReference.token)
+        let capturedAt = now()
         let detail = try await repository.detail(request: GalleryRequest(reference: reference, scope: scope))
         try await check(scope)
         guard detail.summary.reference == reference else { throw AppError.parseMismatch }
@@ -158,7 +177,12 @@ public actor DownloadMetadataRefreshService {
         let webtoon = detail.summary.knownWebtoon ?? (WebtoonTag.matches(detail.tags) ? true : nil)
         try await database.updateMetadata(jobID: item.jobID, metadata: metadata, titleUpdate: titleUpdate,
             webtoonUpdate: webtoon.map { (savedReference, $0) },
-            expectedMetadataRevision: item.metadataRevision, account: account)
+            expectedMetadataRevision: item.metadataRevision, account: account,
+            galleryInfo: job.map { _ in DownloadGalleryInfo(detail: detail, sourceSite: reference.key.site, capturedAt: capturedAt) },
+            expectedJob: job)
+        if let job, let galleryInfo, job.state == .completed {
+            try await galleryInfo.publish(job)
+        }
     }
 
     private static func classify(_ error: any Error) -> DownloadMetadataRefreshFailure {
@@ -170,7 +194,7 @@ public actor DownloadMetadataRefreshService {
         case AppError.notFound, AppError.accessDenied, AppError.httpStatus(403), AppError.httpStatus(404), AppError.httpStatus(410): .unavailable
         case DownloadLibraryError.conflict: .conflict
         case DownloadLibraryError.jobNotFound: .missing
-        case is PersistenceError, AppError.storageFull: .storage
+        case is PersistenceError, is DownloadGalleryInfoPublicationError, AppError.storageFull: .storage
         default: .invalidResponse
         }
     }

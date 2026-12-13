@@ -12,9 +12,11 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
     private var pending: Set<Key> = []
     private var unconfirmed: Set<Key> = []
     private let storageLease: StorageLease?
+    private let pageCache: PageCache?
     public init(client: HTTPClient, sessions: any SessionProvider, policy: NetworkPolicy = NetworkPolicy(),
-                storageLease: StorageLease? = nil, titleClient: HTTPClient? = nil) {
+                storageLease: StorageLease? = nil, titleClient: HTTPClient? = nil, pageCache: PageCache? = nil) {
         self.storageLease = storageLease
+        self.pageCache = pageCache
         self.titleClient = titleClient
         self.client = client; provider = sessions; builder = EndpointBuilder(policy: policy); parser = FavoritesParser(policy: policy.parsing)
     }
@@ -123,6 +125,8 @@ public actor LiveFavoritesRepository: RemoteFavoritesRepository {
 
         let mutation = try FavoriteMutation(reference: request.reference, scope: request.scope, action: edit)
         let post = try builder.favoriteMutation(mutation, form: form)
+        let cacheMutation = await pageCache?.beginMutation(request)
+        defer { if let cacheMutation { Task { await pageCache?.endMutation(cacheMutation) } } }
         try await check(request.scope)
         // Resolve an ambiguous POST with a read. The lock also covers a new detail on the same target.
         let needsRecovery: Bool

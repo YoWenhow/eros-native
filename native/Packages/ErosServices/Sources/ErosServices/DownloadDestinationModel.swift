@@ -27,13 +27,15 @@ extension DownloadCoordinator: VariantDownloadEnqueuing {}
     private let enqueuer: (any DownloadEnqueuing)?
     private let summary: GallerySummary?
     private let metadata: DownloadLibraryMetadata
+    private let galleryInfo: DownloadGalleryInfo?
     private let folderPreferences: DownloadFolderPreferences?
     public init(store: any DownloadLibraryStore, sessions: any SessionProvider, scope: SessionScope,
                 enqueuer: (any DownloadEnqueuing)? = nil, summary: GallerySummary? = nil,
-                metadata: DownloadLibraryMetadata = .unknown, folderPreferences: DownloadFolderPreferences? = nil) {
+                metadata: DownloadLibraryMetadata = .unknown, galleryInfo: DownloadGalleryInfo? = nil, folderPreferences: DownloadFolderPreferences? = nil) {
         self.store=store; self.sessions=sessions; self.scope=scope
         self.enqueuer=enqueuer; self.summary=summary; self.metadata=metadata
         self.folderPreferences = folderPreferences
+        self.galleryInfo = galleryInfo
     }
     public var selectedFolderMissing: Bool { selectedFolderID.map { id in !folders.contains { $0.id == id } } ?? false }
     public func select(_ id: DownloadFolderID?) { guard !busy else { return }; selectedFolderID=id; destinationInitialized=true; error=nil; message=nil }
@@ -124,7 +126,10 @@ extension DownloadCoordinator: VariantDownloadEnqueuing {}
             guard let count=summary.pageCount, count.value > 0, count.value <= 100_000 else { throw AppError.invalidInput }
             try await validateDestination(); try await check()
             let result: EnqueueResult
-            if variant == .original {
+            if let coordinator = enqueuer as? DownloadCoordinator {
+                result = try await coordinator.enqueue(summary, scope: scope, destinationFolderID: selectedFolderID,
+                    metadata: metadata, variant: variant, galleryInfo: galleryInfo)
+            } else if variant == .original {
                 guard let variants=enqueuer as? any VariantDownloadEnqueuing else { throw AppError.originalUnavailable }
                 result=try await variants.enqueue(summary,scope:scope,destinationFolderID:selectedFolderID,metadata:metadata,variant:.original)
             } else { result=try await enqueuer.enqueue(summary,scope:scope,destinationFolderID:selectedFolderID,metadata:metadata) }

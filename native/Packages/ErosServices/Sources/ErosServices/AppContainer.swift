@@ -47,11 +47,11 @@ public struct AppContainer: Sendable {
         let commentClient=HTTPClient(transport:URLSessionTransport(policy:commentPolicy,credentials:sessions as? any RequestCredentials),policy:commentPolicy)
         let draftRoot=support.appendingPathComponent(CommentDraftStore.directoryName)
         let drafts=CommentDraftStore(root:draftRoot,sessions:sessions, storageLease: lease)
-        commentDrafts=drafts;commentMutations=CommentMutationService(client:commentClient,sessions:sessions,drafts:drafts, storageLease: lease)
+        commentDrafts=drafts;commentMutations=CommentMutationService(client:commentClient,sessions:sessions,drafts:drafts, storageLease: lease, pageCache: storage?.pageCache)
         let interactionPolicy=NetworkPolicy(allowGalleryInteractions:true)
         let interactionClient=HTTPClient(transport:URLSessionTransport(policy:interactionPolicy,credentials:sessions as? any RequestCredentials),policy:interactionPolicy)
         let interactionRoot=support.appendingPathComponent(GalleryInteractionStore.directoryName)
-        galleryInteractions=GalleryInteractionService(client:interactionClient,sessions:sessions,store:GalleryInteractionStore(root:interactionRoot,sessions:sessions, storageLease: lease),metadata:DownloadDetailMetadataService(database:database,sessions:sessions), storageLease: lease)
+        galleryInteractions=GalleryInteractionService(client:interactionClient,sessions:sessions,store:GalleryInteractionStore(root:interactionRoot,sessions:sessions, storageLease: lease),metadata:DownloadDetailMetadataService(database:database,sessions:sessions), storageLease: lease, pageCache: storage?.pageCache)
         let myTagsRoot=caches.appendingPathComponent("MyTags-v1")
         let myTagsCache=MyTagsCache(root:myTagsRoot,sessions:sessions)
         let myTagsReader=LiveMyTagsRepository(client:client,sessions:sessions,cache:myTagsCache)
@@ -64,13 +64,13 @@ public struct AppContainer: Sendable {
         self.archiveOperations=archiveOperations
         self.galleries = galleries;self.images = images;self.sessions = sessions;self.client = client;self.database = database
         downloadMetadataRefresh = DownloadMetadataRefreshService(database: database, repository: galleries,
-            sessions: sessions, storageLease: lease)
+            sessions: sessions, storageLease: lease, downloadsRoot: storage?.layout.downloads, publicRoot: storage?.publicDownloads)
         self.downloadFileHealth = downloadFileHealth
         downloadLibrary = DownloadLibraryRepository(database: database, sessions: sessions,
             verifyFileHealth: downloadFileHealth.map { $0.health(of:) }, downloadStatusSite: downloadStatusSite,
             availableSites: availableDownloadSites)
         remoteFavorites = LiveFavoritesRepository(client: client, sessions: sessions, policy: client.classifier.policy,
-            storageLease: lease, titleClient: galleryTitleClient)
+            storageLease: lease, titleClient: galleryTitleClient, pageCache: storage?.pageCache)
         history = SQLiteHistoryStore(database: database);favorites = SQLiteLocalFavoritesStore(database: database);downloads = SQLiteDownloadStore(database: database)
     }
     public static func live(layout baseLayout: StorageLayout, sessions: any SessionProvider,
@@ -94,19 +94,21 @@ public struct AppContainer: Sendable {
         #else
         let archiveCapabilities: any ArchivePreparationCapabilityStore=MemoryArchivePreparationCapabilityStore()
         #endif
+        let titlePolicy = NetworkPolicy(parsing: policy.parsing, allowGalleryTitleReads: true)
+        let titleClient = HTTPClient(transport: URLSessionTransport(policy: titlePolicy,
+            credentials: sessions as? any RequestCredentials, requestTimeout: 3, resourceTimeout: 5), policy: titlePolicy)
+        let galleries = LiveGalleryRepository(client: client, sessions: sessions, policy: policy,
+            unavailableMetadataClient: titleClient, pageCache: storage.pageCache)
         let archive = ArchiveOperationService(store: storage.archiveJournal,
             quoteReader: ArchiveQuoteService(client: client, sessions: sessions), client: archiveClient,
             sessions: sessions, capabilities: archiveCapabilities, database: database,
             installer: ArchiveFileInstaller(stagingRoot: layout.archiveStaging, downloadsRoot: layout.downloads,
-                                            validate: archiveImageValidator, publicRoot: storage.publicDownloads), storageLease: storage.lease)
-        let titlePolicy = NetworkPolicy(parsing: policy.parsing, allowGalleryTitleReads: true)
-        let titleClient = HTTPClient(transport: URLSessionTransport(policy: titlePolicy,
-            credentials: sessions as? any RequestCredentials, requestTimeout: 3, resourceTimeout: 5), policy: titlePolicy)
+                                            validate: archiveImageValidator, publicRoot: storage.publicDownloads),
+            galleryInfoRepository: galleries, storageLease: storage.lease)
         let galleryTitles = GalleryTitleLookup(client: titleClient, sessions: sessions, database: database,
             storageLease: storage.lease)
-        return AppContainer(galleries: LiveGalleryRepository(client: client, sessions: sessions, policy: policy,
-            unavailableMetadataClient: titleClient),
-            images: LiveImagePageResolver(client: client,sessions: sessions,policy: policy), sessions: sessions,
+        return AppContainer(galleries: galleries,
+            images: LiveImagePageResolver(client: client,sessions: sessions,policy: policy,pageCache: storage.pageCache), sessions: sessions,
             client: client, database: database, archiveOperations: archive,
             downloadFileHealth: DownloadFileHealthVerifier(database: database, root: layout.downloads,
                 validate: archiveImageValidator, publicRoot: storage.publicDownloads), storage: storage,

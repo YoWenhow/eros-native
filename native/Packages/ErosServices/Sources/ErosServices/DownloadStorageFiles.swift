@@ -34,9 +34,24 @@ struct DownloadStorageFiles {
         let index: Int?
         let bytes: Int
         let digest: String
+        let galleryInfo: Bool?
 
-        var name: String { index.map { "\($0).img" } ?? "receipt.json" }
-        var maximumBytes: Int { index == nil ? ArchiveFileInstaller.maximumReceiptBytes : ImagePipeline.maximumBytes }
+        init(jobID: UUID, index: Int?, bytes: Int, digest: String, galleryInfo: Bool? = nil) {
+            self.jobID = jobID
+            self.index = index
+            self.bytes = bytes
+            self.digest = digest
+            self.galleryInfo = galleryInfo
+        }
+
+        var name: String {
+            if galleryInfo == true { return DownloadGalleryInfo.fileName }
+            return index.map { "\($0).img" } ?? "receipt.json"
+        }
+        var maximumBytes: Int {
+            if galleryInfo == true { return DownloadGalleryInfo.maximumBytes }
+            return index == nil ? ArchiveFileInstaller.maximumReceiptBytes : ImagePipeline.maximumBytes
+        }
     }
 
     struct Manifest: Codable, Equatable, Sendable {
@@ -133,6 +148,12 @@ struct DownloadStorageFiles {
                 continue
             }
             let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            if let expected = job.galleryInfoDigest,
+               let data = try? Self.read(directory.appendingPathComponent(DownloadGalleryInfo.fileName),
+                                         limit: DownloadGalleryInfo.maximumBytes),
+               Self.digest(data) == expected {
+                manifest.append(Entry(jobID: job.id, index: nil, bytes: data.count, digest: expected, galleryInfo: true))
+            }
             let indices = names.compactMap { name -> Int? in
                 guard name.hasSuffix(".img"), let index = Int(name.dropLast(4)), index >= 0,
                       index < job.pageCount, name == "\(index).img" else { return nil }

@@ -12,7 +12,8 @@ public struct GalleryDetailReadSource: Sendable {
 }
 
 struct RoutedGalleryDetail: Sendable {
-    let detail: GalleryDetail
+    let read: GalleryDetailRead
+    var detail: GalleryDetail { read.detail }
     let source: GalleryDetailReadSource
 }
 
@@ -29,10 +30,10 @@ public actor GalleryDetailRouter {
         self.ehSource = ehSource
     }
 
-    func load(_ original: GalleryDetailReadSource) async throws -> RoutedGalleryDetail {
+    func load(_ original: GalleryDetailReadSource, policy: PageReadPolicy = .preferCache) async throws -> RoutedGalleryDetail {
         let operation = UUID()
         do {
-            let detail = try await loadRouted(original, logID: operation)
+            let detail = try await loadRouted(original, policy: policy, logID: operation)
             AppLog.shared.scheduleOperation(area: "detail", phase: "load", outcome: .succeeded, request: operation)
             return detail
         } catch {
@@ -41,29 +42,32 @@ public actor GalleryDetailRouter {
         }
     }
 
-    private func loadRouted(_ original: GalleryDetailReadSource, logID: UUID) async throws -> RoutedGalleryDetail {
+    private func loadRouted(_ original: GalleryDetailReadSource, policy: PageReadPolicy, logID: UUID) async throws -> RoutedGalleryDetail {
         let request = original.request
-        try await sessions.checkNetwork(request.scope)
+        let state = try await sessions.checkNetwork(request.scope)
         if exOnlyScope != request.scope {
             exOnlyScope = request.scope
             exOnly.removeAll()
         }
-        if request.scope.storage.site == .ex, !exOnly.contains(request.reference),
-           let target = try await ehSource(request) {
-            guard target.request.scope.storage.accountID == request.scope.storage.accountID,
-                  target.request.scope.storage.site == .eh,
-                  target.request.reference.key.galleryID == request.reference.key.galleryID,
-                  target.request.reference.token == request.reference.token else { throw AppError.scopeMismatch }
+        if state.pageCacheAuthority.isOfflineOnly {
+            // After a cold restore, only a fresh connection failure can authorize an EH snapshot.
+            do {
+                return try await fetchOriginal(original, policy: policy)
+            } catch let error as AppError where error.isConnectionUnavailable && policy == .preferCache {
+                guard let target = try await preferredSource(request) else { throw error }
+                return try await fetchPreferred(target, for: request, policy: policy)
+            }
+        }
+        if let target = try await preferredSource(request) {
             var absentOnEH = false
             var removalOnEH: AppError?
             do {
-                let remote = try await fetch(target)
-                try await sessions.checkNetwork(request.scope)
-                return RoutedGalleryDetail(detail: try present(remote, reference: request.reference), source: target)
+                return try await fetchPreferred(target, for: request, policy: policy)
             } catch let error as AppError {
                 switch error {
                 case .notFound, .httpStatus(404), .httpStatus(410): absentOnEH = true
                 case .accessDenied, .authenticationRequired: break
+                case .transport where error.isConnectionUnavailable && policy == .preferCache: break
                 case .gallerySite(let issue):
                     if issue.indicatesRemoval {
                         absentOnEH = true
@@ -75,9 +79,9 @@ public actor GalleryDetailRouter {
                     outcome: .recovered(AppDiagnosticCode.from(error)), request: logID)
             }
             try await sessions.checkNetwork(request.scope)
-            let fallback: GalleryDetail
+            let fallback: GalleryDetailRead
             do {
-                fallback = try await fetch(original)
+                fallback = try await fetch(original, policy: policy)
             } catch let error as AppError {
                 try await sessions.checkNetwork(request.scope)
                 switch error {
@@ -92,18 +96,41 @@ public actor GalleryDetailRouter {
                 if exOnly.count == 256 { exOnly.removeAll(keepingCapacity: true) }
                 exOnly.insert(request.reference)
             }
-            return RoutedGalleryDetail(detail: fallback, source: original)
+            return RoutedGalleryDetail(read: fallback, source: original)
         }
 
-        let detail = try await fetch(original)
-        try await sessions.checkNetwork(request.scope)
-        return RoutedGalleryDetail(detail: detail, source: original)
+        return try await fetchOriginal(original, policy: policy)
     }
 
-    private func fetch(_ source: GalleryDetailReadSource) async throws -> GalleryDetail {
-        let detail = try await source.repository.detail(request: source.request)
+    private func preferredSource(_ request: GalleryRequest) async throws -> GalleryDetailReadSource? {
+        guard request.scope.storage.site == .ex, !exOnly.contains(request.reference),
+              let target = try await ehSource(request) else { return nil }
+        guard target.request.scope.storage.accountID == request.scope.storage.accountID,
+              target.request.scope.storage.site == .eh,
+              target.request.reference.key.galleryID == request.reference.key.galleryID,
+              target.request.reference.token == request.reference.token else { throw AppError.scopeMismatch }
+        return target
+    }
+
+    private func fetchPreferred(_ target: GalleryDetailReadSource, for request: GalleryRequest,
+                                policy: PageReadPolicy) async throws -> RoutedGalleryDetail {
+        let remote = try await fetch(target, policy: policy)
+        try await sessions.checkNetwork(request.scope)
+        let projected = try present(remote.detail, reference: request.reference)
+        return RoutedGalleryDetail(read: GalleryDetailRead(detail: projected, capturedAt: remote.capturedAt,
+            fromCache: remote.fromCache), source: target)
+    }
+
+    private func fetchOriginal(_ original: GalleryDetailReadSource, policy: PageReadPolicy) async throws -> RoutedGalleryDetail {
+        let detail = try await fetch(original, policy: policy)
+        try await sessions.checkNetwork(original.request.scope)
+        return RoutedGalleryDetail(read: detail, source: original)
+    }
+
+    private func fetch(_ source: GalleryDetailReadSource, policy: PageReadPolicy) async throws -> GalleryDetailRead {
+        let detail = try await source.repository.readDetail(request: source.request, policy: policy)
         try Task.checkCancellation()
-        guard detail.summary.reference == source.request.reference else { throw AppError.parseMismatch }
+        guard detail.detail.summary.reference == source.request.reference else { throw AppError.parseMismatch }
         return detail
     }
 

@@ -15,10 +15,10 @@ struct DownloadDestinationSheet: View {
     let database: SQLiteDatabase
     let sessions: any SessionProvider
     let scope: SessionScope
-    init(summary: GallerySummary, metadata: DownloadLibraryMetadata, coordinator: DownloadCoordinator, database: SQLiteDatabase, sessions: any SessionProvider, scope: SessionScope) {
+    init(summary: GallerySummary, metadata: DownloadLibraryMetadata, galleryInfo: DownloadGalleryInfo?, coordinator: DownloadCoordinator, database: SQLiteDatabase, sessions: any SessionProvider, scope: SessionScope) {
         self.coordinator=coordinator; self.database=database; self.sessions=sessions; self.scope=scope
         _model = State(initialValue: DownloadDestinationModel(store: database, sessions: sessions, scope: scope,
-            enqueuer: coordinator, summary: summary, metadata: metadata, folderPreferences: .shared))
+            enqueuer: coordinator, summary: summary, metadata: metadata, galleryInfo: galleryInfo, folderPreferences: .shared))
     }
     private var taskID: UUID? {
         if let existing=model.existing { return existing.jobID }

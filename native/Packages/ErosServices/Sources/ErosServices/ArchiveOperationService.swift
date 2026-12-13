@@ -15,6 +15,8 @@ public actor ArchiveOperationService {
     private let capabilities: any ArchivePreparationCapabilityStore
     private let database: SQLiteDatabase?
     private let installer: ArchiveFileInstaller?
+    private let galleryInfoRepository: (any GalleryRepository)?
+    private let galleryInfoLoader = DownloadGalleryInfoLoader()
     private let fileTransfer: ArchiveFileTransport
     private let archiveFileHop: (@Sendable (PreparedArchive,URL) async throws -> URL)?
     private var preparation: [UUID: ArchivePreparationAddress] = [:]
@@ -45,11 +47,13 @@ public actor ArchiveOperationService {
                 capabilities: any ArchivePreparationCapabilityStore = MemoryArchivePreparationCapabilityStore(),
                 peerHop: (@Sendable (HTTPRequest) async throws -> HTTPResponse)? = nil,
                 database: SQLiteDatabase? = nil, installer: ArchiveFileInstaller? = nil,
+                galleryInfoRepository: (any GalleryRepository)? = nil,
                 fileTransfer: ArchiveFileTransport = ArchiveFileTransport(),
                 archiveFileHop: (@Sendable (PreparedArchive,URL) async throws -> URL)? = nil, storageLease: StorageLease? = nil) {
         self.store=store;self.quoteReader=quoteReader;self.client=client;self.sessions=sessions
         self.capabilities=capabilities;self.peerHop=peerHop
         self.database=database;self.installer=installer;self.fileTransfer=fileTransfer
+        self.galleryInfoRepository = galleryInfoRepository
         self.archiveFileHop=archiveFileHop
         self.storageLease = storageLease
     }
@@ -387,12 +391,13 @@ public actor ArchiveOperationService {
     /// alive independently of the presented sheet.
     public func enqueueDownloadResult(request: GalleryRequest, summary: GallerySummary, variant: DownloadVariant,
                                       destinationFolderID: DownloadFolderID? = nil,
-                                      metadata: DownloadLibraryMetadata = .unknown) async throws -> EnqueueResult {
+                                      metadata: DownloadLibraryMetadata = .unknown,
+                                      galleryInfo: DownloadGalleryInfo? = nil) async throws -> EnqueueResult {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         let pinned = try await execution?.sessionsBySite[request.scope.storage.site]?.current()
         let queued=try await executeDownload(request:request,summary:summary,variant:variant,
-                                             destinationFolderID:destinationFolderID,metadata:metadata,createOnly:true)
+                                             destinationFolderID:destinationFolderID,metadata:metadata,createOnly:true,galleryInfo:galleryInfo)
         try storageLease?.check()
         guard let id = queued.operation.downloadJobID else { throw AppError.notFound }
         guard queued.job.state != .completed, transferTasks[id] == nil else { return queued.result }
@@ -575,15 +580,17 @@ public actor ArchiveOperationService {
     /// that explicitly need the final result. It never submits the create form.
     public func download(request: GalleryRequest, summary: GallerySummary, variant: DownloadVariant,
                          destinationFolderID: DownloadFolderID? = nil,
-                         metadata: DownloadLibraryMetadata = .unknown) async throws -> ArchiveOperation {
+                         metadata: DownloadLibraryMetadata = .unknown,
+                         galleryInfo: DownloadGalleryInfo? = nil) async throws -> ArchiveOperation {
         try await executeDownload(request:request,summary:summary,variant:variant,
-                                  destinationFolderID:destinationFolderID,metadata:metadata,createOnly:false).operation
+                                  destinationFolderID:destinationFolderID,metadata:metadata,createOnly:false,galleryInfo:galleryInfo).operation
     }
 
     /// A failed local transfer can retry the same prepared server operation.
     private func executeDownload(request: GalleryRequest, summary: GallerySummary, variant: DownloadVariant,
                                  destinationFolderID: DownloadFolderID?, metadata: DownloadLibraryMetadata,
-                                 createOnly: Bool, executionScoped: Bool = false, admittedJob: DownloadJob? = nil) async throws
+                                 createOnly: Bool, executionScoped: Bool = false, admittedJob: DownloadJob? = nil,
+                                 galleryInfo: DownloadGalleryInfo? = nil) async throws
         -> (operation: ArchiveOperation, result: EnqueueResult, job: DownloadJob) {
         try storageLease?.admit()
         defer { storageLease?.finish() }
@@ -633,9 +640,17 @@ public actor ArchiveOperationService {
                 sourceKind:.archive,variant:variant)
             let pages=try (0..<count.value).map { try DownloadPage(jobID:plannedID,index:PageIndex($0),state:.pending) }
             let added=DownloadLibraryTimestamp(Int64(operation.addedAt.timeIntervalSince1970 * 1000))
+            let info: DownloadGalleryInfo?
+            if let galleryInfo { info = galleryInfo }
+            else if let galleryInfoRepository {
+                info = await galleryInfoLoader.load(request, repository: galleryInfoRepository)
+            } else { info = nil }
+            try await checkScope(request.scope, executionScoped: executionScoped)
             result = try await database.insertDownloadWithLibrary(summary:summary,
                 snapshot:DownloadSnapshot(job:job,pages:pages),destinationFolderID:destinationFolderID,
-                metadata:metadata,addedAt:added)
+                metadata:metadata,addedAt:added,galleryInfo:info.flatMap { value in
+                    (try? value.validate(gid: job.reference.key.galleryID)) == nil ? nil : value
+                })
             try await checkScope(request.scope, executionScoped: executionScoped)
             switch result {
             case .inserted: snapshot=try DownloadSnapshot(job:job,pages:pages)
@@ -866,6 +881,7 @@ public actor ArchiveOperationService {
             try installer?.checkPublishedRoot()
             guard snapshot.pages == pages else { throw AppError.unsupportedContent }
         }
+        if let installer { await installer.galleryInfoStore(database: database).publishIfPossible(snapshot.job) }
         guard operation.state != .completed else {
             try? installer?.removeStaging(jobID: snapshot.job.id)
             return operation

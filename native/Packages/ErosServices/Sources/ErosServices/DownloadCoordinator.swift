@@ -45,6 +45,8 @@ public actor DownloadCoordinator {
     private let siteContexts: [Site: DownloadSiteContext]
     private let root: URL
     private let publicRoot: PublicDownloadRoot?
+    private let galleryInfoStore: DownloadGalleryInfoStore
+    private let galleryInfoLoader = DownloadGalleryInfoLoader()
     public nonisolated let imageBlocks: ImageBlockService?
     public nonisolated let storageLease: StorageLease?
     private let validate: Validator
@@ -81,6 +83,7 @@ public actor DownloadCoordinator {
         self.continuationScheduler = continuationScheduler
         self.receipts=receiptReceiver ?? BackgroundReceiptReceiver(database:database,root:root,validate:validate,imageBlocks:imageBlocks, storageLease: storageLease, publicRoot: publicRoot)
         self.publicRoot = publicRoot
+        galleryInfoStore = DownloadGalleryInfoStore(database: database, root: root, publicRoot: publicRoot)
         self.storageLease = storageLease
         self.imageBlocks = imageBlocks
         self.backgroundLoad = backgroundLoad; self.backgroundReload = backgroundReload; self.backgroundAck = backgroundAck
@@ -228,6 +231,16 @@ public actor DownloadCoordinator {
         try await check(scope)
         return value
     }
+    func localGalleryInfo(job: DownloadJob, scope: SessionScope) async throws -> DownloadGalleryInfo {
+        try await check(scope)
+        guard let item = try await database.downloadLibraryItem(jobID: job.id, account: scope.storage.accountID),
+              item.summary.reference == job.reference else { throw AppError.notFound }
+        let info = try? await galleryInfoStore.read(jobID: job.id, account: scope.storage.accountID,
+                                                    gid: job.reference.key.galleryID)
+        try await check(scope)
+        return info ?? DownloadGalleryInfo(summary: item.summary)
+    }
+
     /// Local-only: never enqueue, resolve a page, or initiate network I/O.
     public func localPage(id: UUID, index: PageIndex, scope: SessionScope, reportReadFailure: Bool = true) async throws -> Data {
         try storageLease?.admit()
@@ -310,6 +323,13 @@ public actor DownloadCoordinator {
     }
     @discardableResult
     public func enqueue(_ summary: GallerySummary, scope: SessionScope, destinationFolderID: DownloadFolderID? = nil, metadata: DownloadLibraryMetadata = .unknown, variant: DownloadVariant) async throws -> EnqueueResult {
+        try await enqueue(summary, scope: scope, destinationFolderID: destinationFolderID,
+                          metadata: metadata, variant: variant, galleryInfo: nil)
+    }
+
+    @discardableResult
+    public func enqueue(_ summary: GallerySummary, scope: SessionScope, destinationFolderID: DownloadFolderID?,
+                        metadata: DownloadLibraryMetadata, variant: DownloadVariant, galleryInfo: DownloadGalleryInfo?) async throws -> EnqueueResult {
         try await check(scope); try summary.reference.validate(scope: scope)
         let key = EnqueueKey(scope: scope, gallery: summary.reference.key.galleryID, variant: variant)
         if let pending = enqueuing[key] {
@@ -320,7 +340,7 @@ public actor DownloadCoordinator {
         let pending = Task {
             do {
                 let result = try await self.insertEnqueued(summary, scope: scope, destinationFolderID: destinationFolderID,
-                    metadata: metadata, variant: variant)
+                    metadata: metadata, variant: variant, galleryInfo: galleryInfo)
                 switch result {
                 case .inserted(let id):
                     AppLog.shared.scheduleOperation(area: "pageDownload", phase: "enqueue", outcome: .succeeded, request: id)
@@ -346,7 +366,7 @@ public actor DownloadCoordinator {
             return result
         } onCancel: { pending.cancel() }
     }
-    private func insertEnqueued(_ summary: GallerySummary, scope: SessionScope, destinationFolderID: DownloadFolderID?, metadata: DownloadLibraryMetadata, variant: DownloadVariant) async throws -> EnqueueResult {
+    private func insertEnqueued(_ summary: GallerySummary, scope: SessionScope, destinationFolderID: DownloadFolderID?, metadata: DownloadLibraryMetadata, variant: DownloadVariant, galleryInfo: DownloadGalleryInfo?) async throws -> EnqueueResult {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         try await check(scope)
@@ -361,7 +381,16 @@ public actor DownloadCoordinator {
             totalPages: count, completedPages: NonnegativeCount(0), generation: 1, variant: variant)
         let pages = try (0..<count.value).map { try DownloadPage(jobID: job.id, index: PageIndex($0), state: .pending) }
         try await check(scope)
-        return try await database.insertDownloadWithLibrary(summary: summary, snapshot: DownloadSnapshot(job: job, pages: pages), destinationFolderID: destinationFolderID, metadata: metadata)
+        let info: DownloadGalleryInfo?
+        if let galleryInfo { info = galleryInfo }
+        else if publicRoot != nil, (try await sessions.current()).permitsNetwork {
+            info = await galleryInfoLoader.load(try GalleryRequest(reference: summary.reference, scope: scope), repository: repository)
+        } else { info = nil }
+        try await check(scope)
+        return try await database.insertDownloadWithLibrary(summary: summary, snapshot: DownloadSnapshot(job: job, pages: pages),
+            destinationFolderID: destinationFolderID, metadata: metadata, galleryInfo: info.flatMap { value in
+                (try? value.validate(gid: job.reference.key.galleryID)) == nil ? nil : value
+            })
     }
     public func stopForMaintenance() async {
         storageLease?.revoke()
@@ -397,6 +426,13 @@ public actor DownloadCoordinator {
         guard activation == transition else { return }
         if foreground, let scope {
             try? await recoverFileDeletions(owner: scope.storage.accountID)
+            guard activation == transition else { return }
+            let pendingInfo = (try? await database.pendingDownloadGalleryInfo(account: scope.storage.accountID)) ?? []
+            for job in pendingInfo {
+                guard (try? await check(scope)) != nil else { return }
+                guard activation == transition, !Task.isCancelled else { return }
+                await galleryInfoStore.publishIfPossible(job)
+            }
             guard activation == transition else { return }
         }
         if foreground, let scope, let archiveOperations, let browsing = try? await sessions.current().scope,
@@ -997,6 +1033,7 @@ public actor DownloadCoordinator {
         }
         recordContinuation(finished)
         if finished.state == .completed {
+            await galleryInfoStore.publishIfPossible(finished)
             AppLog.shared.scheduleOperation(area: "pageDownload", phase: "publish", outcome: .succeeded, request: finished.id)
         }
     }

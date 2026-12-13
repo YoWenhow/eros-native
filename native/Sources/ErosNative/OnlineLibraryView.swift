@@ -23,7 +23,17 @@ private struct NativeDownloadSite {
 @MainActor final class OnlineLibraryModel: ObservableObject {
     let sessions: SessionManager
     private let storageLayout: StorageLayout
-    let detailRouter: GalleryDetailRouter
+    private(set) lazy var detailRouter = GalleryDetailRouter(sessions: sessions) { [weak self, sessions] request in
+        guard let isolated = try await sessions.preferredEHDetailsSession(origin: request.scope, allowsOfflinePages: true)
+        else { return nil }
+        let scope = try await isolated.current().scope
+        let reference = request.reference.onSite(.eh)
+        let alternate = try GalleryRequest(reference: reference, scope: scope)
+        let policy = NetworkPolicy()
+        let cache = await self?.services?.storage?.pageCache
+        let repository = LiveGalleryRepository(client: isolated.readClient(policy: policy), sessions: isolated, pageCache: cache)
+        return GalleryDetailReadSource(request: alternate, repository: repository)
+    }
     private let downloadRecovery: BackgroundDownloadRecovery
     @Published private(set) var storagePhase: NativeStoragePhase = .running
     @Published private(set) var storageMigration: DownloadStorageMigration?
@@ -60,16 +70,6 @@ private struct NativeDownloadSite {
     init(sessions: SessionManager, storageLayout: StorageLayout = .production) {
         self.sessions = sessions
         self.storageLayout = storageLayout
-        detailRouter = GalleryDetailRouter(sessions: sessions) { request in
-            guard let isolated = try await sessions.preferredEHDetailsSession(origin: request.scope) else { return nil }
-            let scope = try await isolated.current().scope
-            let reference = GalleryReference(key: GalleryKey(site: .eh, galleryID: request.reference.key.galleryID),
-                                             token: request.reference.token)
-            let alternate = try GalleryRequest(reference: reference, scope: scope)
-            let policy = NetworkPolicy()
-            let repository = LiveGalleryRepository(client: isolated.readClient(policy: policy), sessions: isolated)
-            return GalleryDetailReadSource(request: alternate, repository: repository)
-        }
         downloadRecovery = storageLayout == .production ? NativeDownloadRecovery.production : NativeDownloadRecovery.make(layout: storageLayout)
         previews = PreviewImageLoader(sessions: sessions, policy: PreviewImageLoader.productionPolicy,
                                       diskCacheRoot: storageLayout.previewImages)
@@ -232,10 +232,10 @@ private struct NativeDownloadSite {
         storagePhase = .reopening
         await prepare(resuming: true)
     }
-    func applyPreferences() async {
+    func applyPreferences(downloadsChanged: Bool = true, imagesChanged: Bool = true, pagesChanged: Bool = true) async {
         preferencesError = nil
-        await applyDownloadConcurrency()
-        await applyCachePreferences()
+        if downloadsChanged { await applyDownloadConcurrency() }
+        await applyCachePreferences(imagesChanged: imagesChanged, pagesChanged: pagesChanged)
     }
 
     private func applyDownloadConcurrency() async {
@@ -252,7 +252,18 @@ private struct NativeDownloadSite {
         }
     }
 
-    private func applyCachePreferences() async {
+    private func applyCachePreferences(imagesChanged: Bool = true, pagesChanged: Bool = true) async {
+        if imagesChanged { await applyImageCachePreferences() }
+        if pagesChanged {
+            do { try await services?.storage?.pageCache.configure(mebibytes: PreferencesStore.shared.value.pageCacheMiB) }
+            catch {
+                preferencesError = "页面缓存容量暂未应用，请重试或重新打开应用。"
+                await AppLog.shared.record(.preferencesApplyFailed)
+            }
+        }
+    }
+
+    private func applyImageCachePreferences() async {
         do {
             try await ImageCacheBudget.shared.configure(roots: [storageLayout.readerImages, storageLayout.previewImages],
                                                         mebibytes: PreferencesStore.shared.value.cacheMiB)

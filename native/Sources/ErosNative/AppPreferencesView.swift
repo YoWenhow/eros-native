@@ -113,13 +113,19 @@ struct AppPreferencesView: View {
             Section("存储配置") {
                 Picker("图片缓存上限", selection: $preferences.value.cacheMiB) {
                     Label("不限制", systemImage: "infinity").tag(0)
-                    ForEach([64, 128, 256, 512], id: \.self) { Label("\($0) MiB", systemImage: "internaldrive").tag($0) }
+                    ForEach(AppPreferences.cacheCapacityOptions.dropFirst(), id: \.self) { Label("\($0) MiB", systemImage: "internaldrive").tag($0) }
+                }
+                Picker("页面缓存上限", selection: $preferences.value.pageCacheMiB) {
+                    Label("不限制", systemImage: "infinity").tag(0)
+                    ForEach(AppPreferences.cacheCapacityOptions.dropFirst(), id: \.self) {
+                        Label("\($0) MiB", systemImage: "internaldrive").tag($0)
+                    }
                 }
                 if let coordinator = model.downloads, let services = model.services, let scope = model.state?.scope {
                     NavigationLink("存储空间") {
                         StorageSettingsView(
                             coordinator: coordinator, pipeline: model.readerPipeline, previews: model.previews,
-                            sessions: services.sessions, scope: scope,
+                            pageCache: services.storage?.pageCache, sessions: services.sessions, scope: scope,
                             refreshDownloadFiles: services.storage?.publicDownloads == nil ? nil : { await model.refreshPublicDownloadFiles() },
                             missingPagesAtRegistration: services.storage?.publicDownloads?.missingPagesAtRegistration
                         )

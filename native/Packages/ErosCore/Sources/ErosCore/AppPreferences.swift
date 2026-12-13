@@ -6,6 +6,7 @@ public enum GalleryListLayout: String, Codable, CaseIterable, Sendable {
 }
 
 public struct AppPreferences: Codable, Equatable, Sendable {
+    public static let cacheCapacityOptions = [0, 64, 128, 256, 512]
     public static let readerPrefetchPageRange = 0...5
     public static let downloadGalleryRange = 1...3
     public static let downloadPageRange = 1...5
@@ -24,10 +25,13 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var rightToLeft = false
     public var vertical = false
     public var cacheMiB = 256
+    public var pageCacheMiB = 256
     public var downloadConcurrency = 1
     public var downloadPagesPerGallery = 1
     public var archiveDownloadConcurrency = 1
     public var archiveDownloadThreads = 1
+    public var directlyDisplaysR18TagImages = false
+    public var directlyDisplaysR18GTagImages = false
     public var tagTranslationDisplay: TagTranslationDisplayMode = .original
     public var updatesTagTranslationOnLaunch = false
     public var readsClipboard = true
@@ -37,10 +41,10 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public private(set) var readerPrefetchPages = 2
     public init() {}
     private enum CodingKeys: String, CodingKey {
-        case theme, appAccent, rightToLeft, vertical, cacheMiB, downloadConcurrency, readerLayout, tagTranslationDisplay
+        case theme, appAccent, rightToLeft, vertical, cacheMiB, pageCacheMiB, downloadConcurrency, readerLayout, tagTranslationDisplay
         case readerPrefetchPages, galleryTitleStyle, showsGallerySubtitle, updatesTagTranslationOnLaunch
         case downloadPagesPerGallery, archiveDownloadConcurrency, archiveDownloadThreads, automaticallyLoadsNextPage
-        case clearsClipboardAfterOpening
+        case clearsClipboardAfterOpening, directlyDisplaysR18TagImages, directlyDisplaysR18GTagImages
         case readsClipboard, quickWebsiteFavorite, prefer120Hz, galleryListLayout, showsGalleryTags, keepsScreenAwake, detectsWebtoon
     }
     public init(from decoder: any Decoder) throws {
@@ -58,10 +62,13 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         rightToLeft = try c.decode(Bool.self, forKey: .rightToLeft)
         vertical = try c.decode(Bool.self, forKey: .vertical)
         cacheMiB = try c.decode(Int.self, forKey: .cacheMiB)
+        pageCacheMiB = try c.decodeIfPresent(Int.self, forKey: .pageCacheMiB) ?? 256
         downloadConcurrency = try c.decode(Int.self, forKey: .downloadConcurrency)
         downloadPagesPerGallery = try c.decodeIfPresent(Int.self, forKey: .downloadPagesPerGallery) ?? 1
         archiveDownloadConcurrency = try c.decodeIfPresent(Int.self, forKey: .archiveDownloadConcurrency) ?? 1
         archiveDownloadThreads = try c.decodeIfPresent(Int.self, forKey: .archiveDownloadThreads) ?? 1
+        directlyDisplaysR18TagImages = try c.decodeIfPresent(Bool.self, forKey: .directlyDisplaysR18TagImages) ?? false
+        directlyDisplaysR18GTagImages = try c.decodeIfPresent(Bool.self, forKey: .directlyDisplaysR18GTagImages) ?? false
         tagTranslationDisplay = try c.decodeIfPresent(TagTranslationDisplayMode.self, forKey: .tagTranslationDisplay) ?? .original
         updatesTagTranslationOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .updatesTagTranslationOnLaunch) ?? false
         readsClipboard = try c.decodeIfPresent(Bool.self, forKey: .readsClipboard) ?? true
@@ -78,7 +85,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     }
     public var readingMode: ReadingMode { vertical ? .vertical : (rightToLeft ? .rightToLeft : .leftToRight) }
     public func validated() throws -> Self {
-        guard [0, 64, 128, 256, 512].contains(cacheMiB),
+        guard Self.cacheCapacityOptions.contains(cacheMiB), Self.cacheCapacityOptions.contains(pageCacheMiB),
               Self.downloadGalleryRange.contains(downloadConcurrency),
               Self.downloadPageRange.contains(downloadPagesPerGallery),
               Self.downloadGalleryRange.contains(archiveDownloadConcurrency),

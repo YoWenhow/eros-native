@@ -56,6 +56,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     private var browsingSiteChanges: UInt64 = 0
     private var opened = false
     private var verificationID:UUID?
+    private var offlineVerificationScope: SessionScope?
     private var uncertainProfileCommit=false
     private var profileLoginIntent:(attempt:LoginAttempt,intent:ProfileLoginIntent)?
     private var stagedProfileLogin:StagedProfileLogin?
@@ -95,6 +96,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                     next.localOnly=next.account != Self.guest
                 }
                 next.generation=try SessionScope(storage:StorageScope(accountID:next.account,site:next.site),generation:max(archive.generation,next.generation)).advanced().generation
+                next.revokePageCacheAuthority(for: next.account)
                 try persist(&next);archive=next;uncertainProfileCommit=false;cancelRequests();invalidateLogin()
                 status=next.cookies.isEmpty ? (next.account==Self.guest ? .guest : .expired) : .needsVerification
                 accountVerified = false;changed();return
@@ -118,7 +120,12 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 try decoded.validate();legacy=decoded.version==1;archive=decoded
             }
             archive.generation=try scope().advanced().generation
-            archive.cookies.removeAll{$0.expires.map{$0<=Date()} ?? false}
+            let originalCookies = archive.cookies
+            let now = Date()
+            archive.cookies.removeAll { $0.expires.map { $0 <= now } ?? false }
+            if SiteReadSession.identity(originalCookies) != SiteReadSession.identity(archive.cookies) {
+                archive.revokePageCacheAuthority(for: archive.account)
+            }
             do {try persist(&archive);profileStorage = .current}
             catch {
                 // A migration failure may keep the proven v1 credential snapshot
@@ -154,14 +161,51 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 !expiredLoginSites.contains(site) && SessionCookie.hasExpiredLogin(in: archive.cookies, site: site, now: now)
             }
             if !newlyExpired.isEmpty {
+                archive.revokePageCacheAuthority(for: archive.account)
                 expiredLoginSites.formUnion(newlyExpired)
                 if newlyExpired.contains(archive.site) { cancelBrowsingRequests() }
                 for site in newlyExpired { cancelDownloadRequests(site: site) }
                 changed()
             }
         }
-        return SessionState(scope: scope(), authentication: browsingStatus == .authenticated && !archive.localOnly && preparedProfile?.committed != false ? .authenticated : (status == .guest ? .guest : .needsVerification),permitsNetwork:!archive.localOnly && preparedProfile?.committed != false)
+        let permitsNetwork = !archive.localOnly && preparedProfile?.committed != false
+        let authentication: AuthenticationState = browsingStatus == .authenticated && permitsNetwork
+            ? .authenticated : (status == .guest ? .guest : .needsVerification)
+        return SessionState(scope: scope(), authentication: authentication, permitsNetwork: permitsNetwork,
+                            pageCacheAuthority: cacheAuthority(authentication: authentication, permitsNetwork: permitsNetwork))
     }
+
+    private func cacheAuthority(authentication: AuthenticationState, permitsNetwork: Bool) -> PageCacheAccess {
+        guard permitsNetwork, profileStorage == .current else { return .unavailable }
+        switch authentication {
+        case .guest:
+            guard archive.account == Self.guest, archive.site == .eh else { return .unavailable }
+        case .authenticated:
+            guard accountVerified, archive.activeProfile != nil else { return .unavailable }
+            if archive.site == .ex {
+                guard accessEvidence?.ex == .verified,
+                      !SessionCookie.hasExpiredLogin(in: archive.cookies, site: .ex, now: Date(), includeIgneous: true)
+                else { return .unavailable }
+            }
+        case .needsVerification:
+            guard status == .needsVerification, offlineVerificationScope == scope(),
+                  hasVerifiedOfflineCredentials(site: archive.site) else { return .unavailable }
+            return archive.currentPageCacheAuthority.map(PageCacheAccess.offline) ?? .unavailable
+        }
+        return archive.currentPageCacheAuthority.map(PageCacheAccess.persistent) ?? .unavailable
+    }
+
+    private func hasVerifiedOfflineCredentials(site: Site) -> Bool {
+        guard archive.activeProfile != nil, let access = accessEvidence,
+              (site == .eh ? access.eh : access.ex) == .verified else { return false }
+        let now = Date()
+        let url = SiteConfigurationEndpoint.url(for: site)
+        let active = archive.cookies.filter { !$0.value.isEmpty && $0.matches(url, now: now) }
+        return ["ipb_member_id", "ipb_pass_hash"].allSatisfy { name in
+            active.filter { $0.name == name }.count == 1
+        } && !SessionCookie.hasExpiredLogin(in: archive.cookies, site: site, now: now, includeIgneous: true)
+    }
+
     private var accessEvidence: ProfileAccessEvidence? {
         guard let evidence = archive.activeProfileID.flatMap({ archive.accessEvidence[$0.value.uuidString] }) else { return nil }
         return ProfileAccessEvidence(eh: expiredLoginSites.contains(.eh) ? .unknown : evidence.eh,
@@ -259,6 +303,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         let refreshBrowsing = settingsChanged || previous != nil
         var next = archive
         next.siteConfigurations[expected.storage] = id
+        next.revokePageCacheAuthority(for: expected.storage.accountID)
         if refreshBrowsing { next.generation = try expected.advanced().generation }
         try persist(&next)
         if refreshBrowsing {
@@ -355,6 +400,9 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         let now = Date()
         let previousLive = archive.cookies.filter { $0.expires.map { $0 > now } ?? true }
         let preservesAuthentication = accountVerified && identity(previousLive) == identity(next.cookies)
+        if cacheCredentialsChanged(from: archive.cookies, to: next.cookies, now: now) {
+            next.revokePageCacheAuthority(for: next.account)
+        }
         try persist(&next); archive = next
         if !preservesAuthentication {
             status = next.cookies.isEmpty ? .expired : .needsVerification; accountVerified = false
@@ -362,17 +410,36 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         }
         changed()
     }
-    func checkReadAuthorization(origin:SessionScope,identity:[ReadCredentialIdentity]) throws {
+    private func cacheCredentialsChanged(from previous: [SessionCookie], to next: [SessionCookie], now: Date = Date()) -> Bool {
+        let activePrevious = previous.filter { $0.expires.map { $0 > now } ?? true }
+        let activeNext = next.filter { $0.expires.map { $0 > now } ?? true }
+        let identity = SiteReadSession.identity(activeNext)
+        return SiteReadSession.identity(previous) != identity || SiteReadSession.identity(activePrevious) != identity
+    }
+
+    func checkReadAuthorization(origin: SessionScope, identity: [ReadCredentialIdentity],
+                                cacheAuthority: PageCacheAccess? = nil) throws {
         try check(origin)
-        guard !archive.localOnly,browsingStatus == .authenticated,SiteReadSession.identity(archive.cookies)==identity else {
+        guard !archive.localOnly, browsingStatus == .authenticated, SiteReadSession.identity(archive.cookies) == identity else {
             throw AppError.authenticationRequired
+        }
+        if let cacheAuthority, try current().pageCacheAuthority != cacheAuthority {
+            throw AppError.staleSession
         }
     }
     /// A verified EH lease for the opt-in detail route. Opening a gallery does not repeat account verification.
-    public func preferredEHDetailsSession(origin: SessionScope) throws -> SiteReadSession? {
+    public func preferredEHDetailsSession(origin: SessionScope, allowsOfflinePages: Bool = false) throws -> SiteReadSession? {
         try check(origin)
-        guard origin.storage.site == .ex, archive.activeProfile?.prefersEHDetails == true,
-              ehAuthenticated, status == .authenticated, !archive.localOnly else { return nil }
+        guard origin.storage.site == .ex, archive.activeProfile?.prefersEHDetails == true else { return nil }
+        let scope = SessionScope(storage: StorageScope(accountID: origin.storage.accountID, site: .eh),
+                                 generation: try origin.advanced().generation)
+        let active = try current()
+        if allowsOfflinePages, active.pageCacheAuthority.isOfflineOnly, hasVerifiedOfflineCredentials(site: .eh) {
+            return SiteReadSession(parent: self, origin: origin, identity: [],
+                state: SessionState(scope: scope, authentication: .needsVerification, permitsNetwork: false,
+                                    pageCacheAuthority: active.pageCacheAuthority), cookies: [])
+        }
+        guard ehAuthenticated, status == .authenticated, !archive.localOnly else { return nil }
         let now = Date()
         let address = URL(string: "https://e-hentai.org/")!
         let cookies = archive.cookies.filter { $0.name != "sp" && $0.matches(address, now: now) }
@@ -380,10 +447,16 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         let names = ["ipb_member_id", "ipb_pass_hash"]
         guard names.allSatisfy({ name in cookies.filter { $0.name == name && !$0.value.isEmpty }.count == 1 })
         else { return nil }
-        let scope = SessionScope(storage: StorageScope(accountID: origin.storage.accountID, site: .eh),
-                                 generation: try origin.advanced().generation)
         return SiteReadSession(parent: self, origin: origin, identity: SiteReadSession.identity(archive.cookies),
-            state: SessionState(scope: scope, authentication: .authenticated), cookies: cookies)
+            state: SessionState(scope: scope, authentication: .authenticated,
+                                pageCacheAuthority: active.pageCacheAuthority), cookies: cookies)
+    }
+
+    func checkOfflinePreferredEHDetails(origin: SessionScope, authority: PageCacheAccess) throws {
+        try check(origin)
+        guard authority.isOfflineOnly, try current().pageCacheAuthority == authority,
+              archive.activeProfile?.prefersEHDetails == true, hasVerifiedOfflineCredentials(site: .eh)
+        else { throw AppError.authenticationRequired }
     }
 
     /// Verify the other site using the current owner's in-memory credentials only.
@@ -436,7 +509,21 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         defer{if verificationID==verification{verificationID=nil}}
         let expected = try current().scope
         let expectedRevision = revision
-        let result = try await verifier.verify(scope: expected)
+        let result: SessionVerification
+        do {
+            result = try await verifier.verify(scope: expected)
+        } catch {
+            try Task.checkCancellation()
+            try check(expected)
+            guard expectedRevision == revision, verificationID == verification else { throw AppError.staleSession }
+            let offlineScope = status == .needsVerification && (error as? AppError)?.isConnectionUnavailable == true
+                ? expected : nil
+            if offlineVerificationScope != offlineScope {
+                offlineVerificationScope = offlineScope
+                changed()
+            }
+            throw error
+        }
         let updatedCookies = await verifier.cookiesAfterVerification()
         try Task.checkCancellation()
         try check(expected)
@@ -454,6 +541,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 // Verification is not an account-switch command. Preserve the
                 // binding and original cookies; deny online use on mismatch.
                 var retained=archive;retained.generation=next.generation
+                retained.revokePageCacheAuthority(for: retained.account)
                 cancelRequests();invalidateLogin()
                 do {try persist(&retained);archive=retained;status = .rejected}
                 catch {archive.generation=next.generation;status = .storageUnavailable;accountVerified = false;changed();throw error}
@@ -480,6 +568,13 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         case .rejected: newStatus = .rejected; verifiedEH = false
         case .exDenied: newStatus = .exDenied; verifiedEH = false
         case .unknown: newStatus = .needsVerification; verifiedEH = false
+        }
+        let previousAccess = archive.activeProfileID.flatMap { archive.accessEvidence[$0.value.uuidString] }
+        let verifiedAccess = next.activeProfileID.flatMap { next.accessEvidence[$0.value.uuidString] }
+        if newStatus != .authenticated || next.account != archive.account ||
+            previousAccess?.eh != verifiedAccess?.eh || previousAccess?.ex != verifiedAccess?.ex ||
+            cacheCredentialsChanged(from: archive.cookies, to: next.cookies) {
+            next.revokePageCacheAuthority(for: next.account)
         }
         do { try persist(&next) } catch {
             cancelRequests(); archive.generation = next.generation; status = .storageUnavailable; accountVerified = false; changed()
@@ -678,6 +773,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         next.cookies.removeAll { $0.name == "igneous" && $0.domain == "exhentai.org" }
         next.cookies.append(igneous)
         next.recordAccess(status: .verifiedAccount(subject: subject, ex: .verified), site: next.site)
+        next.revokePageCacheAuthority(for: next.account)
         try persist(&next); archive = next; changed()
     }
 
@@ -828,6 +924,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
             let id = next.accounts[material.subject] ?? AccountID(UUID())
             next.accounts[material.subject] = id; next.account = id; next.site = site
             next.generation = try scope().advanced().generation; next.cookies = material.cookies
+            next.revokePageCacheAuthority(for: id)
             // Save before replacing live state. Failure leaves the existing account untouched.
             try persist(&next)
             cancelRequests(); archive = next; status = material.status; accountVerified = true; changed()
@@ -894,7 +991,9 @@ extension SessionManager {
         guard id != archive.activeProfileID else{throw ProfileError.activeProfileRequiresGuest}
         guard let record=archive.profiles.first(where:{$0.id==id}) else{throw ProfileError.invalidProfile}
         var next=archive;next.profiles.removeAll{$0.id==id};next.credentials.removeValue(forKey:record.credentialReference.value.uuidString)
-        next.accessEvidence.removeValue(forKey:id.value.uuidString);try persist(&next);archive=next;changed()
+        next.accessEvidence.removeValue(forKey:id.value.uuidString)
+        next.revokePageCacheAuthority(for: record.accountID)
+        try persist(&next);archive=next;changed()
     }
     private func reportProfileChange(_ phase: StaticString, operation: () throws -> Void) throws {
         do {
@@ -931,7 +1030,12 @@ extension SessionManager {
         case .stored(let id):
             guard let record=archive.profiles.first(where:{$0.id==id}) else{throw ProfileError.invalidProfile}
             next.account=record.accountID;next.site=record.selectedSite;next.activeProfileID=id
-            next.cookies=(archive.credentials[record.credentialReference.value.uuidString] ?? []).filter{$0.expires.map{$0>Date()} ?? true}
+            let savedCookies = archive.credentials[record.credentialReference.value.uuidString] ?? []
+            let now = Date()
+            next.cookies = savedCookies.filter { $0.expires.map { $0 > now } ?? true }
+            if SiteReadSession.identity(savedCookies) != SiteReadSession.identity(next.cookies) {
+                next.revokePageCacheAuthority(for: record.accountID)
+            }
             next.localOnly=true;targetStatus=next.cookies.isEmpty ? .expired : .needsVerification
         case .guest(let clear):
             if clear{next.revokeActiveCredentials()}else{next.account=Self.guest;next.cookies=[];next.activeProfileID=nil}
@@ -946,6 +1050,7 @@ extension SessionManager {
                   staged.attempt.revision==revision,staged.attempt.sourceProfileID==archive.activeProfileID else{throw AppError.staleSession}
             next.accounts[staged.subject]=projection.accountID;next.account=projection.accountID;next.site=staged.site;next.cookies=staged.cookies
             next.localOnly=staged.status != .authenticated;targetStatus=staged.status;targetEH=true
+            next.revokePageCacheAuthority(for: projection.accountID)
             try next.bindCurrent()
             if let access = staged.access, let profile = next.activeProfile {
                 next.accessEvidence[profile.id.value.uuidString] = access

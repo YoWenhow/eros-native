@@ -20,6 +20,14 @@ struct GalleryCommentsView: View {
     @State private var retry = 0
     @State private var loading = false
     @State private var failure: String?
+    @State private var authorRuleError = false
+    @State private var revealedVerificationID: String?
+    @ObservedObject private var rules = LocalRulesCatalog.shared
+
+    private var unresolvedVoteID: String? {
+        guard mutations?.unresolved == true, case .vote(let id, _) = mutations?.draft?.action else { return nil }
+        return id
+    }
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -33,15 +41,32 @@ struct GalleryCommentsView: View {
                     if page.hasOwnCommentWithoutVoting {
                         Text("本画廊已有你的评论，网站不再允许赞或踩。").font(.footnote).foregroundStyle(.secondary)
                     }
-                    if page.items.isEmpty { Text("暂无评论").frame(maxWidth: .infinity) }
-                    ForEach(page.items) { comment in
+                    let reveal = revealedVerificationID == unresolvedVoteID ? revealedVerificationID : nil
+                    let visible = LocalRuleEvaluator.visibleComments(page.items, rules: rules.rules(scope.storage.accountID),
+                        account: scope.storage.accountID, revealing: reveal)
+                    if page.items.isEmpty {
+                        Text("暂无评论").frame(maxWidth: .infinity)
+                    } else if visible.isEmpty {
+                        Text("本次评论均已被本地规则隐藏").frame(maxWidth: .infinity)
+                    }
+                    if let id = unresolvedVoteID, page.items.contains(where: { $0.id == id }),
+                       !visible.contains(where: { $0.id == id }) {
+                        Button("查看待核对评论") { revealedVerificationID = id }.appAccentTint()
+                    }
+                    ForEach(visible) { comment in
                         CommentRow(comment:comment,receipt:mutations?.votes[comment.id],busy:loading || mutations == nil || mutations?.busy == true || mutations?.unresolved == true,readOnly:readOnly) { direction in
                             Task { await mutations?.vote(id:comment.id,direction:direction) }
                         } reply: {
                             Task { if await mutations?.prepareReply(commentID:comment.id) == true { showComposer=true } }
+                        } blockAuthor: { name in
+                            Task {
+                                let saved = await rules.enableName(name, as: .commentAuthor, scope: scope,
+                                                                   sessions: services.sessions)
+                                if !saved { authorRuleError = true }
+                            }
                         }
                         .overlay(alignment: .bottom) {
-                            if comment.id != page.items.last?.id {
+                            if comment.id != visible.last?.id {
                                 Divider().padding(.horizontal).accessibilityHidden(true).allowsHitTesting(false)
                             }
                         }
@@ -53,7 +78,7 @@ struct GalleryCommentsView: View {
                             }
                         })
                     }
-                    if !page.items.isEmpty {
+                    if !visible.isEmpty {
                         Text("显示网站本次返回的评论").font(.caption).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
                             .multilineTextAlignment(.center)
@@ -76,6 +101,13 @@ struct GalleryCommentsView: View {
             let value=CommentMutationModel(request:request,service:services.commentMutations,store:services.commentDrafts,sessions:services.sessions,page:page)
             await value.load();guard !Task.isCancelled else { return };mutations=value
         }
+        .alert("无法保存本地屏蔽规则", isPresented: $authorRuleError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("请刷新规则后重试。")
+        }
+        .task(id: scope.storage.accountID) { await rules.load(scope.storage.accountID) }
+        .onChange(of: unresolvedVoteID) { revealedVerificationID = nil }
         .task(id: retry) { if retry > 0 { await refresh() } }
         .refreshable { await refresh() }
         .onDisappear { work?.cancel(); work = nil; mutations?.cancelWaiting() }
@@ -114,6 +146,7 @@ private struct CommentRow: View {
     let readOnly:Bool
     let vote: (CommentVoteDirection) -> Void
     let reply: () -> Void
+    let blockAuthor: (String) -> Void
     @State private var expanded = false
     @Environment(\.openURL) private var openURL
     private var segments:[CommentBodySegment] {CommentBodyPresentation.segments(for:comment)}
@@ -134,8 +167,14 @@ private struct CommentRow: View {
     var body: some View {
         VStack(alignment: .leading,spacing: 8) {
             HStack {
-                if comment.id == "0" { Text("上传者评论").font(.subheadline) }
-                else if let author = comment.author { Text(author).font(.subheadline) }
+                if let author = comment.author, !LocalDisplayRule.normalized(author).isEmpty {
+                    Text(comment.id == "0" ? "上传者评论" : author).font(.subheadline)
+                        .contextMenu {
+                            Button("屏蔽此用户的评论", systemImage: "person.crop.circle.badge.minus") { blockAuthor(author) }
+                        }
+                } else if comment.id == "0" {
+                    Text("上传者评论").font(.subheadline)
+                }
                 Spacer()
                 if let score = receipt?.score ?? comment.score { Text("得分 \(score)").font(.caption).foregroundStyle(.secondary) }
             }

@@ -7,6 +7,7 @@ import ErosServices
     static let shared = TranslationSettingsModel()
     @Published private var categorySnapshot: TranslationReadSnapshot?
     var installed: TranslationInstallation? { categorySnapshot?.installation }
+    var lookupRevision: String? { installed.map { [$0.hash, $0.illustrationHash ?? ""].joined(separator: ":") } }
     @Published private(set) var candidate: TranslationManifest?
     @Published private(set) var busy = false
     @Published private(set) var message: String?
@@ -92,7 +93,12 @@ import ErosServices
                 try Task.checkCancellation()
                 try requireCurrentStorage(storage)
                 candidate = offer
-                message = offer.hash == installed?.hash ? "已安装当前版本，可重新下载。" : "发现可下载词库，请手动更新。"
+                if offer.hash == installed?.hash, let illustrations = offer.illustrations,
+                   illustrations.hash != installed?.illustrationHash {
+                    message = "当前版本可以补充标签说明图片。"
+                } else {
+                    message = offer.hash == installed?.hash ? "已安装当前版本，可重新下载。" : "发现可下载词库，请手动更新。"
+                }
             } catch is CancellationError {
                 if self.storage === storage { message = "已取消检查。" }
             } catch {
@@ -184,6 +190,8 @@ struct TranslationSettingsView: View {
                     Label("译文", systemImage: "character.bubble").tag(TagTranslationDisplayMode.translated)
                     Label("译文与原文", systemImage: "text.bubble").tag(TagTranslationDisplayMode.both)
                 }.background(NativeMainScrollAnchor())
+                Toggle("显示 R18 图片", isOn: $preferences.value.directlyDisplaysR18TagImages)
+                Toggle("显示 R18G 图片", isOn: $preferences.value.directlyDisplaysR18GTagImages)
             }
             Section("本地标签词库") {
                 LabeledContent("已安装版本", value: model.installed?.version ?? "未安装")

@@ -1,6 +1,8 @@
 import SwiftUI
 import ErosCore
 import ErosServices
+import ErosNetworking
+import ImageIO
 
 private struct TranslationLookupID:Hashable { let keys:[TagTranslationKey];let version:String? }
 private struct TagInfoSelection:Identifiable {
@@ -19,7 +21,7 @@ struct TranslatedTagGroupView:View {
     @State private var snapshot:TranslationReadSnapshot?
     @State private var info:TagInfoSelection?
     private var keys:[TagTranslationKey] { group.tags.compactMap{try? TagTranslationKey(namespace:group.namespace ?? "misc",original:$0)} }
-    private var lookupID:TranslationLookupID { TranslationLookupID(keys:Array(keys.prefix(512)),version:catalog.installed?.hash) }
+    private var lookupID:TranslationLookupID { TranslationLookupID(keys:Array(keys.prefix(512)),version:catalog.lookupRevision) }
     var body:some View {
         let namespace = DetailTagNamespacePresentation(namespace: group.namespace, mode: preferences.value.tagTranslationDisplay)
         HStack(alignment: .top, spacing: DetailTagMetrics.namespace) {
@@ -40,7 +42,7 @@ struct TranslatedTagGroupView:View {
             if !Task.isCancelled { snapshot=result }
         }
         .sheet(item:$info) { selection in
-            TagTranslationInfoView(entry:selection.entry).presentationDetents([.medium]).presentationDragIndicator(.visible)
+            TagTranslationInfoView(entry:snapshot?.entries[selection.entry.key] ?? selection.entry).presentationDetents([.medium]).presentationDragIndicator(.visible)
         }
     }
     @ViewBuilder private func tagRow(_ original:String) -> some View {
@@ -81,6 +83,7 @@ struct TranslatedTagGroupView:View {
 
 private struct TagTranslationInfoView:View {
     let entry:TagTranslationEntry
+    @ObservedObject private var preferences = PreferencesStore.shared
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
@@ -90,7 +93,22 @@ private struct TagTranslationInfoView:View {
                     let source = TagTranslationPresentation.searchTerms(for: entry.key)
                         ?? (entry.key.namespace + ":" + entry.key.original)
                     Text(verbatim: source).font(.subheadline)
-                    Text(verbatim:entry.description ?? "暂无说明").fixedSize(horizontal:false,vertical:true)
+                    if entry.descriptionParts.isEmpty {
+                        Text(verbatim:entry.description ?? "暂无说明").fixedSize(horizontal:false,vertical:true)
+                    } else {
+                        ForEach(Array(entry.descriptionParts.enumerated()), id: \.offset) { _, part in
+                            switch part {
+                            case .text(let value):
+                                Text(verbatim: value).fixedSize(horizontal: false, vertical: true)
+                            case .image(let illustration):
+                                TagIllustrationView(illustration: illustration,
+                                    loadsAutomatically: illustration.rating.loadsAutomatically(
+                                        directR18: preferences.value.directlyDisplaysR18TagImages,
+                                        directR18G: preferences.value.directlyDisplaysR18GTagImages))
+                                    .id(illustration)
+                            }
+                        }
+                    }
                     if let base=URL(string:"https://ehwiki.org/wiki/") { Link("网站标签定义", destination: base.appendingPathComponent(entry.key.original)).appAccentTint() }
 
                 }.frame(maxWidth:.infinity,alignment:.leading).padding().textSelection(.enabled)
@@ -99,6 +117,70 @@ private struct TagTranslationInfoView:View {
                 .navigationTitle("标签说明").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
         }
+    }
+}
+
+private struct TagIllustrationView: View {
+    let illustration: TagIllustration
+    let loadsAutomatically: Bool
+    @State private var requested = false
+    @State private var bitmap: CGImage?
+    @State private var failed = false
+    @State private var retry = 0
+
+    private struct Load: Hashable {
+        let visible: Bool
+        let retry: Int
+    }
+
+    private var visible: Bool { requested || loadsAutomatically }
+    private var alt: String { illustration.alternateText.isEmpty ? "标签说明图片" : illustration.alternateText }
+    var body: some View {
+        Group {
+            if !visible {
+                let classification = illustration.rating == .r18g ? "R18G" : "R18"
+                Button("查看 \(classification) 图片", systemImage: "eye") { requested = true }.appAccentTint()
+                if !illustration.alternateText.isEmpty {
+                    Text(verbatim: illustration.alternateText).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let bitmap {
+                Image(decorative: bitmap, scale: 1).resizable().scaledToFit().accessibilityLabel(Text(verbatim: alt))
+            } else if failed {
+                Text(verbatim: alt).font(.caption).foregroundStyle(.secondary)
+                Button("重试图片") { retry += 1 }.appAccentTint()
+            } else {
+                ProgressView().accessibilityLabel("正在加载图片")
+            }
+        }
+        .task(id: Load(visible: visible, retry: retry)) {
+            bitmap = nil
+            failed = false
+            guard visible else { return }
+            do {
+                let decoded = try await Self.load(illustration.url)
+                try Task.checkCancellation()
+                bitmap = decoded
+            } catch is CancellationError {
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+
+    @concurrent nonisolated private static func load(_ url: URL) async throws -> CGImage {
+        let data = try await TagIllustrationFetcher.image(url)
+        try Task.checkCancellation()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              (1...12_000).contains(width), (1...12_000).contains(height), width * height <= 30_000_000,
+              let result = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600
+              ] as CFDictionary), CGImageSourceGetStatus(source) == .statusComplete else {
+            throw AppError.unsupportedContent
+        }
+        return result
     }
 }
 
@@ -129,7 +211,7 @@ struct TranslatedDownloadValues:View {
     @ObservedObject private var preferences=PreferencesStore.shared
     @ObservedObject private var catalog=TranslationSettingsModel.shared
     @State private var entries:[TagTranslationKey:TagTranslationEntry]=[:]
-    private var lookupID:TranslationLookupID {TranslationLookupID(keys:Array(values.compactMap{try? TagTranslationKey(namespace:namespace,original:$0)}.prefix(512)),version:catalog.installed?.hash)}
+    private var lookupID:TranslationLookupID {TranslationLookupID(keys:Array(values.compactMap{try? TagTranslationKey(namespace:namespace,original:$0)}.prefix(512)),version:catalog.lookupRevision)}
     private var labels:[String] {values.map {original in
         let key=try? TagTranslationKey(namespace:namespace,original:original)
         return TagTranslationPresentation.text(original:original,translated:key.flatMap{entries[$0]?.localizedText},mode:preferences.value.tagTranslationDisplay)

@@ -29,7 +29,8 @@ public actor TranslationUpdateService {
         let current = try await store.installation()
         try Task.checkCancellation()
         try storageLease?.check()
-        guard current?.hash != manifest.hash else { return false }
+        guard current?.hash != manifest.hash || (manifest.illustrations != nil &&
+            current?.illustrationHash != manifest.illustrations?.hash) else { return false }
         try await installManifest(manifest)
         return true
     }
@@ -46,7 +47,17 @@ public actor TranslationUpdateService {
         let assets=release.assets.filter{$0.name=="db.text.json"}
         guard assets.count==1, let asset=assets.first, let digest=asset.digest, digest.hasPrefix("sha256:") else { throw TagTranslationError.invalidManifest }
         try Task.checkCancellation()
-        return try TranslationManifest(version:release.tag_name,hash:String(digest.dropFirst(7)),schemaVersion:7,byteCount:asset.size,sourceURL:asset.browser_download_url)
+        let raw = release.assets.filter { $0.name == "db.raw.json" }
+        let illustrations: TranslationManifest.IllustrationAsset?
+        if raw.isEmpty {
+            illustrations = nil
+        } else {
+            guard raw.count == 1, let imageAsset = raw.first,
+                  let hash = imageAsset.digest, hash.hasPrefix("sha256:") else { throw TagTranslationError.invalidManifest }
+            illustrations = .init(hash: String(hash.dropFirst(7)), byteCount: imageAsset.size, sourceURL: imageAsset.browser_download_url)
+        }
+        return try TranslationManifest(version:release.tag_name,hash:String(digest.dropFirst(7)),schemaVersion:7,
+                                       byteCount:asset.size,sourceURL:asset.browser_download_url,illustrations:illustrations)
     }
     public func install(_ manifest:TranslationManifest) async throws {
         try storageLease?.admit()
@@ -71,8 +82,13 @@ public actor TranslationUpdateService {
         try Task.checkCancellation()
         try storageLease?.check()
         guard let license=String(data:licenseData,encoding:.utf8) else { throw TagTranslationError.invalidManifest }
-        let dataset=try TranslationImporter.parse(Data(contentsOf:temporary),manifest:manifest,license:license)
+        var dataset=try TranslationImporter.parse(Data(contentsOf:temporary),manifest:manifest,license:license)
         try Task.checkCancellation()
+        if let asset = manifest.illustrations {
+            let raw = try await fetcher.fetch(asset.sourceURL, maximumBytes: asset.byteCount)
+            try storageLease?.check()
+            dataset = try TranslationImporter.addingIllustrations(raw, asset: asset, to: dataset)
+        }
         try await store.replace(with:dataset)
     }
 }

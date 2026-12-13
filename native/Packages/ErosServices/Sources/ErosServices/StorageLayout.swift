@@ -38,6 +38,7 @@ public struct StorageLayout: Sendable, Equatable {
     public var localRules: URL { applicationSupport.appendingPathComponent("LocalDisplayRules/index.sqlite") }
     public var imageBlocks: URL { applicationSupport.appendingPathComponent("ExactImageBlocks/index.sqlite") }
     public var translations: URL { applicationSupport.appendingPathComponent("TagTranslations/index.sqlite") }
+    public var pageCache: URL { caches.appendingPathComponent("PageCache-v1") }
     public var readerImages: URL { caches.appendingPathComponent("ReaderImages-v1") }
     public var previewImages: URL { applicationSupport.appendingPathComponent("PreviewBitmaps-v1") }
 

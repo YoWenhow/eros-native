@@ -248,7 +248,7 @@ import Testing
         try await reopened.closeForMaintenance()
     }
 
-    @Test(arguments: [DownloadVariant.display, .original])
+    @MainActor @Test(arguments: [DownloadVariant.display, .original])
     func pageWorkerPublishesAllVersionsInDocuments(_ variant: DownloadVariant) async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -265,9 +265,19 @@ import Testing
             originalLoad: { _, _, _ in Self.image }, storageLease: storage.lease, publicRoot: storage.publicDownloads)
         let summary = try GallerySummary(reference: GalleryReference(key: GalleryKey(site: .eh, galleryID: GalleryID(42)),
             token: SensitiveText("demotoken")), title: "Synthetic", pageCount: NonnegativeCount(3))
+        let detail = GalleryDetailViewModel(repository: repositories)
+        await detail.load(reference: summary.reference, scope: scope)
+        let snapshot = try #require(detail.detail)
+        #expect(!snapshot.tags.isEmpty)
+        let metadata = try #require(detail.downloadMetadata)
+        let destination = DownloadDestinationModel(store: storage.database, sessions: sessions, scope: scope,
+            enqueuer: worker, summary: snapshot.summary, metadata: metadata, galleryInfo: detail.downloadGalleryInfo)
         await worker.activate(scope: scope, foreground: true)
-        let enqueued = try await worker.enqueue(summary, scope: scope, variant: variant)
-        guard case .inserted(let id) = enqueued else { throw AppError.invalidInput }
+        await destination.load()
+        await destination.selectVariant(variant)
+        #expect(await destination.start())
+        guard case .inserted(let id) = destination.result else { throw AppError.invalidInput }
+        #expect(try await storage.database.downloadLibraryItem(jobID: id, account: scope.storage.accountID)?.metadata == metadata)
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         var durable: DownloadJob?
         while ContinuousClock.now < deadline {
@@ -281,6 +291,15 @@ import Testing
         for index in 0..<3 {
             #expect(try Data(contentsOf: layout.documentsDownloads.appendingPathComponent("\(id.uuidString)/\(index).img")) == Self.image)
         }
+        let infoStore = DownloadGalleryInfoStore(database: storage.database, root: layout.downloads, publicRoot: storage.publicDownloads)
+        let info: DownloadGalleryInfo?
+        while ContinuousClock.now < deadline {
+            if (try? await infoStore.read(jobID: id, account: scope.storage.accountID, gid: summary.reference.key.galleryID)) != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        info = try await infoStore.read(jobID: id, account: scope.storage.accountID, gid: summary.reference.key.galleryID)
+        #expect(info?.tags == snapshot.tags)
+        #expect(info?.sourceSite == .eh)
         #expect(!files.fileExists(atPath: layout.downloads.path))
         await worker.stopForMaintenance()
         try await storage.closeForMaintenance()

@@ -19,7 +19,10 @@ struct SessionArchive: Codable {
     var localOnly=false
     var accessEvidence:[String:ProfileAccessEvidence]=[:]
     var siteConfigurations: [StorageScope: String] = [:]
-    private enum CodingKeys: CodingKey {case version,generation,site,account,accounts,cookies,profiles,credentials,activeProfileID,localOnly,accessEvidence,siteConfigurations}
+    private var pageCacheAuthorities: [AccountID: UUID]?
+    private enum CodingKeys: CodingKey {case version,generation,site,account,accounts,cookies,profiles,credentials,activeProfileID,localOnly,accessEvidence,siteConfigurations,pageCacheAuthorities}
+
+    var currentPageCacheAuthority: UUID? { pageCacheAuthorities?[account] }
     init() {}
     init(from decoder: any Decoder) throws {
         let c=try decoder.container(keyedBy:CodingKeys.self)
@@ -34,11 +37,15 @@ struct SessionArchive: Codable {
             localOnly=try c.decodeIfPresent(Bool.self,forKey:.localOnly) ?? false
             accessEvidence=try c.decodeIfPresent([String:ProfileAccessEvidence].self,forKey:.accessEvidence) ?? [:]
             siteConfigurations = try c.decodeIfPresent([StorageScope: String].self, forKey: .siteConfigurations) ?? [:]
+            pageCacheAuthorities = try c.decodeIfPresent([AccountID: UUID].self, forKey: .pageCacheAuthorities)
         }
     }
     var activeProfile: ProfileRecord? { profiles.first{$0.id==activeProfileID} }
     func validate() throws {
-        guard generation<UInt64.max,accounts.count<=1024,profiles.count<=128,cookies.count<=200,
+        let owners = Set(accounts.values).union([ProfileIdentity.guestAccount])
+        let cacheOwners = pageCacheAuthorities.map { Set($0.keys) } ?? []
+        guard cacheOwners.isSubset(of: owners),
+              generation<UInt64.max,accounts.count<=1024,profiles.count<=128,cookies.count<=200,
               Set(accounts.values).count==accounts.count,
               accounts.allSatisfy({!$0.key.isEmpty && $0.key.count<256 && $0.value != ProfileIdentity.guestAccount}),
               account==ProfileIdentity.guestAccount || accounts.values.contains(account),
@@ -73,9 +80,22 @@ struct SessionArchive: Codable {
         credentials[profile.credentialReference.value.uuidString]=cookies
     }
     mutating func prepareForSaving() throws {
-        version=2;try bindCurrent();try validate()
+        version = 2
+        try bindCurrent()
+        if currentPageCacheAuthority == nil {
+            var authorities = pageCacheAuthorities ?? [:]
+            authorities[account] = UUID()
+            pageCacheAuthorities = authorities
+        }
+        try validate()
     }
+
+    mutating func revokePageCacheAuthority(for owner: AccountID) {
+        pageCacheAuthorities?[owner] = nil
+    }
+
     mutating func revokeActiveCredentials() {
+        revokePageCacheAuthority(for: account)
         if let profile=activeProfile {credentials[profile.credentialReference.value.uuidString]=[]}
         activeProfileID=nil;account=ProfileIdentity.guestAccount;cookies=[];localOnly=false
     }

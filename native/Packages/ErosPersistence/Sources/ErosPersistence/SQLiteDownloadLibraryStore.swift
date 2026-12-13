@@ -172,7 +172,8 @@ extension SQLiteDatabase: DownloadLibraryStore {
     public func updateMetadata(jobID: UUID, metadata: DownloadLibraryMetadata?,
                                titleUpdate: (reference: GalleryReference, titles: GallerySourceTitles)?,
                                webtoonUpdate: (reference: GalleryReference, present: Bool)? = nil,
-                               expectedMetadataRevision: DownloadLibraryRevision, account: AccountID) throws {
+                               expectedMetadataRevision: DownloadLibraryRevision, account: AccountID,
+                               galleryInfo: DownloadGalleryInfo? = nil, expectedJob: DownloadJob? = nil) throws {
         try Task.checkCancellation()
         try connection.transaction {
             guard try memberRevision(jobID: jobID, column: "metadataRevision", account: account) == expectedMetadataRevision.value else { throw DownloadLibraryError.conflict }
@@ -188,6 +189,12 @@ extension SQLiteDatabase: DownloadLibraryStore {
                 if let webtoonUpdate {
                     try updateGalleryWebtoonTag(webtoonUpdate.present, reference: reference, scope: scope)
                 }
+            }
+            if let galleryInfo, let expectedJob {
+                guard let job = try storedDownloadJob(jobID: jobID, account: account),
+                      job.contentKey == expectedJob.contentKey, job.scope == expectedJob.scope,
+                      job.generation == expectedJob.generation else { throw AppError.staleSession }
+                try stageGalleryInfo(galleryInfo, for: job)
             }
             if let metadata {
                 try connection.execute("UPDATE download_library_items SET metadataState=?,artistsPayload=?,groupsPayload=?,metadataSite=?,metadataFetchedAtMs=?,metadataRevision=? WHERE account=? AND jobID=?", [.text(metadata.state.rawValue), try tagsBlob(metadata.artists, unknown: metadata.state == .unknown), try tagsBlob(metadata.groups, unknown: metadata.state == .unknown), metadata.sourceSite.map { .text($0.rawValue) } ?? .null, metadata.fetchedAt.map { .integer($0.value) } ?? .null, .integer(try nextRevision(expectedMetadataRevision.value)), owner(account), .text(jobID.uuidString)])

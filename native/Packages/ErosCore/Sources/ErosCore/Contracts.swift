@@ -1,15 +1,47 @@
 import Foundation
 
+public enum PageReadPolicy: Sendable {
+    case uncached, preferCache, refresh
+}
+
+public struct GalleryDetailRead: Sendable {
+    public let detail: GalleryDetail
+    public let capturedAt: DownloadLibraryTimestamp
+    public let fromCache: Bool
+
+    public init(detail: GalleryDetail, capturedAt: DownloadLibraryTimestamp, fromCache: Bool = false) {
+        self.detail = detail
+        self.capturedAt = capturedAt
+        self.fromCache = fromCache
+    }
+}
+
 // Cancellation propagates as CancellationError or AppError.cancelled; adapters must not swallow it.
 public protocol GalleryRepository: Sendable {
     func list(request: GalleryListRequest) async throws -> PagedResult<GallerySummary>
     func detail(request: GalleryRequest) async throws -> GalleryDetail
+    func readDetail(request: GalleryRequest, policy: PageReadPolicy) async throws -> GalleryDetailRead
     func unavailableSummary(request: GalleryRequest) async throws -> GallerySummary?
     func readerPages(request: ReaderPagesRequest) async throws -> PagedResult<ReaderPage>
     func thumbnails(request: ReaderPagesRequest) async throws -> PagedResult<GalleryThumbnail>
+    func readThumbnails(request: ReaderPagesRequest, policy: PageReadPolicy) async throws -> PagedResult<GalleryThumbnail>
+    func readReaderPages(request: ReaderPagesRequest, policy: PageReadPolicy) async throws -> PagedResult<ReaderPage>
 }
 
 extension GalleryRepository {
+    public func readDetail(request: GalleryRequest, policy: PageReadPolicy) async throws -> GalleryDetailRead {
+        let capturedAt = DownloadLibraryTimestamp(Int64(Date().timeIntervalSince1970 * 1000))
+        return GalleryDetailRead(detail: try await detail(request: request), capturedAt: capturedAt)
+    }
+
+    public func readThumbnails(request: ReaderPagesRequest, policy: PageReadPolicy) async throws -> PagedResult<GalleryThumbnail> {
+        try await thumbnails(request: request)
+    }
+
+    public func readReaderPages(request: ReaderPagesRequest, policy: PageReadPolicy) async throws -> PagedResult<ReaderPage> {
+        try await readerPages(request: request)
+    }
+
     public func unavailableSummary(request: GalleryRequest) async throws -> GallerySummary? { nil }
     public func thumbnails(request: ReaderPagesRequest) async throws -> PagedResult<GalleryThumbnail> { throw AppError.unsupportedContent }
 }

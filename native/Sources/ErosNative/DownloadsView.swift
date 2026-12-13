@@ -32,6 +32,11 @@ private struct MetadataRefreshRequest: Identifiable {
     let jobIDs: Set<UUID>
 }
 
+private struct EPUBPickerRequest: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
 struct DownloadsView: View {
     let coordinator: DownloadCoordinator
     let database: SQLiteDatabase
@@ -59,6 +64,11 @@ struct DownloadsView: View {
     @State private var moveRequest: MoveDownloadRequest?
     @State private var moveSucceeded=false
     @State private var metadataRequest:MetadataRefreshRequest?
+    @State private var epubJob: DownloadLibraryItem?
+    // Retain the export source until the picker finishes dismissing.
+    @State private var preparedEPUB: PreparedDownloadEPUB?
+    @State private var epubPickerRequest: EPUBPickerRequest?
+    @State private var epubFailure: String?
     init(coordinator: DownloadCoordinator, database: SQLiteDatabase, repository: DownloadLibraryRepository,
         scope: SessionScope, sessions: any SessionProvider, target: DownloadLibraryTarget = .all,
         metadataRefresh: DownloadMetadataRefreshService,
@@ -255,6 +265,18 @@ struct DownloadsView: View {
         }) { request in
             DownloadMetadataRefreshSheet(jobIDs: request.jobIDs, scope: scope, service: metadataRefresh)
         }
+        .sheet(item: $epubPickerRequest, onDismiss: finishEPUB) { request in
+            DownloadEPUBPicker(url: request.url) {
+                if epubPickerRequest?.id == request.id { epubPickerRequest = nil }
+            }
+        }
+        .alert("无法导出 EPUB", isPresented: Binding(
+            get: { epubFailure != nil }, set: { if !$0 { epubFailure = nil } }
+        )) {
+            Button("好", role: .cancel) { epubFailure = nil }
+        } message: {
+            Text(epubFailure ?? "")
+        }
         .onChange(of:metadataRequest?.id) { updateActivity() }
         .onChange(of:moveRequest?.id) { if moveRequest != nil { updateActivity() } }
         .onChange(of:filterDownloads) { setSelecting(false) }
@@ -290,6 +312,10 @@ struct DownloadsView: View {
             guard !Task.isCancelled else { return }
             updateActivity(refreshImmediately: false)
         }
+        .task(id: epubJob?.jobID) { if let epubJob { await exportEPUB(epubJob) } }
+        .onDisappear { if preparedEPUB == nil { finishEPUB() } }
+        .onChange(of: scope) { invalidateEPUB() }
+        .onChange(of: tabActive) { if !tabActive { invalidateEPUB() } }
         .task(id: scope.storage.accountID) { await rules.load(scope.storage.accountID) }
         .task(id: imageBlocks.revision) { await refreshBlockedProgress() }
         .onChange(of: titleQuery) { setSelecting(false) }
@@ -326,6 +352,10 @@ struct DownloadsView: View {
         Button("下载详情", systemImage: "info.circle") { showDownloadDetail(item) }
         controls(item).disabled(model.busyIDs.contains(item.jobID))
         Button("移动到…", systemImage: "folder") { beginMove([item]) }.disabled(!model.busyIDs.isEmpty)
+        if item.state == .completed, item.completedPages.value > 0 {
+            Button("导出 EPUB", systemImage: "book.closed") { epubJob = item }
+                .disabled(epubJob != nil || model.busyIDs.contains(item.jobID))
+        }
     }
     @ViewBuilder private func controls(_ item:DownloadLibraryItem) -> some View {
         if item.sourceKind == .archive && item.state == .completed {
@@ -357,6 +387,57 @@ struct DownloadsView: View {
             setFiltering: { filterDownloads = $0 }
         )
         .equatable()
+    }
+
+    private func exportEPUB(_ item: DownloadLibraryItem) async {
+        let expected = scope
+        let watch = await database.watchGalleryDownloads(account: expected.storage.accountID,
+            galleryIDs: [item.summary.reference.key.galleryID])
+        do {
+            let result = try await DownloadEPUBExporter.prepare(jobID: item.jobID, coordinator: coordinator,
+                scope: expected, readingMode: PreferencesStore.shared.value.readingMode)
+            do {
+                try await result.validate(using: coordinator, scope: expected)
+                guard !Task.isCancelled, epubJob?.jobID == item.jobID else { throw CancellationError() }
+            } catch {
+                result.remove()
+                throw error
+            }
+            preparedEPUB = result
+            epubPickerRequest = EPUBPickerRequest(url: result.url)
+            for await _ in watch.updates {
+                _ = await database.takeGalleryDownloadChanges(watch)
+                try await result.validate(using: coordinator, scope: expected)
+            }
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled, epubJob?.jobID == item.jobID {
+                invalidateEPUB()
+                epubFailure = switch error {
+                case DownloadEPUBError.missingPage(let page): "第 \(page) 页缺失或损坏。请核对下载文件后再导出。"
+                case DownloadEPUBError.unsupportedImage(let page): "第 \(page) 页的图片格式无法导出。"
+                case DownloadEPUBError.incomplete, DownloadEPUBError.noPages: "此任务没有可导出的完整图页。"
+                case DownloadEPUBError.changed, AppError.staleSession, AppError.notFound: "下载内容或当前会话已变化。"
+                default: "无法创建书籍。请检查本机空间后重试。"
+                }
+            }
+        }
+        await database.stopGalleryDownloadWatch(watch)
+    }
+
+    private func invalidateEPUB() {
+        if preparedEPUB != nil {
+            epubPickerRequest = nil
+        } else {
+            finishEPUB()
+        }
+    }
+
+    private func finishEPUB() {
+        epubPickerRequest = nil
+        epubJob = nil
+        preparedEPUB?.remove()
+        preparedEPUB = nil
     }
 
     private func open(_ item: DownloadLibraryItem) {

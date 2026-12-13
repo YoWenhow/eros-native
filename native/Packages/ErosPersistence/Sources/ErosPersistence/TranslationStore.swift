@@ -11,6 +11,11 @@ public actor TranslationStore {
             "CREATE TABLE translations(namespace TEXT NOT NULL, original TEXT NOT NULL, name TEXT NOT NULL, description TEXT, PRIMARY KEY(namespace,original)) WITHOUT ROWID",
             "CREATE TABLE active_translation(id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)"
         ])], storageLease: storageLease)
+        try connection.execute("""
+            CREATE TABLE IF NOT EXISTS tag_translation_illustrations(
+                namespace TEXT NOT NULL, original TEXT NOT NULL, parts BLOB NOT NULL, PRIMARY KEY(namespace,original)
+            ) WITHOUT ROWID
+            """)
     }
     public func checkpointAndClose() throws { try connection.checkpointAndClose() }
     public func installation() throws -> TranslationInstallation? {
@@ -19,10 +24,18 @@ public actor TranslationStore {
         return try JSONDecoder().decode(TranslationInstallation.self,from:data)
     }
     public func entry(for key: TagTranslationKey) throws -> TagTranslationEntry? {
-        guard let row=try connection.rows("SELECT name,description FROM translations WHERE namespace=? AND original=?",[.text(key.namespace),.text(key.original)]).first,
+        guard let row = try connection.rows("""
+            SELECT t.name,t.description,i.parts FROM translations t
+            LEFT JOIN tag_translation_illustrations i USING(namespace,original)
+            WHERE t.namespace=? AND t.original=?
+            """, [.text(key.namespace), .text(key.original)]).first,
               case .text(let name)=row[0] else { return nil }
         let description:String?; if case .text(let value)=row[1] { description=value } else { description=nil }
-        return try TagTranslationEntry(namespace:key.namespace,original:key.original,localizedText:name,description:description)
+        let parts: [TagDescriptionPart]
+        if case .blob(let data) = row[2] { parts = (try? JSONDecoder().decode([TagDescriptionPart].self, from: data)) ?? [] }
+        else { parts = [] }
+        return try TagTranslationEntry(namespace:key.namespace,original:key.original,localizedText:name,
+                                       description:description,descriptionParts:parts)
     }
     /// One actor turn returns labels and attribution from the same committed version.
     public func snapshot(for keys:[TagTranslationKey]) throws -> TranslationReadSnapshot {
@@ -61,9 +74,15 @@ public actor TranslationStore {
         try connection.transaction {
             try Task.checkCancellation()
             try connection.execute("DELETE FROM translations")
+            try connection.execute("DELETE FROM tag_translation_illustrations")
             for entry in dataset.entries {
                 try Task.checkCancellation(); try checkpoint()
                 try connection.execute("INSERT INTO translations(namespace,original,name,description) VALUES (?,?,?,?)",[.text(entry.key.namespace),.text(entry.key.original),.text(entry.localizedText),entry.description.map(SQLValue.text) ?? .null])
+                if !entry.descriptionParts.isEmpty {
+                    let parts = try JSONEncoder().encode(entry.descriptionParts)
+                    try connection.execute("INSERT INTO tag_translation_illustrations(namespace,original,parts) VALUES (?,?,?)",
+                        [.text(entry.key.namespace), .text(entry.key.original), .blob(parts)])
+                }
             }
             try connection.execute("INSERT OR REPLACE INTO active_translation(id,payload) VALUES (1,?)",[.blob(try JSONEncoder().encode(dataset.installation))])
             try checkpoint(); try Task.checkCancellation()

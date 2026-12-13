@@ -9,8 +9,10 @@ public actor CommentMutationService {
     public let drafts: CommentDraftStore
     private var pending: Set<String> = []
     private let storageLease: StorageLease?
-    public init(client: HTTPClient, sessions: any SessionProvider, drafts: CommentDraftStore, storageLease: StorageLease? = nil) {
+    private let pageCache: PageCache?
+    public init(client: HTTPClient, sessions: any SessionProvider, drafts: CommentDraftStore, storageLease: StorageLease? = nil, pageCache: PageCache? = nil) {
         self.storageLease = storageLease
+        self.pageCache = pageCache
         self.client=client;self.sessions=sessions;self.drafts=drafts;builder=EndpointBuilder(policy:client.classifier.policy)
     }
     private func check(_ scope: SessionScope) async throws {
@@ -86,7 +88,9 @@ public actor CommentMutationService {
             }
             try await check(request.scope)
             try client.classifier.policy.validate(post)
-            try Task.checkCancellation()
+            let cacheMutation = await pageCache?.beginMutation(request)
+            defer { if let cacheMutation { Task { await pageCache?.endMutation(cacheMutation) } } }
+            try await check(request.scope)
             // Once handed to transport, cancellation/timeout cannot prove no write.
             // Exactly one POST; redirects are never replayed.
             dispatched=true

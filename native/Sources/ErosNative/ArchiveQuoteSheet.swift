@@ -7,6 +7,7 @@ struct ArchiveQuoteSheet: View {
     let request: GalleryRequest
     let summary: GallerySummary
     let metadata: DownloadLibraryMetadata
+    let galleryInfo: DownloadGalleryInfo?
     @Environment(\.dismiss) private var dismiss
     @State private var offers:[ArchiveOffer]=[]
     @State private var operations:[DownloadVariant:ArchiveOperation]=[:]
@@ -252,7 +253,7 @@ struct ArchiveQuoteSheet: View {
         let folder = destinationFolderID
         do {
             let result = try await service.enqueueDownloadResult(request: request, summary: summary, variant: variant,
-                destinationFolderID: folder, metadata: metadata)
+                destinationFolderID: folder, metadata: metadata, galleryInfo: galleryInfo)
             guard try await services.sessions.current().scope == request.scope else { throw AppError.staleSession }
             try Task.checkCancellation()
             if case .inserted = result {

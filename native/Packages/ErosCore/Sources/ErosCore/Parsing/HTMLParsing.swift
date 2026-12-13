@@ -29,13 +29,21 @@ public struct ParsingPolicy: Sendable {
         // Parsing grants no permission to forward credentials; CDN allowlisting belongs to transport.
         return url
     }
+    private static let navigationCursorPrefix = "url-v1:"
+
+    public func navigationCursor(href: String, base: URL, context: RequestContext) throws -> PageCursor {
+        let url = try siteURL(href, base: base, site: context.scope.storage.site)
+        guard url.fragment == nil else { throw AppError.parseMismatch }
+        return PageCursor(context: context, opaque: try SensitiveText(Self.navigationCursorPrefix + url.absoluteString))
+    }
+
     public func navigationURL(cursor: PageCursor, context: RequestContext) throws -> URL {
         guard cursor.context == context else { throw AppError.staleSession }
-        let prefix = "url-v1:"
-        guard cursor.opaque.value.hasPrefix(prefix),
+        guard cursor.opaque.value.hasPrefix(Self.navigationCursorPrefix),
               let base = URL(string: "https://" + host(for: context.scope.storage.site) + "/")
         else { throw AppError.parseMismatch }
-        return try siteURL(String(cursor.opaque.value.dropFirst(prefix.count)), base: base, site: context.scope.storage.site)
+        return try siteURL(String(cursor.opaque.value.dropFirst(Self.navigationCursorPrefix.count)),
+                           base: base, site: context.scope.storage.site)
     }
 }
 
@@ -117,9 +125,7 @@ enum HTMLParsing {
     }
     static func cursor(_ href: String?, response: HTTPResponse, context: RequestContext, policy: ParsingPolicy) throws -> PageCursor? {
         guard let href else { return nil }
-        let url = try policy.siteURL(href, base: response.finalURL, site: context.scope.storage.site)
-        guard url.fragment == nil else { throw AppError.parseMismatch }
-        return PageCursor(context: context, opaque: try SensitiveText("url-v1:" + url.absoluteString))
+        return try policy.navigationCursor(href: href, base: response.finalURL, context: context)
     }
     static func pagination(_ document: Document, response: HTTPResponse, context: RequestContext,
                            policy: ParsingPolicy) throws -> (next: PageCursor?, previous: PageCursor?) {

@@ -8,6 +8,7 @@ public actor ReaderDocument {
     public nonisolated let scope: SessionScope
     private let repository: any GalleryRepository
     private let context: RequestContext
+    private let pageReadPolicy: PageReadPolicy
     private let authorizeNetwork: (@Sendable () async throws -> Void)?
     private var summary: GallerySummary?
     private var preparation: (id: UUID, task: Task<GallerySummary, any Error>)?
@@ -20,9 +21,11 @@ public actor ReaderDocument {
     private var selectedLocalFiles: Task<LocalReaderSelection, any Error>?
     private var localSelectionID: UUID?
     public init(reference: GalleryReference, scope: SessionScope, repository: any GalleryRepository,
+                pageReadPolicy: PageReadPolicy = .uncached,
                 authorizeNetwork: (@Sendable () async throws -> Void)? = nil) {
         self.reference = reference; self.scope = scope; self.repository = repository
         self.authorizeNetwork = authorizeNetwork
+        self.pageReadPolicy = pageReadPolicy
         context = RequestContext(scope: scope, queryID: UUID())
     }
     func localSelection(using files: any LocalReaderFiles) async throws -> LocalReaderSelection {
@@ -51,7 +54,7 @@ public actor ReaderDocument {
         } else {
             let task = Task {
                 try await authorizeNetwork?()
-                let detail = try await repository.detail(request: GalleryRequest(reference: reference, scope: scope))
+                let detail = try await repository.readDetail(request: GalleryRequest(reference: reference, scope: scope), policy: pageReadPolicy).detail
                 guard let count = detail.summary.pageCount, count.value > 0 else { throw AppError.parseMismatch }
                 try Task.checkCancellation()
                 return detail.summary
@@ -96,7 +99,7 @@ public actor ReaderDocument {
                 ticket = UUID(); batchID = ticket
                 task = Task {
                     try await authorizeNetwork?()
-                    return try await repository.readerPages(request: request)
+                    return try await repository.readReaderPages(request: request, policy: pageReadPolicy)
                 }
                 batch = task
             }

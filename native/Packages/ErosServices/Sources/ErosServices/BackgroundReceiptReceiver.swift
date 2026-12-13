@@ -16,10 +16,12 @@ public actor BackgroundReceiptReceiver {
     private let imageBlocks: ImageBlockService?
     private let storageLease: StorageLease?
     private let publicRoot: PublicDownloadRoot?
+    private let galleryInfo: DownloadGalleryInfoStore
     public init(database: SQLiteDatabase,root: URL,validate: @escaping @Sendable (Data) throws -> Void,imageBlocks: ImageBlockService? = nil, storageLease: StorageLease? = nil, publicRoot: PublicDownloadRoot? = nil) {
         self.database=database;self.root=(publicRoot?.directory ?? root).standardizedFileURL.resolvingSymlinksInPath();self.validate=validate;self.imageBlocks=imageBlocks
         self.storageLease = storageLease
         self.publicRoot = publicRoot
+        galleryInfo = DownloadGalleryInfoStore(database: database, root: root, publicRoot: publicRoot)
     }
     /// Register the live attempt before entering this method. A prior ACK is represented
     /// by SQLite and the published bytes; an ACK during submission revokes that live attempt.
@@ -96,6 +98,7 @@ public actor BackgroundReceiptReceiver {
             try FileManager.default.replaceOrMoveReceipt(at:temporary,to:target)
         }
         try publicRoot?.check()
+        if accepted.job.state == .completed { await galleryInfo.publishIfPossible(accepted.job) }
         return accepted
     }
 }

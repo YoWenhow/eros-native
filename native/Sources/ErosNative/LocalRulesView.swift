@@ -49,6 +49,14 @@ import ErosServices
     func save(_ rule: LocalDisplayRule, expected: Int?) async -> Bool {
         await mutate(rule.account) { store in try await store.save(rule, expectedVersion: expected) }
     }
+    func enableName(_ name: String, as kind: LocalRuleKind, scope: SessionScope, sessions: any SessionProvider) async -> Bool {
+        await mutate(scope.storage.accountID) { store in
+            guard try await sessions.current().scope == scope else { throw AppError.staleSession }
+            try Task.checkCancellation()
+            try await store.enableName(name, kind: kind, account: scope.storage.accountID)
+        }
+    }
+
     func delete(_ rule: LocalDisplayRule) async -> Bool {
         await mutate(rule.account) { store in try await store.delete(rule) }
     }
@@ -79,13 +87,14 @@ extension LocalRuleKind {
         switch self {
         case .tag: "tag"
         case .uploader: "person"
+        case .commentAuthor: "text.bubble"
         case .category: "square.grid.2x2"
         case .language: "character.bubble"
         }
     }
 
     var title: String {
-        switch self { case .tag: "标签"; case .uploader: "上传者"; case .category: "类别"; case .language: "语言" }
+        switch self { case .tag: "标签"; case .uploader: "上传者"; case .commentAuthor: "评论作者"; case .category: "类别"; case .language: "语言" }
     }
 }
 extension LocalDisplayRule {

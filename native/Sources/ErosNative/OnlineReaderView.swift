@@ -101,7 +101,7 @@ struct OnlineReaderView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     init(services: AppContainer, pipeline: ImagePipeline, previews: PreviewImageLoader, reference: GalleryReference, index: PageIndex, scope: SessionScope, resume: ReadingProgress? = nil, downloads: DownloadCoordinator? = nil, webtoonHint: Bool? = nil) {
         if let downloads { variantContext=ReaderVariantContext(coordinator:downloads,database:services.database,sessions:services.sessions,scope:scope,gallery:reference.key.galleryID) }
-        let document = ReaderDocument(reference: reference, scope: scope, repository: services.galleries)
+        let document = ReaderDocument(reference: reference, scope: scope, repository: services.galleries, pageReadPolicy: .preferCache)
         thumbnailSource = .online(document, previews)
         let reader = ReaderViewModel(document: document, pipeline: pipeline, database: services.database, sessions: services.sessions, index: index, imageBlocks: services.storage?.imageBlocks)
         let preferences = PreferencesStore.shared.value

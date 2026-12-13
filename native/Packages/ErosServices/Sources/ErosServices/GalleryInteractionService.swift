@@ -29,6 +29,7 @@ public actor GalleryInteractionService {
     public let store: GalleryInteractionStore
     private var pending:Set<String>=[]
     private let storageLease: StorageLease?
+    private let pageCache: PageCache?
     private struct RatingReadKey: Hashable {
         let reference: GalleryReference
         let scope: SessionScope
@@ -39,8 +40,9 @@ public actor GalleryInteractionService {
     }
     private var ratingReads: [RatingReadKey: RatingReadFlight] = [:]
     private var recentRating: (key: RatingReadKey, value: GalleryInteractionReadback)?
-    public init(client: HTTPClient,sessions: any SessionProvider,store: GalleryInteractionStore,metadata: DownloadDetailMetadataService?=nil, storageLease: StorageLease? = nil) {
+    public init(client: HTTPClient,sessions: any SessionProvider,store: GalleryInteractionStore,metadata: DownloadDetailMetadataService?=nil, storageLease: StorageLease? = nil, pageCache: PageCache? = nil) {
         self.storageLease = storageLease
+        self.pageCache = pageCache
         self.client=client;self.sessions=sessions;self.store=store;self.metadata=metadata
     }
     private func check(_ request: GalleryRequest) async throws {
@@ -154,7 +156,9 @@ public actor GalleryInteractionService {
             let post = try EndpointBuilder(policy: client.classifier.policy).galleryInteraction(action, request: request, api: api)
             try await check(request)
             try client.classifier.policy.validate(post)
-            try Task.checkCancellation()
+            let cacheMutation = await pageCache?.beginMutation(request)
+            defer { if let cacheMutation { Task { await pageCache?.endMutation(cacheMutation) } } }
+            try await check(request)
             dispatched = true
             if case .rating = action {
                 let key = RatingReadKey(reference: request.reference, scope: request.scope)

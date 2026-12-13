@@ -29,6 +29,8 @@ private actor F20CreateWire: HTTPTransport {
     let changePriceAfterFirstRead: Bool
     let disableOfferAfterFirstRead: Bool
     let postGate: F20PostGate?
+    var display = false
+    func selectDisplay() { display = true }
     private var quoteReads = 0
     private var posts = 0
 
@@ -48,8 +50,8 @@ private actor F20CreateWire: HTTPTransport {
             let action = request.url.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
             body = """
             <html><body><div id='db'><div><div>Download Cost: <strong>\(amount) GP</strong></div>
-            <form method='post' action='\(action)'><input type='hidden' name='dltype' value='org'>
-            <div><input type='submit' name='dlcheck' value='Download Original Archive'\(disabled)></div></form>
+            <form method='post' action='\(action)'><input type='hidden' name='dltype' value='\(display ? "res" : "org")'>
+            <div><input type='submit' name='dlcheck' value='Download \(display ? "Resample" : "Original") Archive'\(disabled)></div></form>
             <p>Estimated Size: <strong>1 MiB</strong></p></div></div></body></html>
             """
         } else {
@@ -455,10 +457,12 @@ struct ArchiveOperationServiceTests {
         #expect(await wire.counts().1 == 1)
     }
 
-    @Test func readyArchivePublishesOneOfflineJobAndColdRetryDoesNotDownloadAgain() async throws {
+    @Test(arguments: [DownloadVariant.display, .original])
+    func readyArchivePublishesOneOfflineJobAndColdRetryDoesNotDownloadAgain(_ variant: DownloadVariant) async throws {
         let url=storeURL(), root=url.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at:root) }
         let store=try ArchiveOperationStore(url:url), wire=F20CreateWire(), peer=F20Peer(ready:true)
+        if variant == .display { await wire.selectDisplay() }
         let sessions=MutableSessionProvider(SessionState(scope:scope,authentication:.authenticated))
         let capabilities=MemoryArchivePreparationCapabilityStore()
         let database=try await SQLiteDatabase.open(url:root.appendingPathComponent("library.sqlite"))
@@ -479,20 +483,33 @@ struct ArchiveOperationServiceTests {
             })
         #expect(try await first.create(confirmed:offer,request:request()).state == .ready)
         let summary=try GallerySummary(reference:request().reference,title:"Synthetic archive",pageCount:NonnegativeCount(1))
-        let done=try await first.download(request:request(),summary:summary,variant:.original)
+        let gallery = GalleryDetail(summary: summary, tags: [
+            TagGroup(namespace: "artist", tags: ["测试作者", "second"]),
+            TagGroup(namespace: "group", tags: ["サークル"]),
+            TagGroup(namespace: "other", tags: [])
+        ])
+        let metadata = try DownloadLibraryMetadata.from(detail: gallery, fetchedAt: DownloadLibraryTimestamp(100))
+        let info = DownloadGalleryInfo(detail: gallery, sourceSite: scope.storage.site, capturedAt: DownloadLibraryTimestamp(100))
+        let done=try await first.download(request:request(),summary:summary,variant:variant,metadata:metadata,galleryInfo:info)
         #expect(done.state == .completed && done.downloadJobID != nil)
         let jobs=try await database.allDownloads(scope:scope.storage)
         let job=try #require(jobs.first(where:{$0.job.id == done.downloadJobID}))
-        #expect(job.job.state == .completed && job.job.sourceKind == .archive && job.job.variant == .original)
+        #expect(job.job.state == .completed && job.job.sourceKind == .archive && job.job.variant == variant)
         #expect(job.pages.count == 1 && job.pages[0].state == .completed)
         #expect(try await database.completedReaderPage(jobID:job.job.id,galleryID:job.job.reference.key.galleryID,
                                                        index:PageIndex(0),account:scope.storage.accountID) != nil)
+        #expect(try await database.downloadLibraryItem(jobID: job.job.id, account: scope.storage.accountID)?.metadata == metadata)
+        let directory = root.appendingPathComponent("Downloads/\(job.job.id.uuidString)")
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)) == ["0.img", "receipt.json", DownloadGalleryInfo.fileName])
+        let saved = try await installer.galleryInfoStore(database: database).read(jobID: job.job.id,
+            account: scope.storage.accountID, gid: summary.reference.key.galleryID)
+        #expect(saved == info)
         #expect(await wire.counts().1 == 1)
         let peerCount=await peer.count()
         let reopened=service(store:try ArchiveOperationStore(url:url),wire:wire,peer:peer,
             sessions:sessions,capabilities:capabilities,database:database,installer:installer,
             archiveFileHop:{ _,_ in throw AppError.accessDenied })
-        let again=try await reopened.download(request:request(),summary:summary,variant:.original)
+        let again=try await reopened.download(request:request(),summary:summary,variant:variant)
         let posts=await wire.counts().1, peerAfter=await peer.count()
         #expect(again == done && posts == 1 && peerAfter == peerCount)
         await database.close()

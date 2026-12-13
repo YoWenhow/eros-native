@@ -9,9 +9,10 @@ public struct TranslationInstallation: Codable, Equatable, Sendable {
     public let license: String
     public let attribution: [String: String]
     public let namespaceNames: [String: String]
-    public init(version: String, hash: String, entryCount: Int, sourceCommit: String, license: String, attribution: [String:String], namespaceNames: [String:String]) {
+    public let illustrationHash: String?
+    public init(version: String, hash: String, entryCount: Int, sourceCommit: String, license: String, attribution: [String:String], namespaceNames: [String:String], illustrationHash: String? = nil) {
         self.version=version; self.hash=hash; self.entryCount=entryCount; self.sourceCommit=sourceCommit
-        self.license=license; self.attribution=attribution; self.namespaceNames=namespaceNames
+        self.license=license; self.attribution=attribution; self.namespaceNames=namespaceNames; self.illustrationHash=illustrationHash
     }
 }
 public struct TranslationDataset: Sendable {
@@ -34,6 +35,40 @@ public enum TranslationImporter {
         try document.select("script,style,iframe,object,embed,img,svg,math,link,meta").remove()
         return try document.body()?.text() ?? ""
     }
+    public static func addingIllustrations(_ bytes: Data, asset: TranslationManifest.IllustrationAsset,
+                                           to dataset: TranslationDataset) throws -> TranslationDataset {
+        guard bytes.count == asset.byteCount, TranslationDigest.sha256(bytes) == asset.hash else {
+            throw TagTranslationError.invalidManifest
+        }
+        try TranslationJSONValidation.validate(bytes)
+        let raw = try JSONDecoder().decode(Document.self, from: bytes)
+        let current = dataset.installation
+        guard raw.version == 7, raw.repo == "https://github.com/EhTagTranslation/Database",
+              raw.head.sha == current.sourceCommit, raw.data.count <= 13 else { throw TagTranslationError.invalidManifest }
+        var descriptions: [TagTranslationKey: [TagDescriptionPart]] = [:]
+        var namespaces = Set<String>()
+        for group in raw.data {
+            guard namespaces.insert(group.namespace).inserted, group.count == group.data.count else {
+                throw TagTranslationError.duplicateKey
+            }
+            guard group.namespace != "rows" else { continue }
+            for (original, item) in group.data {
+                try Task.checkCancellation()
+                let parts = try TagIllustrationParser.parts(item.intro)
+                if !parts.isEmpty { descriptions[try TagTranslationKey(namespace: group.namespace, original: original)] = parts }
+            }
+        }
+        let entries = try dataset.entries.map { entry in
+            guard let parts = descriptions[entry.key] else { return entry }
+            return try TagTranslationEntry(namespace: entry.key.namespace, original: entry.key.original,
+                localizedText: entry.localizedText, description: entry.description, descriptionParts: parts)
+        }
+        let installation = TranslationInstallation(version: current.version, hash: current.hash,
+            entryCount: current.entryCount, sourceCommit: current.sourceCommit, license: current.license,
+            attribution: current.attribution, namespaceNames: current.namespaceNames, illustrationHash: asset.hash)
+        return TranslationDataset(installation: installation, entries: entries)
+    }
+
     public static func parse(_ data: Data, manifest: TranslationManifest, license: String) throws -> TranslationDataset {
         try Task.checkCancellation()
         guard data.count == manifest.byteCount, data.count <= TranslationManifest.maximumByteCount,

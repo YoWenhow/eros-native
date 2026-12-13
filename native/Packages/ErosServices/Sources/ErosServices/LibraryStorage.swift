@@ -9,6 +9,7 @@ public actor LibraryStorage {
     public nonisolated let database: SQLiteDatabase
     public nonisolated let publicDownloads: PublicDownloadRoot?
     let archiveJournal: ArchiveOperationStore
+    public nonisolated let pageCache: PageCache
     public nonisolated let imageBlocks: ImageBlockService
     private let activeControl: StorageControl.Record
     private var rules: LocalRuleStore?
@@ -24,6 +25,7 @@ public actor LibraryStorage {
         self.lease = lease
         self.database = database
         self.archiveJournal = archiveJournal
+        pageCache = PageCache(root: layout.pageCache, lease: lease)
         imageBlocks = ImageBlockService(url: layout.imageBlocks, storageLease: lease)
     }
 

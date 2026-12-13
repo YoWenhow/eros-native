@@ -28,7 +28,7 @@ public struct TranslationHTTPFetcher: TranslationDataFetcher {
         if redirect { return url.host=="release-assets.githubusercontent.com" }
         guard url.query==nil else { return false }
         if url.absoluteString=="https://api.github.com/repos/EhTagTranslation/Database/releases/latest" { return true }
-        if url.host=="github.com" { return url.path.range(of:#"^/EhTagTranslation/Database/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/db\.text\.json$"#,options:.regularExpression) != nil }
+        if url.host=="github.com" { return url.path.range(of:#"^/EhTagTranslation/Database/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/db\.(text|raw)\.json$"#,options:.regularExpression) != nil }
         if url.host=="raw.githubusercontent.com" { return url.path.range(of:#"^/EhTagTranslation/Database/v[0-9]+\.[0-9]+\.[0-9]+/LICENSE\.md$"#,options:.regularExpression) != nil }
         return false
     }
@@ -58,6 +58,7 @@ final class PublicDataReceiver: NSObject, URLSessionDataDelegate, @unchecked Sen
     private let maximumBytes: Int
     private let configuration: URLSessionConfiguration
     private let headers: [String: String]
+    private let illustrationProbe: TagIllustrationRequestProbe?
     private var body = Data()
     private var response: HTTPURLResponse?
     private var task: URLSessionDataTask?
@@ -65,14 +66,16 @@ final class PublicDataReceiver: NSObject, URLSessionDataDelegate, @unchecked Sen
     private var continuation: CheckedContinuation<PublicDataResponse, any Error>?
     private var finished = false
     private var cancelled = false
-    private init(request: URL, maximumBytes: Int, configuration: URLSessionConfiguration, headers: [String: String]) {
+    private init(request: URL, maximumBytes: Int, configuration: URLSessionConfiguration,
+                 headers: [String: String], illustrationProbe: TagIllustrationRequestProbe?) {
         self.request = request; self.maximumBytes = maximumBytes; self.configuration = configuration
         self.headers = headers
+        self.illustrationProbe = illustrationProbe
     }
     static func get(request: URL, maximumBytes: Int, configuration: URLSessionConfiguration,
-                    headers: [String: String]) async throws -> PublicDataResponse {
+                    headers: [String: String], illustrationProbe: TagIllustrationRequestProbe? = nil) async throws -> PublicDataResponse {
         let receiver = PublicDataReceiver(request: request, maximumBytes: maximumBytes,
-                                          configuration: configuration, headers: headers)
+                                          configuration: configuration, headers: headers, illustrationProbe: illustrationProbe)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await receiver.run()
@@ -125,6 +128,9 @@ final class PublicDataReceiver: NSObject, URLSessionDataDelegate, @unchecked Sen
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        illustrationProbe?.collect(metrics)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         if let error {
