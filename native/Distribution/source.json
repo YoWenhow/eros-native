@@ -12,6 +12,16 @@
       "iconURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Resources/AppIcon.png",
       "versions": [
         {
+          "version": "0.80",
+          "buildVersion": "391",
+          "date": "2026-12-15T01:11:43Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build391/ErosNative-0.80-Build391-unsigned.ipa",
+          "size": 41088871,
+          "minOSVersion": "27.0",
+          "sha256": "73f082da08c5dc3cf9e7ace66bce4e6fdd7880b3dc1ca602c06e4e9eeb2e3048",
+          "localizedDescription": "## 更新内容\n\n- 在「设置」中新增「阅读分析」，可查看每日阅读活动、连续阅读天数，以及每月的阅读本数、页数、作者数和时长。统计从本版开始保存在本机，清空阅读历史会保留分析数据。\n- 下载列表支持暂停或继续当前列表中的所有适用任务。多选后可批量继续、暂停或取消任务，长按菜单也重新排列了常用操作。\n- 画廊没有评论时居中显示「暂无评论」。长按标签打开说明后，可从半屏上拉至全屏。\n- 设置中的屏蔽规则入口改名为「本地屏蔽」。在查看 Cookie、存储空间、管理本地词库等页面再次轻点「设置」，会返回上一级。"
+        },
+        {
           "version": "0.70",
           "buildVersion": "390",
           "date": "2026-12-13T16:11:23Z",
@@ -70,11 +80,11 @@
       },
       "subtitle": "Eros FE 的 iPhone 原生客户端",
       "category": "entertainment",
-      "version": "0.70",
-      "versionDate": "2026-12-13T16:11:23Z",
-      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build390/ErosNative-0.70-Build390-unsigned.ipa",
-      "size": 40287295,
-      "versionDescription": "## 更新内容\n\n- 已完成的下载可导出 EPUB，含画廊资料页。新下载随目录保存画廊详情和原文标签，已有下载可从「更新下载信息」补齐。\n- 从画廊详情点按上传者可直接搜索。支持本地屏蔽上传者和评论作者，可在本地屏蔽规则中停用。\n- 标签说明提供独立的「显示 R18 图片」和「显示 R18G 图片」开关，默认都关闭。\n- 页面缓存可单独查看用量、设定限额和清理。近期已缓存的详情可在断网时重新打开。下拉可真实刷新详情，并恢复失败的缩略图。"
+      "version": "0.80",
+      "versionDate": "2026-12-15T01:11:43Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build391/ErosNative-0.80-Build391-unsigned.ipa",
+      "size": 41088871,
+      "versionDescription": "## 更新内容\n\n- 在「设置」中新增「阅读分析」，可查看每日阅读活动、连续阅读天数，以及每月的阅读本数、页数、作者数和时长。统计从本版开始保存在本机，清空阅读历史会保留分析数据。\n- 下载列表支持暂停或继续当前列表中的所有适用任务。多选后可批量继续、暂停或取消任务，长按菜单也重新排列了常用操作。\n- 画廊没有评论时居中显示「暂无评论」。长按标签打开说明后，可从半屏上拉至全屏。\n- 设置中的屏蔽规则入口改名为「本地屏蔽」。在查看 Cookie、存储空间、管理本地词库等页面再次轻点「设置」，会返回上一级。"
     }
   ],
   "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",
