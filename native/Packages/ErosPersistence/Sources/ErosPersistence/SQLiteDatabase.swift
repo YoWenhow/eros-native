@@ -90,6 +90,7 @@ public actor SQLiteDatabase {
         try connection.transaction {
             try connection.execute(Self.recoverLibrarySQL)
             try connection.execute(Self.downloadGalleryInfoTable)
+            try Self.installReadingInsights(connection)
         }
     }
     public func close() {

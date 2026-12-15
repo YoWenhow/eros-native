@@ -11,6 +11,7 @@ private actor CommentReadTransport: HTTPTransport {
     init(status: Int = 200, body: String) { self.status = status; self.body = body }
     func send(request: HTTPRequest) throws -> HTTPResponse {
         requests.append(request)
+        if status == 0 { throw URLError(.notConnectedToInternet) }
         return try HTTPResponse(requestID:request.id,scope:request.scope,status:status,
             headers:["Content-Type":"text/html"],body:Data(body.utf8),finalURL:request.url)
     }
@@ -26,6 +27,22 @@ private actor CommentReadTransport: HTTPTransport {
         let reference = GalleryReference(key:GalleryKey(site:site,galleryID:try GalleryID(42)),token:try SensitiveText("synthetic"))
         return (repo,transport,sessions,try GalleryRequest(reference:reference,scope:scope))
     }
+    func testBothSitesRecognizeEmptyFormOnDetailRefresh() async throws {
+        let form = """
+        <div id='chd'><p id='postnewcomment'><a>Post New Comment</a></p></div>
+        <a name='cnew'></a><div><form method='post'><textarea name='commenttext_new'></textarea>
+        <p><input type='submit'></p></form></div>
+        """
+        for site in [Site.eh, Site.ex] {
+            for row in ["", "<div class='c1'><div class='c6' id='comment_0'>Note</div></div>", ""] {
+                let (repo, transport, _, request) = try setup(site: site, comments: "<div id='cdiv'>" + row + form + "</div>")
+                let result = try await repo.detail(request: request)
+                XCTAssertEqual(result.comments?.items.count, row.isEmpty ? 0 : 1)
+                let calls = await transport.requests
+                XCTAssertEqual(calls.map { $0.method }, [.get])
+            }
+        }
+    }
     func testBothSitesReadCommentsViaOneGETWithUploaderZero() async throws {
         for site in [Site.eh,Site.ex] {
             let (repo,transport,_,request) = try setup(site:site,comments:"<div id='cdiv'><div class='c1'><div class='c6' id='comment_0'>Uploader note</div></div></div>")
@@ -38,6 +55,9 @@ private actor CommentReadTransport: HTTPTransport {
         }
     }
     func testDenialIsErrorNotEmptyAndOldScopeNeverRequests() async throws {
+        let (offline, _, _, offlineRequest) = try setup(site: .eh, status: 0, comments: "")
+        do { _ = try await offline.detail(request: offlineRequest); XCTFail("Expected offline error") }
+        catch { XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet) }
         for status in [401,403] {
             let (repo,_,_,request) = try setup(site:.ex,status:status,comments:"<div id='cdiv'>No comments</div>")
             do { _ = try await repo.detail(request:request); XCTFail("Denied request must not become empty success") }

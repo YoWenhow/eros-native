@@ -28,6 +28,73 @@ public enum DownloadLibraryViewError: String, Sendable { case staleSession, conf
     private var operations: [UUID:UUID] = [:]
     private var pollTask: Task<Void,Never>?
     private var activity=UUID()
+    private var candidates: [UUID: DownloadBatchCandidate] = [:]
+    public private(set) var batching = false
+    public private(set) var batchResult: DownloadBatchResult?
+    public func dismissBatchResult() { batchResult = nil }
+
+    private func batchTargets(_ action: DownloadBatchAction, items: [DownloadLibraryItem],
+                              selected: Bool) -> [DownloadBatchCandidate] {
+        var seen = Set<UUID>()
+        return items.compactMap { item in
+            guard item.owner == scope.storage.accountID, let candidate = candidates[item.jobID],
+                  candidate.source == item.sourceKind, candidate.state == item.state,
+                  candidate.storage.accountID == item.owner, candidate.actions.contains(action),
+                  selected || action != .resume || item.state != .cancelled,
+                  !selected || selection.contains(item.jobID),
+                  seen.insert(item.jobID).inserted else { return nil }
+            return candidate
+        }
+    }
+
+    public func count(_ action: DownloadBatchAction, in items: [DownloadLibraryItem], selected: Bool) -> Int {
+        batchTargets(action, items: items, selected: selected).count
+    }
+
+    public func runBatch(_ action: DownloadBatchAction, items: [DownloadLibraryItem], selected: Bool,
+                         valid: @MainActor () -> Bool) async {
+        guard !batching, busyIDs.isEmpty, !sortSaving, hasLoaded, valid(),
+              let controller = controls as? any DownloadBatchControlling, selected || action != .cancel else { return }
+        let targets = batchTargets(action, items: items, selected: selected)
+        guard !targets.isEmpty else { return }
+        let operation = UUID(), expectedScope = scope, expectedTarget = target, lease = activity
+        let ids = targets.map { $0.id }
+        for id in ids { operations[id] = operation }
+        batching = true
+        batchResult = nil
+        busyIDs.formUnion(ids)
+        revision = UUID()
+        var result = DownloadBatchResult()
+        func current() -> Bool {
+            !Task.isCancelled && lease == activity && expectedScope == scope &&
+                expectedTarget == target && operations[ids[0]] == operation && valid()
+        }
+        var stale = false
+        for candidate in targets {
+            do {
+                guard current() else { break }
+                try await check(expectedScope)
+                guard current() else { break }
+                let changed = try await controller.apply(action, candidate: candidate, scope: expectedScope)
+                if changed { result.succeeded += 1 } else { result.skipped += 1 }
+            } catch AppError.staleSession { stale = true; break }
+            catch is CancellationError { break }
+            catch { result.failed += 1 }
+        }
+        guard operations[ids[0]] == operation else { return }
+        let publish = current()
+        for id in ids where operations[id] == operation {
+            operations[id] = nil
+            busyIDs.remove(id)
+        }
+        batching = false
+        markDirty()
+        guard publish else { return }
+        if stale { present(AppError.staleSession); return }
+        if result.failed + result.skipped > 0 { batchResult = result }
+        await refresh(force: true)
+    }
+
     public init(repository: any DownloadLibraryReading, controls: any DownloadLibraryControlling,
                 sessions: any SessionProvider, scope: SessionScope, target: DownloadLibraryTarget = .all,
                 initialSnapshot: DownloadLibraryViewSnapshot? = nil,
@@ -54,6 +121,7 @@ public enum DownloadLibraryViewError: String, Sendable { case staleSession, conf
         guard scope != self.scope else { return }
         setActivity(visible:false,foreground:false)
         revision=UUID(); loading=false; hasLoaded=false
+        batching=false; batchResult=nil; candidates=[:]
         self.scope=scope; target = .all; sort=DownloadSort(); items=[]; folders=[]; counts=[:]
         selection=[]; visibleAnchor=nil; busyIDs=[]; operations=[:]; sortSaving=false; error=nil; dirty=true
     }
@@ -82,8 +150,13 @@ public enum DownloadLibraryViewError: String, Sendable { case staleSession, conf
         do {
             try await check(scope)
             let result=try await repository.load(target:target,scope:scope,force:needsFull)
+            let projected: [UUID: DownloadBatchCandidate]
+            if result.items.contains(where: { $0.state != .completed }), let controller = controls as? any DownloadBatchControlling {
+                projected = (try? await controller.candidates(scope: scope)) ?? [:]
+            } else { projected = [:] }
             try await check(scope)
             guard revision == ticket, self.scope == scope else { return }
+            if candidates != projected { candidates = projected }
             if result.target != self.target { selection=[]; visibleAnchor=nil }
             // Do not invalidate SwiftUI rows during a swipe for identical poll results.
             if self.target != result.target { self.target=result.target }
@@ -122,7 +195,7 @@ public enum DownloadLibraryViewError: String, Sendable { case staleSession, conf
         }
     }
     public func operate(_ action: DownloadLibraryControl, id: UUID) async {
-        guard items.contains(where: { $0.jobID == id }), !busyIDs.contains(id) else { return }
+        guard !batching, items.contains(where: { $0.jobID == id }), !busyIDs.contains(id) else { return }
         let operation=UUID(), scope=scope
         operations[id]=operation; busyIDs.insert(id); revision=UUID(); loading=false
         do {

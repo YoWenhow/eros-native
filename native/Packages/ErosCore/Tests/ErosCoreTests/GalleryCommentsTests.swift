@@ -35,6 +35,22 @@ final class GalleryCommentsTests: XCTestCase {
         XCTAssertNil(comment.postedAt); XCTAssertNil(comment.score); XCTAssertNil(comment.author)
         XCTAssertEqual(comment.body,"Comment removed")
     }
+    func testNewCommentFormRequiresConsistentEmptyStructure() throws {
+        let form = """
+        <div id='chd'><p id='postnewcomment'><a>Post New Comment</a></p></div>
+        <a name='cnew'></a><div><form method='post'><textarea name='commenttext_new'></textarea>
+        <p><input type='submit'></p></form></div>
+        """
+        let page = try parse(form)
+        XCTAssertTrue(page.items.isEmpty)
+        XCTAssertNil(page.next)
+        for extra in ["<span class='c1'></span>", "<div id='comment_0'></div>", "<div class='c6'></div>",
+                      "<a>Show all comments</a>", "<div>Unknown layout</div>", "<form></form>"] {
+            XCTAssertThrowsError(try parse(form + extra))
+        }
+        XCTAssertThrowsError(try parse(form.replacingOccurrences(of: "commenttext_new", with: "other")))
+        XCTAssertEqual(try parse(row("only", id: "0") + form).items.first?.id, "0")
+    }
     func testBodySizeLimit() { XCTAssertThrowsError(try parse(row(String(repeating:"a",count:100001)))) }
     // Shape follows user-provided saved HTML; all text and IDs are synthetic.
     func testUploaderCommentZeroAndOrdinaryCommentsParseTogether() throws {

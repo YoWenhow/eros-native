@@ -259,6 +259,7 @@ private struct AccountCookieView: View {
                     cookieRow(name: cookie.name, cookie: cookie)
                 }
                 cookieRow(name: "igneous", cookie: cookies.first { $0.name == "igneous" })
+                    .background(NativeMainScrollAnchor())
                 Button {
                     refreshRequest = UUID()
                 } label: {
@@ -279,7 +280,7 @@ private struct AccountCookieView: View {
         }
         .navigationTitle("Cookie")
         .navigationBarTitleDisplayMode(.inline)
-        .nativeTabPage()
+        .nativeTabPage(returnsToParent: true)
         .privacySensitive()
         .overlay {
             if scenePhase != .active { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }

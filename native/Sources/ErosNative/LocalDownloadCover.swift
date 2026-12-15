@@ -70,8 +70,7 @@ struct LocalDownloadCover: View {
         if let libraryCoverSource, let libraryZoomSources {
             GeometryReader { geometry in
                 let bitmapSize = image?.cgImage.flatMap { try? PixelSize(width: $0.width, height: $0.height) }
-                let fitted = bitmapSize.map { GalleryMosaicGeometry.fittedImageSize($0, within: geometry.size) }
-                    ?? geometry.size
+                let fitted = GalleryMosaicGeometry.coverSourceSize(bitmapSize, within: geometry.size)
                 LibraryUIKitCover(source: libraryCoverSource, registry: libraryZoomSources,
                     size: fitted, alternateSource: alternateLibraryCoverSource,
                     content: coverImage(image, opacity: opacity))

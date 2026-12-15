@@ -130,6 +130,7 @@ struct AppAccentPicker: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .background(NativeMainScrollAnchor())
                     .accessibilityAddTraits(selection == color ? .isSelected : [])
                 }
             }
@@ -139,7 +140,7 @@ struct AppAccentPicker: View {
         }
         .navigationTitle("应用强调色")
         .navigationBarTitleDisplayMode(.inline)
-        .nativeTabPage()
+        .nativeTabPage(returnsToParent: true)
     }
 
     private var isCustom: Bool {

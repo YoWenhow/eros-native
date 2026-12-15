@@ -81,7 +81,7 @@ struct StorageSettingsView: View {
             Button("取消", role: .cancel) {}
         } message: { Text("删除现有的应用日志文件。之后的日志仍会照常记录。") }
         .task { await refreshSpace() }
-        .nativeTabPage()
+        .nativeTabPage(returnsToParent: true)
     }
 
     private func format(_ bytes: Int64?) -> String {

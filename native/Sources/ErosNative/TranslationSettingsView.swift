@@ -220,7 +220,7 @@ struct TranslationSettingsView: View {
         .task { await model.prepare() }
         .onDisappear { model.cancelManualOperation() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { model.cancelManualOperation() } }
-        .nativeTabPage()
+        .nativeTabPage(returnsToParent: true)
     }
 }
 

@@ -212,6 +212,11 @@ struct NativeTabShell: View {
                                     RootMenuLabel("阅读历史", symbol: "clock.fill", color: .purple)
                                 }
                                 NavigationLink {
+                                    ReadingInsightsView(services: services, scope: scope).id(scope)
+                                } label: {
+                                    RootMenuLabel("阅读分析", symbol: "chart.bar.fill", color: .indigo)
+                                }
+                                NavigationLink {
                                     MyTagsReadView(services: services, scope: scope).id(scope)
                                 } label: {
                                     RootMenuLabel("我的标签", symbol: "tag.fill", color: .teal)
@@ -236,7 +241,7 @@ struct NativeTabShell: View {
                                 NavigationLink {
                                     LocalRulesSettingsView(account: scope.storage.accountID).id(scope.storage.accountID)
                                 } label: {
-                                    RootMenuLabel("本地屏蔽规则", symbol: "hand.raised.fill", color: .red)
+                                    RootMenuLabel("本地屏蔽", symbol: "hand.raised.fill", color: .red)
                                 }
                                 NavigationLink {
                                     ImageBlockSettingsView(owner: scope.storage.accountID, service: blocks).id(scope.storage.accountID)

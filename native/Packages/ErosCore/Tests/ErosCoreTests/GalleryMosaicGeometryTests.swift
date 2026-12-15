@@ -55,6 +55,28 @@ struct GalleryMosaicGeometryTests {
         #expect(throws: AppError.invalidInput) { try PixelSize(width: 0, height: 800) }
     }
 
+    @Test func unknownCoverSizeUsesTheEntirePlaceholderEvenOutsideTheDefaultRatio() {
+        let landscape = CGSize(width: 160, height: 90)
+        #expect(GalleryMosaicGeometry.coverSourceSize(nil, within: landscape) == landscape)
+        #expect(GalleryMosaicGeometry.coverSourceSize(nil, within: .zero) == .zero)
+        for style: GalleryMosaicStyle in [.grid, .waterfall] {
+            #expect(GalleryMosaicGeometry.coverAspectRatio(nil, style: style, isTaggedWebtoon: false) == 0.75)
+        }
+    }
+
+    @Test func coverSourceReusesTheLastMeasurementUntilANewBitmapArrives() throws {
+        let slot = CGSize(width: 120, height: 160)
+        let cached = try PixelSize(width: 800, height: 600)
+        let current = try PixelSize(width: 300, height: 600)
+        #expect(GalleryMosaicGeometry.coverSourceSize(nil, within: slot) == slot)
+        #expect(GalleryMosaicGeometry.coverSourceSize(nil, knownSize: cached, within: slot)
+            == CGSize(width: 120, height: 90))
+        #expect(GalleryMosaicGeometry.coverSourceSize(current, knownSize: cached, within: slot)
+            == CGSize(width: 80, height: 160))
+        #expect(GalleryMosaicGeometry.coverSourceSize(current, within: slot) == CGSize(width: 80, height: 160))
+        #expect(GalleryMosaicGeometry.coverSourceSize(nil, knownSize: cached, within: .zero) == .zero)
+    }
+
     @Test func catalogLanguageUsesRecognizedCanonicalTagsAndSkipsModifiers() {
         #expect(GalleryLanguageBadge.code(for: [
             TagGroup(namespace: nil, tags: ["english"]),

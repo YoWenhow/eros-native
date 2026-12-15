@@ -627,6 +627,65 @@ struct ArchiveOperationServiceTests {
         await database.close()
     }
 
+    @Test func batchResumesBoundArchiveWithoutNewPurchase() async throws {
+        let url=storeURL(),root=url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store=try ArchiveOperationStore(url:url),wire=F20CreateWire(),peer=F20Peer(ready:true)
+        let sessions=MutableSessionProvider(SessionState(scope:scope,authentication:.authenticated))
+        let database=try await SQLiteDatabase.open(url:root.appendingPathComponent("library.sqlite"))
+        let capabilities=MemoryArchivePreparationCapabilityStore()
+        let installer=ArchiveFileInstaller(libraryRoot:root) { data in
+            guard data.starts(with:[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]) else { throw AppError.unsupportedContent }
+        }
+        let gate=F21TransferGate()
+        let fixture=try #require(Bundle.module.url(forResource:"one-page",withExtension:"zip",subdirectory:"Fixtures"))
+        let worker=service(store:store,wire:wire,peer:peer,sessions:sessions,capabilities:capabilities,
+            database:database,installer:installer,
+            archiveFileHop:{ _,stage in try await gate.fetch(stage:stage,fixture:fixture) })
+        let coordinator=DownloadCoordinator(database:database,repository:F21NoopGalleryRepository(),
+            sessions:sessions,root:root.appendingPathComponent("Downloads"),validate:{ _ in },
+            load:{ _,_ in throw AppError.notFound },archiveOperations:worker)
+        let reader=ArchiveQuoteService(client:HTTPClient(transport:wire,policy:policy),sessions:sessions)
+        let offer=try #require(await reader.read(request()).first)
+        #expect(try await worker.create(confirmed:offer,request:request()).state == .ready)
+        let summary=try GallerySummary(reference:request().reference,title:"Synthetic archive",pageCount:NonnegativeCount(1))
+        let account = scope.storage.accountID
+        let folder = try await database.createFolder(name: DownloadFolderName("archive destination"), account: account)
+        let result = try await worker.enqueueDownloadResult(request: request(), summary: summary, variant: .original,
+                                                           destinationFolderID: folder.id)
+        guard case .inserted(let id) = result else {
+            Issue.record("A new archive should report that it inserted a download")
+            return
+        }
+        #expect(try await database.download(jobID:id,scope:scope.storage) != nil)
+        #expect(try await database.listItems(target: .folder(folder.id), account: account).first?.jobID == id)
+        await gate.waitForFirstTransfer()
+        let operation = try #require(try await store.operation(key: DownloadContentKey(account: account, gallery: summary.reference.key.galleryID, sourceKind: .archive, variant: .original)))
+        let session = try await sessions.current()
+        for state in [DownloadJobState.queued, .resolving, .downloading, .completed, .cancelled] {
+            let actions = DownloadBatchCandidate.archiveActions(state: state, operation: operation, session: session, running: true)
+            #expect(actions == (DownloadStateMachine.restartable(state) ? [.pause] : []))
+        }
+        let active = try #require(try await coordinator.candidates(scope: scope)[id])
+        #expect(try await coordinator.apply(.pause, candidate: active, scope: scope))
+        let paused = try #require(try await coordinator.candidates(scope: scope)[id])
+        let interrupted = try #require(try await store.operation(key: operation.contentKey))
+        for state in [DownloadJobState.paused, .waitingForNetwork, .authenticationRequired, .failed] {
+            let actions = DownloadBatchCandidate.archiveActions(state: state, operation: interrupted, session: session, running: false)
+            #expect(actions == [.resume])
+        }
+        #expect(try await !coordinator.apply(.cancel, candidate: paused, scope: scope))
+        #expect(try await coordinator.apply(.resume, candidate: paused, scope: scope))
+        #expect(try await !coordinator.apply(.resume, candidate: paused, scope: scope))
+        for _ in 0..<150 {
+            if try await database.download(jobID:id,scope:scope.storage)?.job.state == .completed { break }
+            try await Task.sleep(for:.milliseconds(20))
+        }
+        #expect(try await database.download(jobID:id,scope:scope.storage)?.job.state == .completed)
+        #expect(try await database.listItems(target: .folder(folder.id), account: account).first?.jobID == id)
+        #expect(await wire.counts().1 == 1)
+    }
+
     @Test func enqueuedArchiveSurvivesSheetHandoffAndPausesFromDownloadPage() async throws {
         let url=storeURL(),root=url.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at:root) }

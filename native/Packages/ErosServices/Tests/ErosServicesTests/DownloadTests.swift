@@ -157,6 +157,40 @@ private actor OriginImageFixtureTransport: HTTPTransport {
         XCTFail("download did not reach expected state"); throw AppError.notFound
     }
 
+    func testBatchRechecksCompletionGenerationAndNetwork() async throws {
+        let h = try await make()
+        defer { try? FileManager.default.removeItem(at: h.root) }
+        let coordinator = h.coordinator()
+        try await coordinator.enqueue(h.summary, scope: h.scope)
+        let initial = try await wait(h, .queued)
+        let id = initial.job.id
+        let before = try await coordinator.candidates(scope: h.scope)
+        let active = try XCTUnwrap(before[id])
+        let running = try DownloadStateMachine.replacing(initial, state: .downloading)
+        try await h.db.updateDownload(running, expectedGeneration: initial.job.generation)
+        let paused = try await coordinator.apply(.pause, candidate: active, scope: h.scope)
+        XCTAssertTrue(paused)
+        let duplicate = try await coordinator.apply(.pause, candidate: active, scope: h.scope)
+        XCTAssertFalse(duplicate)
+        let after = try await coordinator.candidates(scope: h.scope)
+        let candidate = try XCTUnwrap(after[id])
+        await h.provider.update(.init(scope: h.scope, authentication: .authenticated, permitsNetwork: false))
+        let offline = try await coordinator.apply(.resume, candidate: candidate, scope: h.scope)
+        XCTAssertFalse(offline)
+        await h.provider.update(.init(scope: h.scope, authentication: .authenticated))
+        let current = try await wait(h, .paused)
+        let pages = try current.pages.map {
+            try DownloadPage(jobID: id, index: $0.index, state: .completed,
+                             relativePath: RelativePath("sample/\($0.index.value)"), size: NonnegativeCount(1))
+        }
+        let complete = try DownloadStateMachine.replacing(current, state: .completed, pages: pages)
+        try await h.db.updateDownload(complete, expectedGeneration: current.job.generation)
+        let stale = try await coordinator.apply(.resume, candidate: candidate, scope: h.scope)
+        XCTAssertFalse(stale)
+        let saved = try await wait(h, .completed)
+        XCTAssertEqual(saved, complete)
+    }
+
     func testExistingCompletedDownloadReconcilesNewRulesWithoutTransfers() async throws {
         let h = try await make()
         defer { try? FileManager.default.removeItem(at: h.root) }

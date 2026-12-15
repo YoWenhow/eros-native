@@ -13,6 +13,7 @@ struct SpreadReaderAdapter: UIViewRepresentable {
     let active: Bool
     let previewRevision: UUID
     let onViewport: (ReaderPrefetchViewport) -> Void
+    let onReadable: ([Int]) -> Void
     let onSelect: (Int) -> Void
     let onTap: () -> Void
     let pagingTrack: ReaderPagingTrack?
@@ -39,6 +40,7 @@ struct SpreadReaderAdapter: UIViewRepresentable {
         guard !pager.dismissalCommitted else { return }
         view.onSelect = onSelect; view.onTap = onTap; view.onProgressFailure = onProgressFailure
         view.onZoomChanged = onZoomChanged; view.onViewport = onViewport
+        view.onReadable = onReadable
         pager.commit = onSwipe; pager.preview = adjacent
         pager.dismiss = onDismiss; pager.interaction = onInteraction
         view.update(position: position, mode: model.mode, retry: retry, active: active,
@@ -71,6 +73,7 @@ struct SpreadReaderAdapter: UIViewRepresentable {
     var onProgressFailure: (Bool) -> Void = { _ in }
     var onZoomChanged: (Bool) -> Void = { _ in }
     var onViewport: (ReaderPrefetchViewport) -> Void = { _ in }
+    var onReadable: ([Int]) -> Void = { _ in }
     init(model: ReaderViewModel, memory: ReaderImageMemory, autoAdvance: ReaderAutoAdvanceSession) {
         self.model = model; self.memory = memory; self.autoAdvance = autoAdvance
         super.init(frame: .zero)
@@ -188,7 +191,7 @@ struct SpreadReaderAdapter: UIViewRepresentable {
             leaving.layer.add(exit, forKey: "spreadExit")
             DispatchQueue.main.asyncAfter(deadline: .now() + pageDuration) { [weak self, weak leaving] in
                 leaving?.removeFromSuperview()
-                if self?.outgoing === leaving { self?.outgoing = nil }
+                if self?.outgoing === leaving { self?.outgoing = nil; self?.publishReadable() }
             }
         }
     }
@@ -238,6 +241,7 @@ struct SpreadReaderAdapter: UIViewRepresentable {
                     let overlay = ReaderImageBlockOverlay(loader: loader, memory: self.memory) { [weak self, weak tile] in
                         tile?.imageBlockOverlay?.removeFromSuperview(); tile?.imageBlockOverlay = nil
                         tile?.picture.image = image
+                        self?.publishReadable()
                         self?.autoAdvance.readable(page, presentation: presentation)
                     }
                     tile.imageBlockOverlay = overlay; tile.addSubview(overlay)
@@ -255,7 +259,17 @@ struct SpreadReaderAdapter: UIViewRepresentable {
             self.publishViewport()
         }
     }
+    private func publishReadable() {
+        guard active, window != nil else { return }
+        guard outgoing == nil else { onReadable([]); return }
+        onReadable(order.filter { index in
+            guard let tile = tiles[index] else { return false }
+            return tile.task == nil && tile.picture.image != nil && tile.convert(tile.bounds, to: self).intersects(bounds)
+        })
+    }
+
     private func publishViewport() {
+        publishReadable()
         guard active else { return }
         let ready = !order.isEmpty && order.allSatisfy { index in
             guard let tile = tiles[index] else { return false }

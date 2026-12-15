@@ -62,6 +62,6 @@ struct AppAcknowledgementsView: View {
             }
         }
         .navigationTitle("致谢").navigationBarTitleDisplayMode(.inline)
-        .nativeTabPage()
+        .nativeTabPage(returnsToParent: true)
     }
 }

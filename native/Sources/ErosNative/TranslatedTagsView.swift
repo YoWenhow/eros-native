@@ -42,7 +42,7 @@ struct TranslatedTagGroupView:View {
             if !Task.isCancelled { snapshot=result }
         }
         .sheet(item:$info) { selection in
-            TagTranslationInfoView(entry:snapshot?.entries[selection.entry.key] ?? selection.entry).presentationDetents([.medium]).presentationDragIndicator(.visible)
+            TagTranslationInfoView(entry:snapshot?.entries[selection.entry.key] ?? selection.entry).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
     }
     @ViewBuilder private func tagRow(_ original:String) -> some View {

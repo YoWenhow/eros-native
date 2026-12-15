@@ -48,6 +48,21 @@ struct OnlineReaderView: View {
     @State private var memory = ReaderImageMemory()
     private var prefetch: ReaderPrefetchSession { memory.prefetch }
     @State private var readerAppeared = false
+    @State private var recorder: ReadingRecorder
+    private var readingActive: Bool {
+        viewportActive && !sharing && !showVariants && !showBlockEditor && blockError == nil
+    }
+
+    private func recordVisible(_ pages: [Int], for presentation: ReaderPrefetchPresentation) {
+        guard readingActive, presentation == prefetchPresentation else { return }
+        switch presentation.layout {
+        case .single: guard pages == [selected], model.index.value == selected, image != nil else { return }
+        case .spread:
+            guard let spreadPosition, Set(pages).isSubset(of: spreadPosition.spread.logicalPages.map({ $0.value })) else { return }
+        case .continuous: break
+        }
+        recorder.visible(pages, total: model.count)
+    }
     @State private var applicationActive = UIApplication.shared.applicationState == .active
     @State private var previewRevision = UUID()
     private var prefetchPresentation: ReaderPrefetchPresentation {
@@ -102,6 +117,7 @@ struct OnlineReaderView: View {
     init(services: AppContainer, pipeline: ImagePipeline, previews: PreviewImageLoader, reference: GalleryReference, index: PageIndex, scope: SessionScope, resume: ReadingProgress? = nil, downloads: DownloadCoordinator? = nil, webtoonHint: Bool? = nil) {
         if let downloads { variantContext=ReaderVariantContext(coordinator:downloads,database:services.database,sessions:services.sessions,scope:scope,gallery:reference.key.galleryID) }
         let document = ReaderDocument(reference: reference, scope: scope, repository: services.galleries, pageReadPolicy: .preferCache)
+        _recorder = State(initialValue: ReadingRecorder(document: document, database: services.database))
         thumbnailSource = .online(document, previews)
         let reader = ReaderViewModel(document: document, pipeline: pipeline, database: services.database, sessions: services.sessions, index: index, imageBlocks: services.storage?.imageBlocks)
         let preferences = PreferencesStore.shared.value
@@ -121,6 +137,7 @@ struct OnlineReaderView: View {
         let local: @Sendable (Int) async throws -> Data = { value in try await coordinator.localPage(id: id, index: PageIndex(value), scope: scope) }
         let repository = DownloadedGalleryRepository(coordinator: coordinator, database: database, id: id)
         let document = ReaderDocument(reference: reference, scope: scope, repository: repository)
+        _recorder = State(initialValue: ReadingRecorder(document: document, database: database))
         let pipeline = ImagePipeline(resolver: OfflineImageResolver(), sessions: sessions, cacheRoot: FileManager.default.temporaryDirectory.appendingPathComponent("OfflineUnused"), offlineLoad: { index in try await local(index.value) }, storageLease: coordinator.storageLease)
         let reader = ReaderViewModel(document: document, pipeline: pipeline, database: database, sessions: sessions, index: index, imageBlocks: coordinator.imageBlocks)
         let preferences = PreferencesStore.shared.value
@@ -181,6 +198,7 @@ struct OnlineReaderView: View {
             }
             guard let index = try? PageIndex(selected) else { return }
             let presentation = prefetchPresentation
+            recorder.pause()
             image = nil
             reportPrefetchViewport(ReaderPrefetchViewport(pages: [index.value], ready: false), for: presentation)
             let hint: Task<Void, Never>? = if !model.isOffline || retry > 0 {
@@ -196,7 +214,10 @@ struct OnlineReaderView: View {
             guard let decoded else { autoAdvance.failed(index, presentation: token, error: model.error); return }
             image = memory.isBlocked(model) ? nil : decoded
             if memory.isBlocked(model) { autoAdvance.pause(.modeChanged) }
-            else { autoAdvance.readable(index, presentation: token) }
+            else {
+                autoAdvance.readable(index, presentation: token)
+                recordVisible([index.value], for: presentation)
+            }
             memory.insert(decoded, loader: model, index: selected, continuous: false)
             model.releaseCompressedBytes()
             reportPrefetchViewport(ReaderPrefetchViewport(pages: [index.value], ready: true), for: presentation)
@@ -274,10 +295,15 @@ struct OnlineReaderView: View {
             saveFinalSinglePageProgress(); autoAdvance.close(); model.stop(); image = nil; memory.clear()
         }
         .onChange(of: prefetchPresentation) { _, presentation in prefetch.present(presentation) }
+        .onChange(of: readingActive) { _, active in
+            if !active { recorder.finish() }
+            else if prefetchPresentation.layout == .single { recordVisible([selected], for: prefetchPresentation) }
+        }
         .onReceive(preferences.$value.map(\.readerPrefetchPages).removeDuplicates()) { prefetch.setLimit($0) }
         .onChange(of: privacy.locked || privacy.busy) { _, _ in updateAutoBlockers(); updatePrefetchActivity() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             autoAdvance.setBlocker(.background, active: true)
+            recorder.finish()
             applicationActive = false
             prefetch.setActive(false)
             previewRevision = UUID()
@@ -303,6 +329,7 @@ struct OnlineReaderView: View {
         let active = viewportActive
         prefetch.setActive(active)
         if !active {
+            recorder.finish()
             previewRevision = UUID()
         } else if prefetchPresentation.layout == .single, model.index.value == selected,
                   image != nil || model.blockedImage != nil {
@@ -311,12 +338,14 @@ struct OnlineReaderView: View {
     }
 
     private func endPrefetchPresentation() {
+        recorder.finish()
         prefetch.close()
         readerAppeared = false
         previewRevision = UUID()
     }
 
     private func advanceReaderPresentation() {
+        recorder.pause()
         sourceRevision = UUID()
         prefetch.present(prefetchPresentation)
         previewRevision = UUID()
@@ -346,6 +375,7 @@ struct OnlineReaderView: View {
     }
 
     private func leaveReader() {
+        recorder.finish()
         autoAdvance.pause(.manualNavigation)
         dismiss()
     }
@@ -364,12 +394,14 @@ struct OnlineReaderView: View {
                     retry: retry, active: viewportActive,
                     onSelect: { autoAdvance.pause(.manualNavigation); selected = $0 },
                     onTap: { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { controls.toggle() } },
-                    onViewport: { reportPrefetchViewport($0, for: viewport) })
+                    onViewport: { reportPrefetchViewport($0, for: viewport) },
+                    onReadable: { recordVisible($0, for: viewport) })
                     .id(sourceRevision)
                     .ignoresSafeArea(.container)
             } else if doublePage, let position = spreadPosition, let token = autoAdvance.token(for: presentationKey) {
                 SpreadReaderAdapter(model: model, memory: memory, position: position, retry: retry, active: viewportActive,
                     previewRevision: previewRevision, onViewport: { reportPrefetchViewport($0, for: viewport) },
+                    onReadable: { recordVisible($0, for: viewport) },
                     onSelect: { page in
                         autoAdvance.pause(.manualNavigation)
                         selected = page

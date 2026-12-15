@@ -74,6 +74,14 @@ public struct GalleryMosaicGeometry: Equatable, Sendable {
         return CGFloat(image.width) / CGFloat(image.height)
     }
 
+    /// Keep the zoom source in the full slot until a bitmap size has been measured.
+    public static func coverSourceSize(
+        _ pixelSize: PixelSize?, knownSize: PixelSize? = nil, within bounds: CGSize
+    ) -> CGSize {
+        guard let size = pixelSize ?? knownSize else { return bounds }
+        return fittedImageSize(size, within: bounds)
+    }
+
     public static func fittedImageSize(_ image: PixelSize, within bounds: CGSize) -> CGSize {
         guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0
         else { return .zero }

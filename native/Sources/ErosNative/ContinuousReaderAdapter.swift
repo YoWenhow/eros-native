@@ -13,9 +13,11 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
     let onSelect: (Int) -> Void
     let onTap: () -> Void
     let onViewport: (ReaderPrefetchViewport) -> Void
+    let onReadable: ([Int]) -> Void
     func makeUIView(context: Context) -> ContinuousReaderScrollView { ContinuousReaderScrollView(model: model, memory: memory, selected: selected, startFraction: startFraction) }
     func updateUIView(_ view: ContinuousReaderScrollView, context: Context) {
         view.onSelect = onSelect; view.onTap = onTap; view.onViewport = onViewport
+        view.onReadable = onReadable
         view.update(selected: selected, retry: retry, active: active)
     }
     static func dismantleUIView(_ view: ContinuousReaderScrollView, coordinator: ()) { view.stop() }
@@ -45,6 +47,7 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
     var onSelect: (Int) -> Void = { _ in }
     var onTap: () -> Void = {}
     var onViewport: (ReaderPrefetchViewport) -> Void = { _ in }
+    var onReadable: ([Int]) -> Void = { _ in }
     init(model: ReaderViewModel, memory: ReaderImageMemory, selected: Int, startFraction: Double) {
         self.model = model; self.memory = memory; ratios = memory.aspectRatios
         self.selected = selected; lastInput = selected; initialJump = selected
@@ -159,7 +162,16 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
         publishViewport()
     }
 
+    private func publishReadable() {
+        guard active, !updating, initialJump == nil, window != nil else { return }
+        onReadable(visibleRange?.filter { index in
+            guard let tile = tiles[index] else { return false }
+            return tile.task == nil && tile.picture.image != nil && tile.frame.intersects(bounds)
+        } ?? [])
+    }
+
     private func publishViewport(force: Bool = false) {
+        publishReadable()
         guard active, !updating, initialJump == nil else { return }
         let pages = visibleRange.map(Array.init) ?? []
         let ready = !pages.isEmpty && pages.allSatisfy { tiles[$0]?.isReady == true }
@@ -198,9 +210,10 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
                 self.memory.insert(image, loader: loader, index: index, continuous: true)
                 if self.memory.isBlocked(loader) {
                     tile.picture.image = nil
-                    let overlay = ReaderImageBlockOverlay(loader: loader, memory: self.memory) { [weak tile] in
+                    let overlay = ReaderImageBlockOverlay(loader: loader, memory: self.memory) { [weak self, weak tile] in
                         tile?.imageBlockOverlay?.removeFromSuperview(); tile?.imageBlockOverlay = nil
                         tile?.picture.image = image
+                        self?.publishReadable()
                     }
                     tile.imageBlockOverlay = overlay; tile.addSubview(overlay)
                     let top = min(max(0, self.contentOffset.y - tile.frame.minY + 90), max(0, tile.bounds.height - 300))

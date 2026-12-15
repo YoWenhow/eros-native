@@ -149,7 +149,7 @@ struct LocalRulesSettingsView: View {
             if catalog.snapshots[account] != nil && catalog.rules(account).isEmpty {
                 Text("暂无本地屏蔽规则").foregroundStyle(.secondary).background(NativeMainScrollAnchor())
             }
-        }.navigationTitle("本地屏蔽规则").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("本地屏蔽").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) {
                 Button("新增", systemImage: "plus") { editing = RuleEditRequest(rule: nil) }
                     .disabled(catalog.busy.contains(account))

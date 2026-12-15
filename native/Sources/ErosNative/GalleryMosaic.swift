@@ -274,10 +274,7 @@ struct GalleryMosaicArtwork {
         hostsNativeCover: Bool,
         @ViewBuilder placeholder: () -> Placeholder
     ) -> some View {
-        let availableSize = pixelSize ?? knownSize
-        let size = availableSize.map {
-            GalleryMosaicGeometry.fittedImageSize($0, within: bounds)
-        } ?? bounds
+        let size = GalleryMosaicGeometry.coverSourceSize(pixelSize, knownSize: knownSize, within: bounds)
         let artwork = ZStack {
             if let image {
                 if pixelSize != nil {
@@ -308,7 +305,7 @@ struct GalleryMosaicArtwork {
         }
         .background {
             if size.width < bounds.width,
-               GalleryMosaicGeometry.usesWebtoonCoverSlot(availableSize, isTaggedWebtoon: isTaggedWebtoon) {
+               GalleryMosaicGeometry.usesWebtoonCoverSlot(pixelSize ?? knownSize, isTaggedWebtoon: isTaggedWebtoon) {
                 RoundedRectangle(cornerRadius: 4)
                     .fill(Color.primary.opacity(0.10))
                     .frame(width: bounds.width, height: bounds.height)

@@ -11,6 +11,22 @@ public actor ReaderDocument {
     private let pageReadPolicy: PageReadPolicy
     private let authorizeNetwork: (@Sendable () async throws -> Void)?
     private var summary: GallerySummary?
+    private var detailArtists: [String] = []
+
+    /// Only metadata from the existing catalogue response or the exact offline UUID.
+    func readingArtists() async -> [String] {
+        var values = detailArtists + (summary?.listTags ?? []).filter { $0.namespace == "artist" }.flatMap { $0.tags }
+        if let local = repository as? DownloadedGalleryRepository,
+           let item = try? await local.database.downloadLibraryItem(jobID: local.id, account: scope.storage.accountID),
+           item.summary.reference.key.galleryID == reference.key.galleryID {
+            values += item.metadata.artists
+            if let job = try? await local.database.storedDownloadJob(jobID: local.id, account: scope.storage.accountID),
+               let info = try? await local.coordinator.localGalleryInfo(job: job, scope: scope) {
+                values += (info.tags ?? []).filter { $0.namespace == "artist" }.flatMap { $0.tags }
+            }
+        }
+        return values
+    }
     private var preparation: (id: UUID, task: Task<GallerySummary, any Error>)?
     private var pages: [PageIndex: ReaderPage] = [:]
     private var next: PageCursor?
@@ -57,6 +73,7 @@ public actor ReaderDocument {
                 let detail = try await repository.readDetail(request: GalleryRequest(reference: reference, scope: scope), policy: pageReadPolicy).detail
                 guard let count = detail.summary.pageCount, count.value > 0 else { throw AppError.parseMismatch }
                 try Task.checkCancellation()
+                detailArtists = detail.tags.filter { $0.namespace == "artist" }.flatMap { $0.tags }
                 return detail.summary
             }
             flight = (UUID(), task)

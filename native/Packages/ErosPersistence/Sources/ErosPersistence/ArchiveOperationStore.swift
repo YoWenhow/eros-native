@@ -12,6 +12,17 @@ public actor ArchiveOperationStore {
         ])], storageLease: storageLease)
     }
     public func checkpointAndClose() throws { try connection.checkpointAndClose() }
+    public func boundOperations(account: AccountID) throws -> [UUID: ArchiveOperation] {
+        var result: [UUID: ArchiveOperation] = [:]
+        for row in try connection.rows("SELECT payload FROM archive_operations WHERE owner=?", [.text(account.value.uuidString)]) {
+            guard case .blob(let data) = row[0] else { throw PersistenceError.corruptRecord }
+            let operation = try JSONDecoder().decode(ArchiveOperation.self, from: data)
+            guard operation.owner == account else { throw PersistenceError.corruptRecord }
+            if let id = operation.downloadJobID { result[id] = operation }
+        }
+        return result
+    }
+
     public func operation(key: DownloadContentKey) throws -> ArchiveOperation? {
         guard key.sourceKind == .archive else { throw AppError.invalidInput }
         guard let row=try connection.rows("SELECT payload FROM archive_operations WHERE owner=? AND gallery=? AND variant=?",

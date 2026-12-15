@@ -482,6 +482,84 @@ public actor ArchiveOperationService {
 
     /// Cancels only this local transfer. The paid server operation and its
     /// capability stay attached to the same job for an explicit later resume.
+    func batchActions(_ rows: [DownloadControlProjection], owner: AccountID, sessions: [Site: SessionState]) async throws
+        -> [UUID: Set<DownloadBatchAction>] {
+        let operations = try await store.boundOperations(account: owner)
+        var result: [UUID: Set<DownloadBatchAction>] = [:]
+        for row in rows where row.source == .archive {
+            result[row.id] = DownloadBatchCandidate.archiveActions(state: row.state, operation: operations[row.id],
+                session: sessions[row.site], running: transferTasks[row.id] != nil)
+        }
+        return result
+    }
+
+    /// A bulk resume can only admit an existing transfer with its original capability.
+    /// There is no create, purchase, replacement or insert path here.
+    func applyBatch(_ action: DownloadBatchAction, candidate: DownloadBatchCandidate, scope: SessionScope) async throws -> Bool {
+        try storageLease?.admit()
+        defer { storageLease?.finish() }
+        try await checkLocal(scope)
+        let id = candidate.id
+        guard let database, let snapshot = try await archivedJob(id: id, scope: scope),
+              snapshot.job.scope == candidate.storage, snapshot.job.generation == candidate.generation,
+              snapshot.job.generation < UInt64.max, let op = try await store.operation(key: snapshot.job.contentKey),
+              op.downloadJobID == id else { return false }
+        let job = snapshot.job
+        if action == .pause {
+            guard DownloadBatchCandidate.archiveActions(state: job.state, operation: op, session: nil, running: true)
+                .contains(.pause) else { return false }
+            try await checkLocal(scope)
+            if let running = transferTasks[id] {
+                guard activeExecutions[id]?.job.generation == job.generation || activeExecutions[id] == nil else { return false }
+                running.cancel()
+                await running.value
+                try await checkLocal(scope)
+                guard let latest = try await archivedJob(id: id, scope: scope) else { return false }
+                if latest.job.state == .paused { return latest.job.generation == job.generation + 1 }
+            }
+            guard transferTasks[id] == nil, !pending.contains(job.contentKey) else { return false }
+            _ = try await database.updateDownload(job: job, expectedGeneration: job.generation) { current in
+                guard DownloadStateMachine.restartable(current.job.state) else { throw DownloadBatchSkip.changed }
+                return try DownloadStateMachine.replacing(current, state: .paused, generation: job.generation + 1)
+            }
+            var paused = op
+            if [.transferring, .verifying, .extracting].contains(op.state) {
+                try paused.interruptTransfer(scope: scope, issue: .init(phase: .file, reason: .interrupted))
+            } else if op.state == .ready { try paused.pause(scope: scope) }
+            if paused != op { try await store.replace(paused, expected: op) }
+            return true
+        }
+        guard action == .resume, installer != nil, transferTasks[id] == nil,
+              pending.insert(job.contentKey).inserted else { return false }
+        defer { pending.remove(job.contentKey) }
+        let worker = SessionScope(storage: job.scope, generation: scope.generation)
+        let provider = execution?.sessionsBySite[job.scope.site] ?? sessions
+        let session = try await provider.current()
+        guard session.scope == worker, job.state == candidate.state,
+              DownloadBatchCandidate.archiveActions(state: job.state, operation: op, session: session, running: false)
+                .contains(.resume) else { return false }
+        if preparation[op.id] == nil {
+            guard let address = try await capabilities.load(for: op) else { return false }
+            preparation[op.id] = address
+        }
+        guard let summary = try await database.gallery(galleryID: job.reference.key.galleryID, scope: job.scope),
+              summary.reference == job.reference, summary.pageCount == job.totalPages,
+              try await store.operation(key: job.contentKey) == op else { return false }
+        let request = try GalleryRequest(reference: job.reference, scope: worker)
+        try await checkLocal(scope)
+        try await check(worker, executionScoped: execution != nil)
+        guard transferTasks[id] == nil else { return false }
+        let queued = try await database.updateDownload(job: job, expectedGeneration: job.generation) { current in
+            guard current.job.state == job.state else { throw DownloadBatchSkip.changed }
+            return try DownloadStateMachine.replacing(current, state: .queued, generation: job.generation + 1)
+        }
+        transferTasks[id] = Task {
+            await self.runTransfer(id: id, request: request, summary: summary, variant: job.variant,
+                destinationFolderID: nil, metadata: .unknown, executionScoped: execution != nil, admittedJob: queued)
+        }
+        return true
+    }
+
     public func pauseDownload(id: UUID, scope: SessionScope) async throws {
         try storageLease?.admit()
         defer { storageLease?.finish() }

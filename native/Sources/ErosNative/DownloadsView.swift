@@ -99,6 +99,7 @@ struct DownloadsView: View {
     @State private var blockRefreshFailed = false
     @State private var titleQuery = ""
     @State private var filterDownloads = false
+    @State private var batchContext = UUID()
     private var normalizedTitleQuery: String { titleQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var queriedItems: [DownloadLibraryItem] {
         model.items(matchingTitle: normalizedTitleQuery)
@@ -121,7 +122,7 @@ struct DownloadsView: View {
     private var downloadList: some View {
         let items = presentedItems
         return List(selection: Binding(get: { model.selection }, set: { ids in
-            if selecting, !deletingSelection { model.setSelection(ids) }
+            if selecting, !deletingSelection, !model.batching { model.setSelection(ids) }
         })) {
             if blockRefreshFailed {
                 Text("屏蔽页进度刷新失败，请重试。").foregroundStyle(.red).background(NativeMainScrollAnchor())
@@ -164,7 +165,7 @@ struct DownloadsView: View {
                     galleryDetailSource: gallerySource, downloadDetailSource: detailSource, openCover: {
                     let reference = item.summary.reference.onSite(scope.storage.site)
                     openGallery(GalleryDetailRoute(reference: reference, scope: scope, source: gallerySource, download: item))
-                }, openReader: { open(item) }, controlBusy: model.busyIDs.contains(item.jobID), control: { operate(item) })
+                }, openReader: { open(item) }, controlBusy: model.batching || model.busyIDs.contains(item.jobID), control: { operate(item) })
                 .modifier(GalleryListRowStyle(showsSeparator: item.jobID != items.last?.jobID, hasTrailingControl: !selecting))
                 .background(NativeMainScrollAnchor())
                 .background {
@@ -175,9 +176,10 @@ struct DownloadsView: View {
                     }
                 }
                 .tag(item.jobID)
-                .contextMenu { if !selecting { rowActions(item) } }
+                .contextMenu { if !selecting && !model.batching { rowActions(item) } }
+                .menuOrder(.fixed)
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    if !selecting {
+                    if !selecting && !model.batching {
                         Button("删除", systemImage: "trash") { deleting = item.jobID }.tint(.red).disabled(model.busyIDs.contains(item.jobID))
                         Button("移动", systemImage: "folder") { beginMove([item]) }.tint(.orange).disabled(!model.busyIDs.isEmpty)
                         if item.sourceKind == .pages || item.state != .completed {
@@ -230,7 +232,7 @@ struct DownloadsView: View {
                             .labelStyle(.iconOnly)
                     }
                     .tint(accent.resolvedTint)
-                    .disabled(deletingSelection)
+                    .disabled(deletingSelection || model.batching)
                 } else {
                     actionsMenu
                 }
@@ -240,6 +242,9 @@ struct DownloadsView: View {
                     Button("移动", systemImage: "folder") { beginMove(selectedItems) }
                         .labelStyle(.iconOnly)
                         .disabled(selectionActionsDisabled)
+                    selectionControl(.resume, title: "继续任务", icon: "play")
+                    selectionControl(.pause, title: "暂停任务", icon: "pause")
+                    selectionControl(.cancel, title: "取消任务", icon: "xmark.circle")
                     Button("删除", systemImage: "trash") {
                         let ids = Set(selectedItems.map(\.jobID))
                         if !ids.isEmpty { deleteRequest = DeleteDownloadsRequest(jobIDs: ids) }
@@ -318,9 +323,20 @@ struct DownloadsView: View {
         .onChange(of: tabActive) { if !tabActive { invalidateEPUB() } }
         .task(id: scope.storage.accountID) { await rules.load(scope.storage.accountID) }
         .task(id: imageBlocks.revision) { await refreshBlockedProgress() }
-        .onChange(of: titleQuery) { setSelecting(false) }
-        .onChange(of: rules.rules(scope.storage.accountID)) { setSelecting(false) }
+        .onChange(of: titleQuery) { batchContext = UUID(); setSelecting(false) }
+        .onChange(of: filterDownloads) { batchContext = UUID() }
+        .onChange(of: model.target) { batchContext = UUID() }
+        .alert("部分任务未处理", isPresented: Binding(get: { model.batchResult != nil },
+            set: { if !$0 { model.dismissBatchResult() } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            if let result = model.batchResult {
+                Text("成功 \(result.succeeded) 项，跳过 \(result.skipped) 项，失败 \(result.failed) 项。请在下载详情逐项核对。")
+            }
+        }
+        .onChange(of: rules.rules(scope.storage.accountID)) { batchContext = UUID(); setSelecting(false) }
         .background(DownloadPageActivity { active in
+            if !active { batchContext = UUID() }
             visible = active
             if !active, moveRequest == nil { setSelecting(false, animated: false) }
             updateActivity()
@@ -346,34 +362,69 @@ struct DownloadsView: View {
         return Button(allSelected ? "取消全选" : "全选") {
             model.setSelection(allSelected ? [] : Set(items.map(\.jobID)))
         }
-        .disabled(items.isEmpty || deletingSelection)
+        .disabled(items.isEmpty || deletingSelection || model.batching)
     }
     @ViewBuilder private func rowActions(_ item: DownloadLibraryItem) -> some View {
+        Button("移动到…", systemImage: "folder") { beginMove([item]) }.disabled(!model.busyIDs.isEmpty)
         Button("下载详情", systemImage: "info.circle") { showDownloadDetail(item) }
         controls(item).disabled(model.busyIDs.contains(item.jobID))
-        Button("移动到…", systemImage: "folder") { beginMove([item]) }.disabled(!model.busyIDs.isEmpty)
         if item.state == .completed, item.completedPages.value > 0 {
-            Button("导出 EPUB", systemImage: "book.closed") { epubJob = item }
+            Button("导出到EPUB", systemImage: "book.closed") { epubJob = item }
                 .disabled(epubJob != nil || model.busyIDs.contains(item.jobID))
         }
+        Button("删除任务及文件", systemImage: "trash", role: .destructive) { deleting=item.jobID }
+            .disabled(model.busyIDs.contains(item.jobID))
     }
     @ViewBuilder private func controls(_ item:DownloadLibraryItem) -> some View {
         if item.sourceKind == .archive && item.state == .completed {
             EmptyView()
         } else if DownloadStateMachine.restartable(item.state) {
-            Button("暂停", systemImage: "pause") { Task { await model.operate(.pause,id:item.jobID) } }
+            Button("暂停任务", systemImage: "pause") { Task { await model.operate(.pause,id:item.jobID) } }
         } else {
-            Button(item.state == .completed ? "校验并补齐" : "继续",
+            Button(item.state == .completed ? "校验并补齐" : "继续任务",
                    systemImage: item.state == .completed ? "checkmark.shield" : "play") { operate(item) }
         }
         if item.sourceKind == .pages && item.state != .cancelled && item.state != .completed {
-            Button("取消", systemImage: "xmark.circle") { Task { await model.operate(.cancel,id:item.jobID) } }
+            Button("取消任务", systemImage: "xmark.circle") { Task { await model.operate(.cancel,id:item.jobID) } }
         }
-        Button("删除", systemImage: "trash", role: .destructive) { deleting=item.jobID }
     }
+    @ViewBuilder private func selectionControl(_ action: DownloadBatchAction, title: String, icon: String) -> some View {
+        let count = model.count(action, in: selectedItems, selected: true)
+        let context = batchContext
+        if count > 0 {
+            Button { batch(action, selected: true, context: context) } label: {
+                Label(title, systemImage: icon).labelStyle(.iconOnly)
+            }
+            .accessibilityValue("\(count) 项")
+            .disabled(selectionActionsDisabled || model.sortSaving)
+        }
+    }
+
+    private func batch(_ action: DownloadBatchAction, selected: Bool, context: UUID) {
+        let expected = scope, target = model.target
+        let query = normalizedTitleQuery, filtering = filterDownloads
+        let snapshot = rules.rules(expected.storage.accountID)
+        func valid() -> Bool {
+            visible && tabActive && scenePhase == .active && context == batchContext &&
+                selecting == selected && model.scope == expected && model.target == target &&
+                query == normalizedTitleQuery && filtering == filterDownloads &&
+                (!filtering || rules.rules(expected.storage.accountID) == snapshot) &&
+                !deletingSelection && moveRequest == nil && metadataRequest == nil &&
+                deleting == nil && deleteRequest == nil && epubJob == nil
+        }
+        guard valid(), !model.batching else { return }
+        let items = presentedItems
+        Task { await model.runBatch(action, items: items, selected: selected, valid: valid) }
+    }
+
     private var actionsMenu: some View {
         let items = presentedItems
+        let context = batchContext
         return DownloadActionsMenu(
+            context: context,
+            canPause: model.count(.pause, in: items, selected: false) > 0,
+            canResume: model.count(.resume, in: items, selected: false) > 0,
+            perform: { batch($0, selected: false, context: context) },
             sort: model.sort,
             hasItems: !items.isEmpty,
             isEnabled: model.hasLoaded && !model.sortSaving && model.busyIDs.isEmpty && !deletingSelection,
@@ -503,6 +554,10 @@ struct DownloadsView: View {
 }
 
 private struct DownloadActionsMenu: View, Equatable {
+    let context: UUID
+    let canPause: Bool
+    let canResume: Bool
+    let perform: @MainActor (DownloadBatchAction) -> Void
     let sort: DownloadSort
     let hasItems: Bool
     let isEnabled: Bool
@@ -514,7 +569,8 @@ private struct DownloadActionsMenu: View, Equatable {
 
     // Progress changes should leave the open menu alone. Its actions read the current list.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.sort == rhs.sort && lhs.hasItems == rhs.hasItems &&
+        lhs.context == rhs.context && lhs.canPause == rhs.canPause && lhs.canResume == rhs.canResume &&
+            lhs.sort == rhs.sort && lhs.hasItems == rhs.hasItems &&
             lhs.isEnabled == rhs.isEnabled &&
             lhs.isFiltering == rhs.isFiltering
     }
@@ -540,6 +596,8 @@ private struct DownloadActionsMenu: View, Equatable {
                 }
             }
             .menuOrder(.fixed)
+            Button("暂停所有任务", systemImage: "pause") { perform(.pause) }.disabled(!canPause)
+            Button("继续所有任务", systemImage: "play") { perform(.resume) }.disabled(!canResume)
             Button("更新下载信息…", systemImage: "info.circle", action: refreshInfo)
             Toggle(isOn: Binding(get: { isFiltering }, set: setFiltering)) {
                 Label("启用本地屏蔽", systemImage: "hand.raised")

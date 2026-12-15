@@ -44,9 +44,7 @@ struct GalleryCommentsView: View {
                     let reveal = revealedVerificationID == unresolvedVoteID ? revealedVerificationID : nil
                     let visible = LocalRuleEvaluator.visibleComments(page.items, rules: rules.rules(scope.storage.accountID),
                         account: scope.storage.accountID, revealing: reveal)
-                    if page.items.isEmpty {
-                        Text("暂无评论").frame(maxWidth: .infinity)
-                    } else if visible.isEmpty {
+                    if !page.items.isEmpty && visible.isEmpty {
                         Text("本次评论均已被本地规则隐藏").frame(maxWidth: .infinity)
                     }
                     if let id = unresolvedVoteID, page.items.contains(where: { $0.id == id }),
@@ -83,11 +81,18 @@ struct GalleryCommentsView: View {
                             .frame(maxWidth: .infinity)
                             .multilineTextAlignment(.center)
                     }
-                } else if !loading && failure == nil {
-                    Text("暂时无法识别评论结构，请刷新重试。").frame(maxWidth: .infinity)
+
                 }
             }.padding().background(NativeMainScrollAnchor())
         }.background(Color(uiColor: .systemGroupedBackground))
+        .overlay {
+            if (mutations?.page ?? page)?.items.isEmpty == true, !loading, failure == nil,
+               mutations?.message.isEmpty != false, mutations?.unresolved != true, mutations?.busy != true {
+                Text("暂无评论").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+            }
+        }
         .navigationTitle("评论").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !readOnly { Button { showComposer=true } label: { Label(mutations?.unresolved == true ? "核对操作" : "写评论",systemImage:mutations?.unresolved == true ? "exclamationmark.bubble" : "square.and.pencil") }.disabled(loading || mutations == nil || mutations?.busy == true) }

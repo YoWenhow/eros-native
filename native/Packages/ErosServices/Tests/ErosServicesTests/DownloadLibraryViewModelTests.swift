@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import XCTest
 import ErosCore
-import ErosServices
+@testable import ErosServices
 @testable import ErosPersistence
 
 private final class D09ObservationCounter: @unchecked Sendable {
@@ -49,6 +49,24 @@ private actor D08Controls: DownloadLibraryControlling {
         if failingIDs.contains(id) { throw DownloadLibraryError.primaryHasRetainedCopies }
     }
 }
+private actor BatchStub: DownloadBatchControlling {
+    let projection: [UUID: DownloadBatchCandidate]
+    var calls: [UUID] = []
+    var failSecond = false
+    var held: CheckedContinuation<Void, Never>?
+    var hold = false
+    func configure(hold: Bool = false, failSecond: Bool = false) { self.hold = hold; self.failSecond = failSecond }
+    func unblock() { held?.resume(); held = nil }
+    init(_ values: [DownloadBatchCandidate]) { projection = Dictionary(uniqueKeysWithValues: values.map { ($0.id, $0) }) }
+    func candidates(scope: SessionScope) -> [UUID: DownloadBatchCandidate] { projection }
+    func control(_ action: DownloadLibraryControl, id: UUID, scope: SessionScope) { XCTFail("Unexpected single operation") }
+    func apply(_ action: DownloadBatchAction, candidate: DownloadBatchCandidate, scope: SessionScope) async throws -> Bool {
+        calls.append(candidate.id)
+        if hold { hold = false; await withCheckedContinuation { held = $0 } }
+        if failSecond && calls.count == 2 { throw AppError.storageFull }
+        return !failSecond || calls.count != 3
+    }
+}
 private actor D08Tick {
     var gate:CheckedContinuation<Void,Never>?
     func wait() async throws { await withCheckedContinuation { gate=$0 }; try Task.checkCancellation() }
@@ -63,6 +81,97 @@ private actor D08Tick {
         return try DownloadLibraryItem(jobID:id,owner:scope.storage.accountID,folderID:nil,summary:summary,state:.queued,completedPages:NonnegativeCount(0),totalPages:NonnegativeCount(1),addedAt:DownloadLibraryTimestamp(Int64(n)),firstCompletedAt:nil,completionTimePolicy:.recordFirstObserved,completionTimeOrigin:.unknown,membershipRevision:DownloadLibraryRevision(1),metadataRevision:DownloadLibraryRevision(1),metadata:DownloadLibraryMetadata(artists:[artist],groups:[],state:.complete,sourceSite:.eh,fetchedAt:DownloadLibraryTimestamp(0)))
     }
     func snapshot(_ items:[DownloadLibraryItem],target:DownloadLibraryTarget = .all) -> DownloadLibraryViewSnapshot { .init(target:target,sort:DownloadSort(),folders:[],counts:[.all:items.count,.unfiled:items.count],items:items) }
+    func testBatchStateRulesAndUnknownProtection() throws {
+        let online = SessionState(scope: scope, authentication: .authenticated)
+        for state in [DownloadJobState.queued, .resolving, .downloading, .paused, .waitingForNetwork,
+                      .authenticationRequired, .failed, .completed, .cancelled] {
+            let actions = DownloadBatchCandidate.pageActions(state: state, failures: [.transport(code: -1)], session: online)
+            XCTAssertEqual(actions.contains(.pause), [.queued,.resolving,.downloading].contains(state))
+            XCTAssertEqual(actions.contains(.resume), [.paused,.waitingForNetwork,.authenticationRequired,.failed,.cancelled].contains(state))
+            XCTAssertEqual(actions.contains(.cancel), ![.cancelled,.completed].contains(state))
+            XCTAssertTrue(DownloadBatchCandidate.archiveActions(state: state, operation: nil, session: online, running: false).isEmpty)
+        }
+        for error in [AppError.originalOutcomeUnknown, .quotaExceeded, .accessDenied, .originalUnavailable, .parseMismatch] {
+            XCTAssertEqual(DownloadBatchCandidate.pageActions(state: .paused, failures: [error], session: online), [.cancel])
+        }
+        XCTAssertEqual(DownloadBatchCandidate.pageActions(state: .authenticationRequired, failures: [], session: nil), [.cancel])
+    }
+
+    func testBatchUnionExactTargetsAndSelection() async throws {
+        let states: [(DownloadJobState, DownloadSourceKind, Set<DownloadBatchAction>)] = [
+            (.downloading,.pages,[.pause,.cancel]), (.paused,.pages,[.resume,.cancel]),
+            (.downloading,.archive,[.pause]), (.paused,.archive,[.resume]), (.completed,.pages,[]),
+            (.cancelled,.pages,[.resume]), (.authenticationRequired,.pages,[.cancel]), (.completed,.archive,[])]
+        let items = try states.enumerated().map { index, row in
+            let base = try item(index + 1)
+            return try DownloadLibraryItem(jobID: base.jobID, owner: base.owner, folderID: nil, summary: base.summary,
+                state: row.0, completedPages: NonnegativeCount(row.0 == .completed ? 1 : 0), totalPages: base.totalPages,
+                addedAt: nil, firstCompletedAt: nil, completionTimePolicy: .recordFirstObserved, completionTimeOrigin: .unknown,
+                membershipRevision: base.membershipRevision, metadataRevision: base.metadataRevision, metadata: base.metadata,
+                sourceKind: row.1)
+        }
+        let candidates = zip(items,states).map { item, row in
+            DownloadBatchCandidate(id: item.jobID, storage: scope.storage, generation: 1, state: row.0, source: row.1, actions: row.2)
+        }
+        let sets = [[4,7],[3,4],[2,7],[6,4],[2,3],[1,4],[0,2,4],[2,1],[0,1,2,3,4,5]]
+        for (mask, indices) in sets.enumerated() {
+            for action in DownloadBatchAction.allCases {
+                let controls = BatchStub(candidates)
+                let reader = D08Reader(snapshot(items))
+                let model = DownloadLibraryViewModel(repository: reader, controls: controls,
+                    sessions: MutableSessionProvider(.init(scope: scope, authentication: .authenticated)), scope: scope)
+                await model.refresh()
+                let ids = Set(indices.map { items[$0].jobID })
+                model.setSelection(ids)
+                let visible = Array(items.reversed()) + [items[0]]
+                let expected = Set(indices.filter { states[$0].2.contains(action) }.map { items[$0].jobID })
+                if mask < 8 {
+                    let flag = action == .resume ? 1 : action == .pause ? 2 : 4
+                    XCTAssertEqual(!expected.isEmpty, [0, 1, 2, 4, 3, 5, 6, 7][mask] & flag != 0)
+                }
+                XCTAssertEqual(model.count(action, in: visible, selected: true), expected.count)
+                await model.runBatch(action, items: visible, selected: true) { true }
+                let calls = await controls.calls
+                XCTAssertEqual(Set(calls), expected)
+                XCTAssertEqual(calls.count, expected.count)
+                XCTAssertEqual(model.selection, ids)
+                if mask == 8 {
+                    XCTAssertEqual(model.count(.resume, in: items, selected: false), 2)
+                }
+            }
+        }
+    }
+
+    func testBatchPartialFailureAndInvalidation() async throws {
+        let items = try (1...5).map { try item($0) }
+        for mode in 0...2 {
+            let controls = BatchStub(items.map { .init(id: $0.jobID, storage: scope.storage, generation: 1,
+                state: .queued, source: .pages, actions: [.pause,.cancel]) })
+            await controls.configure(hold: mode != 0, failSecond: true)
+            let reader = D08Reader(snapshot(items))
+            let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+            let model = DownloadLibraryViewModel(repository: reader, controls: controls, sessions: sessions, scope: scope)
+            await model.refresh()
+            let visible = Array(items[1...3])
+            let task = Task { await model.runBatch(.pause, items: visible, selected: false) { true } }
+            if mode != 0 {
+                while await controls.calls.isEmpty { await Task.yield() }
+                await model.runBatch(.pause, items: items, selected: false) { true }
+                if mode == 1 { model.setScope(try scope.advanced()) }
+                else { task.cancel() }
+                await controls.unblock()
+            }
+            await task.value
+            let calls = await controls.calls, loads = await reader.count()
+            XCTAssertEqual(calls, visible.prefix(mode == 0 ? 3 : 1).map { $0.jobID })
+            XCTAssertEqual(loads, mode == 0 ? 2 : 1)
+            XCTAssertTrue(model.busyIDs.isEmpty)
+            if mode == 0 {
+                XCTAssertEqual(model.batchResult, DownloadBatchResult(succeeded: 1, skipped: 1, failed: 1))
+            } else { XCTAssertNil(model.batchResult) }
+        }
+    }
+
     func testSearchFindsBothArchiveTitlesAfterLocalTitleFill() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

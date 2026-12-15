@@ -682,6 +682,58 @@ public actor DownloadCoordinator {
             }
         }
     }
+    public func candidates(scope: SessionScope) async throws -> [UUID: DownloadBatchCandidate] {
+        try await check(scope)
+        let owner = scope.storage.accountID
+        let rows = try await database.controlProjections(account: owner)
+        var sessionsBySite: [Site: SessionState] = [:]
+        for site in Set(rows.map { $0.site }) {
+            let storage = StorageScope(accountID: owner, site: site)
+            if let session = try? await executionSessions(for: site).current(),
+               session.scope == SessionScope(storage: storage, generation: scope.generation) {
+                sessionsBySite[site] = session
+            }
+        }
+        var archiveActions: [UUID: Set<DownloadBatchAction>] = [:]
+        if let archiveOperations, rows.contains(where: { $0.source == .archive }) {
+            archiveActions = try await archiveOperations.batchActions(rows, owner: owner, sessions: sessionsBySite)
+        }
+        try await check(scope)
+        var result: [UUID: DownloadBatchCandidate] = [:]
+        for row in rows {
+            let actions = row.source == .pages
+                ? DownloadBatchCandidate.pageActions(state: row.state, failures: row.failures, session: sessionsBySite[row.site])
+                : archiveActions[row.id] ?? []
+            result[row.id] = .init(id: row.id, storage: .init(accountID: owner, site: row.site),
+                generation: row.generation, state: row.state, source: row.source, actions: actions)
+        }
+        return result
+    }
+
+    public func apply(_ action: DownloadBatchAction, candidate: DownloadBatchCandidate, scope: SessionScope) async throws -> Bool {
+        let id = candidate.id
+        guard candidate.storage.accountID == scope.storage.accountID, candidate.actions.contains(action) else { return false }
+        try await check(scope)
+        do {
+            if candidate.source == .archive {
+                guard let archiveOperations else { return false }
+                return try await archiveOperations.applyBatch(action, candidate: candidate, scope: scope)
+            }
+            if action == .resume, continuedRun?.jobs[id]?.status == .working { return false }
+            let state: DownloadJobState = action == .resume ? .queued : action == .pause ? .paused : .cancelled
+            let changed = try await control(id: id, scope: scope, state: state, batch: (action, candidate))
+            if changed && action == .resume {
+                await schedulePageContinuation(for: id, browsing: scope)
+                await pump()
+            }
+            return changed
+        } catch DownloadBatchSkip.changed { return false }
+        catch AppError.staleSession {
+            try await check(scope)
+            return false
+        }
+    }
+
     public func pause(id: UUID, scope: SessionScope) async throws {
         if let archiveOperations,
            try await database.storedDownloadJob(jobID: id, account: scope.storage.accountID)?.sourceKind == .archive {
@@ -707,7 +759,8 @@ public actor DownloadCoordinator {
     }
     public func cancel(id: UUID, scope: SessionScope) async throws { try await control(id: id, scope: scope, state: .cancelled) }
     @discardableResult
-    private func control(id: UUID, scope: SessionScope, state: DownloadJobState, requireCurrent: Bool = true, expectedActivation: UUID? = nil) async throws -> Bool {
+    private func control(id: UUID, scope: SessionScope, state: DownloadJobState, requireCurrent: Bool = true, expectedActivation: UUID? = nil,
+                         batch: (DownloadBatchAction, DownloadBatchCandidate)? = nil) async throws -> Bool {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         if requireCurrent { try await check(scope) }
@@ -715,17 +768,41 @@ public actor DownloadCoordinator {
         queueRevision = UUID()
         defer { controlling.remove(id); queueRevision = UUID() }
         guard let snapshot = try await database.download(jobID: id, account: scope.storage.accountID) else { return false }
-        guard try await database.canControlPageDownload(jobID: id, account: scope.storage.accountID) else { throw AppError.invalidInput }
+        if let (_, expected) = batch {
+            guard snapshot.job.scope == expected.storage, snapshot.job.generation == expected.generation,
+                  snapshot.job.sourceKind == .pages, snapshot.job.state != .completed else { return false }
+        }
+        guard try await database.canControlPageDownload(jobID: id, account: scope.storage.accountID) else {
+            if batch != nil { return false }
+            throw AppError.invalidInput
+        }
+        let session: SessionState?
+        if batch != nil, state == .queued {
+            session = try await executionSessions(for: snapshot.job.scope.site).current()
+            guard session?.scope == SessionScope(storage: snapshot.job.scope, generation: scope.generation) else { return false }
+        } else { session = nil }
         if requireCurrent { try await check(scope) }
         if let expectedActivation, activation != expectedActivation { return false }
         let previousGeneration = max(epochs[id] ?? 0, snapshot.job.generation)
         guard previousGeneration < UInt64.max else { throw AppError.invalidInput }
         let generation = previousGeneration + 1
-        epochs[id] = generation
-        unsettledFailures.removeValue(forKey: id)
-        stopWorker(id)
+        func invalidateWorker() {
+            epochs[id] = generation
+            unsettledFailures.removeValue(forKey: id)
+            stopWorker(id)
+        }
+        if batch == nil { invalidateWorker() }
         _ = try await database.updateDownload(job: snapshot.job, expectedGeneration: snapshot.job.generation) { stored in
+            if let (action, expected) = batch {
+                let failures = stored.pages.filter { $0.state == .failed }.map { $0.error ?? .invalidInput }
+                guard stored.job.scope == expected.storage, stored.job.sourceKind == .pages,
+                      stored.job.state == expected.state || DownloadStateMachine.restartable(expected.state) &&
+                        DownloadStateMachine.restartable(stored.job.state),
+                      DownloadBatchCandidate.pageActions(state: stored.job.state, failures: failures, session: session)
+                        .contains(action) else { throw DownloadBatchSkip.changed }
+            }
             let pages = try stored.pages.map { page in
+                if batch != nil, state != .queued, page.state == .failed { return page }
                 guard page.state != .completed && page.state != .skipped else { return page }
                 if state != .queued, stored.job.variant == .original, [.downloading, .verifying].contains(page.state) {
                     return try DownloadPage(jobID: id, index: page.index, state: .failed, error: .originalOutcomeUnknown)
@@ -734,6 +811,7 @@ public actor DownloadCoordinator {
             }
             return try DownloadStateMachine.replacing(stored, state: state, pages: pages, generation: generation)
         }
+        if batch != nil { invalidateWorker() }
         if state != .queued {
             retireContinuationMember(id)
             await pump()

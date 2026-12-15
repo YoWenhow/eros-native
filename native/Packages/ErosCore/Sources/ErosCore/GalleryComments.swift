@@ -141,7 +141,23 @@ public struct GalleryCommentsParser: Sendable {
         }
         if rows.isEmpty {
             let text = try container.text().lowercased()
-            guard text.contains("no comments") else { throw AppError.parseMismatch }
+            guard try container.select(".c1, .c6, [id^=comment_]").isEmpty() else { throw AppError.parseMismatch }
+            if !text.contains("no comments") {
+                // Only the confirmed header, new-comment anchor and posting form.
+                let parts = container.children().array()
+                guard try doc.select("#cdiv").array().count == 1, parts.count == 3,
+                      try parts[0].attr("id") == "chd",
+                      try parts[0].select("#postnewcomment a").first()?.text() == "Post New Comment",
+                      try parts[0].select("a").array().count == 1,
+                      parts[1].tagName() == "a", try parts[1].attr("name") == "cnew",
+                      parts[2].tagName() == "div", try container.ownText().isEmpty,
+                      try container.text() == parts[0].select("#postnewcomment").text(),
+                      try container.select("form").array().count == 1,
+                      let form = try parts[2].select("form[method=post]").first(),
+                      try form.select("textarea[name=commenttext_new]").array().count == 1,
+                      try form.select("input[type=submit]").array().count == 1
+                else { throw AppError.parseMismatch }
+            }
         }
         // No independent cursor protocol is evidenced. Do not invent pagination
         // or describe this detail-response subset as the complete comment history.

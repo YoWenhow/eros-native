@@ -1112,8 +1112,7 @@ struct OnlinePreview: View {
                         placeholderContent
                     }
                 } else if let libraryCoverSource, let libraryZoomSources {
-                    let fitted = size.map { GalleryMosaicGeometry.fittedImageSize($0, within: geometry.size) }
-                        ?? geometry.size
+                    let fitted = GalleryMosaicGeometry.coverSourceSize(size, within: geometry.size)
                     LibraryUIKitCover(source: libraryCoverSource, registry: libraryZoomSources, size: fitted,
                                      content: standardArtwork(image, opacity: opacity))
                 } else {
