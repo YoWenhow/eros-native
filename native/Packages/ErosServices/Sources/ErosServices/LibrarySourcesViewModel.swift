@@ -16,18 +16,26 @@ public final class LibrarySourcesViewModel {
     private let preferences: LibrarySourcePreferences?
     private let filterPreferences: SearchFilterPreferences?
     private let hasActiveTagRules: (AccountID) -> Bool
+    private var coldPending = true
     private let feeds: [LibrarySourceSelection: LibraryViewModel]
     @ObservationIgnored private var stagedFilters: (id: UUID, selection: SearchFilterSelection)?
 
     public init(repository: any GalleryRepository, preferences: LibrarySourcePreferences? = nil,
                 filterPreferences: SearchFilterPreferences? = nil,
                 hasActiveTagRules: @escaping (AccountID) -> Bool = { _ in false },
+                previewAllowed: @escaping ([GallerySummary], AccountID) -> Bool = { _, _ in true },
                 galleryTitleStyle: @escaping () -> GalleryTitleStyle = { .original }) {
         self.preferences = preferences
         self.filterPreferences = filterPreferences
         self.hasActiveTagRules = hasActiveTagRules
         feeds = Dictionary(uniqueKeysWithValues: LibrarySourceSelection.all.map {
-            ($0, LibraryViewModel(repository: repository, galleryTitleStyle: galleryTitleStyle))
+            let source = $0
+            let feed = LibraryViewModel(repository: repository, galleryTitleStyle: galleryTitleStyle)
+            feed.libraryPreviewAllowed = { rows, account, completeTags in
+                if case .toplist = source, hasActiveTagRules(account) != completeTags { return false }
+                return previewAllowed(rows, account)
+            }
+            return (source, feed)
         })
     }
     public var current: LibraryViewModel { state(for: selected) }
@@ -44,6 +52,7 @@ public final class LibrarySourcesViewModel {
             self.authenticated = authenticated
             return
         }
+        if activeScope != nil { coldPending = false }
         reset(); activeScope = scope; self.authenticated = authenticated
         do {
             let restored = try preferences?.load(scope: scope.storage) ?? .browse
@@ -86,6 +95,7 @@ public final class LibrarySourcesViewModel {
         self.stagedFilters = nil
         filterPreferencesMessage = nil
         guard stagedFilters.selection != appliedFilters else { return false }
+        coldPending = false
         appliedFilters = stagedFilters.selection
         state(for: .browse).reset()
         state(for: .watched).reset()
@@ -99,22 +109,26 @@ public final class LibrarySourcesViewModel {
     public func select(_ source: LibrarySourceSelection, scope: SessionScope) async throws {
         try validate(scope)
         try preferences?.save(source, scope: scope.storage)
+        coldPending = false
         preferencesMessage = nil
         if selected != source { current.suspend(); selected = source }
         await loadValidated(scope: scope)
     }
     public func load(scope: SessionScope) async throws {
         try validate(scope)
-        await loadValidated(scope: scope)
+        let cold = coldPending
+        coldPending = false
+        await loadValidated(scope: scope, cold: cold)
     }
-    private func loadValidated(scope: SessionScope) async {
+    private func loadValidated(scope: SessionScope, cold: Bool = false) async {
         guard !requiresLogin else { return }
         await current.loadIfNeeded(scope: scope, query: selected.query(applying: appliedFilters),
-                                   requiresRankingRuleTags: requiresRankingRuleTags)
+                                   requiresRankingRuleTags: requiresRankingRuleTags, coldLibrary: cold)
     }
     public func refresh(scope: SessionScope) async throws {
         try validate(scope)
         guard selected != .watched || authenticated else { return }
+        coldPending = false
         await current.refresh(scope: scope, query: selected.query(applying: appliedFilters), preservingItems: true,
                               requiresRankingRuleTags: requiresRankingRuleTags)
     }

@@ -4,6 +4,17 @@ import FoundationNetworking
 #endif
 import ErosCore
 
+/// Request-local hints only. The normal policy, gates, deadlines and cookie providers still apply.
+public enum LibraryRequestPriority {
+    @TaskLocal public static var initialPage = false
+}
+
+/// Only the account owner may invalidate a saved login. A proxy timeout,
+/// challenge, unavailable gallery or media denial is not a login verdict.
+public protocol SiteLoginObserver: Sendable {
+    func loginRequired(at url: URL, scope: SessionScope, sentCookie: String) async throws
+}
+
 actor RequestGate {
     private var available: Int
     private var queue: [(UUID, CheckedContinuation<Void, any Error>)] = []
@@ -58,11 +69,21 @@ final class ForegroundResponseDelegate: NSObject, URLSessionDataDelegate, @unche
 }
 
 public final class URLSessionTransport: HTTPTransport, Sendable {
-    private let session: URLSession
-    private let delegate = ForegroundResponseDelegate()
+    // A pool owns only connections and the task-to-receiver map. Credentials, validation
+    // and response cookies remain attached to the requesting transport.
+    private final class Pool: Sendable {
+        let delegate = ForegroundResponseDelegate()
+        let session: URLSession
+        init(_ configuration: URLSessionConfiguration) {
+            session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        }
+        deinit { session.invalidateAndCancel() }
+    }
+    private let pool: Pool
+    private let startupLimits: (request: TimeInterval, resource: Duration)?
     private let policy: NetworkPolicy
     private let credentials: (any RequestCredentials)?
-    private let htmlGate = RequestGate(limit: 2)
+    private let htmlGate: RequestGate
     private let imageGate = RequestGate(limit: 3)
     public convenience init(policy: NetworkPolicy = NetworkPolicy(), credentials: (any RequestCredentials)? = nil,
                             requestTimeout: TimeInterval = 15, resourceTimeout: TimeInterval = 30) {
@@ -78,11 +99,30 @@ public final class URLSessionTransport: HTTPTransport, Sendable {
         config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = resourceTimeout
         config.httpMaximumConnectionsPerHost = 3
-        session = URLSession(configuration: config,delegate: delegate,delegateQueue: nil)
+        pool = Pool(config)
+        htmlGate = RequestGate(limit: 2)
+        startupLimits = nil
     }
-    deinit { session.invalidateAndCancel() }
+
+    private init(reusing base: URLSessionTransport, staged: any RequestCredentials) {
+        pool = base.pool
+        htmlGate = base.htmlGate
+        policy = NetworkPolicy(parsing: base.policy.parsing)
+        credentials = staged
+        startupLimits = (8, .seconds(10))
+    }
+
+    public func startupVerification(using staged: any RequestCredentials) -> URLSessionTransport {
+        URLSessionTransport(reusing: self, staged: staged)
+    }
+
     public func send(request: HTTPRequest) async throws -> HTTPResponse {
         try policy.validate(request)
+        if startupLimits != nil {
+            guard request.method == .get, request.url.path == SiteConfigurationEndpoint.path,
+                  request.url.query == nil, request.url.fragment == nil,
+                  request.url.host == policy.parsing.host(for: request.scope.storage.site) else { throw AppError.accessDenied }
+        }
         try await credentials?.authorize(request)
         let isImage = request.headers.first { $0.key.lowercased() == "accept" }?.value.hasPrefix("image/") == true
         let gate = isImage ? imageGate : htmlGate
@@ -126,15 +166,32 @@ public final class URLSessionTransport: HTTPTransport, Sendable {
         for hop in 0...3 {
             try Task.checkCancellation()
             var wire = URLRequest(url: url);wire.httpMethod = request.method.rawValue;wire.httpBody = request.body;wire.allHTTPHeaderFields = request.headers
+            if let startupLimits { wire.timeoutInterval = startupLimits.request }
+            let interactive = startupLimits != nil || LibraryRequestPriority.initialPage
+            #if canImport(Darwin)
+            if interactive { wire.networkServiceType = .responsiveData }
+            #endif
             wire.httpShouldHandleCookies = false
             let sessionCookie = try await credentials?.cookieHeader(url: url, scope: request.scope)
             wire.setValue(galleryCookieHeader(sessionCookie, request: request, url: url), forHTTPHeaderField: "Cookie")
             try Task.checkCancellation()
             let receiver = BoundedResponseReceiver(request: request, maximumBytes: maximumBytes,
-                session: session, wire: wire, delegate: delegate)
-            let response = try await withTaskCancellationHandler { try await receiver.run() } onCancel: { receiver.cancel() }
+                session: pool.session, wire: wire, delegate: pool.delegate)
+            let response = try await withTaskCancellationHandler { try await receiver.run(resourceLimit: startupLimits?.resource, interactive: interactive) } onCancel: { receiver.cancel() }
             try Task.checkCancellation()
             let finalURL = response.finalURL
+            if let owner = credentials as? any SiteLoginObserver, let sessionCookie,
+               finalURL.host == policy.parsing.host(for: request.scope.storage.site),
+               !request.headers.contains(where: { $0.key.lowercased() == "accept" && $0.value.lowercased().hasPrefix("image/") }) {
+                let loginRedirect = (300...399).contains(response.status) &&
+                    ResponseClassifier.header("location", in: response).flatMap {
+                        URL(string: $0, relativeTo: finalURL)?.absoluteURL
+                    }.map { policy.isLogin($0) } == true
+                if response.status == 401 || loginRedirect || policy.isLogin(finalURL) ||
+                    (request.method == .get && policy.parsing.hasLoginChallenge(response, isLogin: policy.isLogin)) {
+                    try await owner.loginRequired(at: url, scope: request.scope, sentCookie: sessionCookie)
+                }
+            }
             try await credentials?.receive(headers: response.headers, url: finalURL, scope: request.scope)
             guard [301,302,303,307,308].contains(response.status), request.method == .get,
                   let location = ResponseClassifier.header("location",in: response), let next = URL(string: location,relativeTo: finalURL)?.absoluteURL else { return response }

@@ -53,7 +53,10 @@ private struct NativeDownloadSite {
     @Published var state: SessionState?
     @Published private(set) var downloadScope: SessionScope?
     @Published private(set) var exAvailable = false
-    @Published var preparationError: String?
+    @Published var preparationError: String? {
+        didSet { offersAccountVerification = false }
+    }
+    private(set) var offersAccountVerification = false
     @Published var preferencesError: String?
     @Published var preparing = false
     @Published var profileSwitching=false
@@ -67,6 +70,7 @@ private struct NativeDownloadSite {
     private var bootstrapped=false
     private var listener: Task<Void, Never>?
     private var loading: Task<Void, Never>?
+    private var renewal: Task<Void, Never>?
     init(sessions: SessionManager, storageLayout: StorageLayout = .production) {
         self.sessions = sessions
         self.storageLayout = storageLayout
@@ -82,6 +86,7 @@ private struct NativeDownloadSite {
     func enterStorageMaintenance() async {
         guard canEnterStorageMaintenance, let services, let storage = services.storage else { return }
         storagePhase = .stopping
+        renewal?.cancel(); renewal = nil
         storage.lease.revoke()
         BackgroundDownloads.shared.parkForMaintenance()
         retiringServices = services
@@ -113,6 +118,7 @@ private struct NativeDownloadSite {
     func retryStorageStop() async {
         guard case .stopFailed = storagePhase else { return }
         storagePhase = .stopping
+        renewal?.cancel(); renewal = nil
         await closeRetiringStorage()
     }
 
@@ -292,6 +298,58 @@ private struct NativeDownloadSite {
         }
     }
 
+    private enum RestoreCheck { case settled, renew, failed }
+
+    private func verifyRestoredAccount(_ snapshot: SessionSnapshot) async throws -> RestoreCheck {
+        guard snapshot.activeProfile != nil, snapshot.cookieCount > 0, snapshot.status != .authenticated else {
+            return .settled
+        }
+        try Task.checkCancellation()
+        do {
+            let transport = bootstrapped ? nil : services?.client.transport as? URLSessionTransport
+            let plan: LibrarySessionPlan
+            if bootstrapped { plan = .verify }
+            else { plan = try await sessions.prepareLibrarySession(snapshot) }
+            if plan == .reuse { return .settled }
+            if plan == .renew, snapshot.state.scope.storage.site == .eh,
+               let source = try? LibrarySourcePreferences().load(scope: snapshot.state.scope.storage),
+               source != .watched {
+                // Live public lists may proceed. No protected cache, account action
+                // or download permission is derived from an overdue verification.
+                return .renew
+            }
+            // EX and watched lists require a positive authorization before publication.
+            try await sessions.verifyAccountSession(ifCurrent: snapshot, reusing: transport, renewing: plan == .renew)
+            return .settled
+        } catch is CancellationError { throw CancellationError() }
+        catch { return .failed }
+    }
+
+    private func renewInBackground(_ snapshot: SessionSnapshot, storage: LibraryStorage) {
+        renewal?.cancel()
+        let transport = services?.client.transport as? URLSessionTransport
+        renewal = Task(priority: .utility) { [weak self, sessions] in
+            guard !Task.isCancelled, storage.lease.isActive else { return }
+            do {
+                try await sessions.verifyAccountSession(ifCurrent: snapshot, reusing: transport, renewing: true)
+            } catch is CancellationError { return }
+            catch AppError.staleSession { return }
+            catch {
+                // Do not turn a temporary transport failure into a logout or
+                // extend the proof. Reuse the existing explicit retry path.
+                guard let self, !Task.isCancelled, storage.lease.isActive,
+                      self.services?.storage === storage, self.state?.scope == snapshot.state.scope,
+                      !self.profileSwitching, self.storagePhase == .running,
+                      let live = try? await sessions.snapshot(), live.state.scope == snapshot.state.scope,
+                      live.status == .needsVerification, !Task.isCancelled,
+                      self.services?.storage === storage, !self.profileSwitching else { return }
+                if self.feed?.items.isEmpty != false && self.feed?.initialLoading != true {
+                    self.preparationError = "暂时无法验证账号，请检查网络后重试。也可在设置中打开当前账号。"
+                }
+            }
+        }
+    }
+
     private func prepare(resuming: Bool = false) async {
         guard !preparing, storagePhase == .running || resuming else { return }
         guard NativeProtectedStorage.isAvailable else {
@@ -300,6 +358,8 @@ private struct NativeDownloadSite {
         }
         preparing = true; preparationError = nil
         do {
+            // Keychain restore is local. Keep its result private until recovery has a live lease.
+            async let restored: Void = sessions.restore()
             let generation: BackgroundDownloadRecovery.Generation
             do {
                 generation = try await downloadRecovery.prepare(protectedStorageAvailable: true, resuming: resuming)
@@ -323,10 +383,13 @@ private struct NativeDownloadSite {
                     archiveImageValidator: { try DownloadImageValidation.validate($0) })
             }
             guard let services, let storage = services.storage, storage === generation.storage else { throw AppError.invalidInput }
-            try await sessions.restore()
+            try await restored
             let snapshot = try await sessions.snapshot()
             let layout = storage.layout
             let lease = storage.lease
+            try lease.check()
+            try Task.checkCancellation()
+            async let verification = verifyRestoredAccount(snapshot)
             if readerPipeline == nil {
                 readerPipeline = ImagePipeline(resolver: services.images, sessions: sessions, cacheRoot: layout.readerImages,
                     local: StoredReaderFiles(database: services.database, root: layout.downloads, storageLease: lease, publicRoot: storage.publicDownloads),
@@ -372,8 +435,10 @@ private struct NativeDownloadSite {
             if !bootstrapped {
                 LocalRulesCatalog.shared.use(storage)
                 TranslationSettingsModel.shared.use(storage)
+                async let rules: Void = LocalRulesCatalog.shared.load(snapshot.state.scope.storage.accountID)
                 // Category badges need the installed dictionary before the first list frame.
                 await TranslationSettingsModel.shared.prepare()
+                await rules
                 try Task.checkCancellation()
                 try storage.lease.check()
             }
@@ -381,6 +446,12 @@ private struct NativeDownloadSite {
                 sources = LibrarySourcesViewModel(repository: services.galleries, preferences: LibrarySourcePreferences(),
                     filterPreferences: SearchFilterPreferences(domain: .library), hasActiveTagRules: { account in
                         LocalRuleEvaluator.requiresCompleteTags(LocalRulesCatalog.shared.rules(account), account: account)
+                    }, previewAllowed: { rows, account in
+                        let catalog = LocalRulesCatalog.shared
+                        guard let rules = catalog.snapshots[account], catalog.errors[account] == nil,
+                              !catalog.busy.contains(account) else { return false }
+                        let hidden = LocalRuleEvaluator.hiddenKeys(in: rows, rules: rules, account: account)
+                        return rows.contains { !hidden.contains($0.reference.key) }
                     }, galleryTitleStyle: { PreferencesStore.shared.value.galleryTitleStyle })
             }
             if search == nil {
@@ -390,14 +461,13 @@ private struct NativeDownloadSite {
             await applyDownloadConcurrency()
             // Publish only the settled scope. An intermediate restored scope lets a
             // cold-start tap push a folder which verification immediately invalidates.
-            var verificationFailed=false
-            if snapshot.activeProfile != nil && snapshot.cookieCount > 0 && snapshot.status != .authenticated {
-                do { try await sessions.verifyAccountSession() }
-                catch is CancellationError { throw CancellationError() }
-                catch { verificationFailed=true }
-            }
-            apply(try await sessions.snapshot())
-            if verificationFailed, preparationError == nil {
+            let check = try await verification
+            let settled = try await sessions.snapshot()
+            try Task.checkCancellation()
+            try lease.check()
+            guard services.storage === generation.storage, !profileSwitching else { throw CancellationError() }
+            apply(settled)
+            if check == .failed, preparationError == nil {
                 preparationError = "暂时无法验证账号，请检查网络后重试。也可在设置中打开当前账号。"
             }
             // A failed online check must still publish the current local owner,
@@ -408,6 +478,9 @@ private struct NativeDownloadSite {
             storagePhase = .running
             preparing = false
             observe()
+            if check == .renew, settled.state.scope == snapshot.state.scope, preparationError == nil {
+                renewInBackground(settled, storage: storage)
+            }
             Task { await AppLog.shared.record(.libraryOpened) }
             Task(priority: .utility) { await applyCachePreferences() }
             if preparationError == nil { await loadSources() }
@@ -490,6 +563,8 @@ private struct NativeDownloadSite {
         } else if [.expired, .rejected, .exDenied, .storageUnavailable].contains(snapshot.status) {
             sources?.reset(); search?.resetForScopeChange()
             preparationError = "请在「设置 → 当前账号」验证会话或重新登录。"
+            offersAccountVerification = snapshot.activeProfile != nil && snapshot.cookieCount > 0 &&
+                (snapshot.status == .expired || snapshot.status == .rejected)
         } else if snapshot.state.scope.storage.site == .ex && snapshot.status != .authenticated {
             sources?.reset(); search?.resetForScopeChange()
             preparationError = "EX 尚未验证，请在「设置 → 当前账号」查看访问状态。"
@@ -525,6 +600,7 @@ private struct NativeDownloadSite {
         sources?.current.suspend()
     }
     func suspendForProfileSwitch() async {
+        renewal?.cancel(); renewal = nil
         profileSwitching=true;preparing=true;loading?.cancel()
         downloadScope = nil
         sources?.reset();search?.resetForScopeChange()
@@ -586,6 +662,7 @@ struct OnlineLibraryView: View {
                 LocalOnlyContentView()
             } else if let error = model.preparationError {
                 NativeStateView(title: "暂时无法浏览", message: error, symbol: "person.crop.circle.badge.exclamationmark",
+                    actionTitle: model.offersAccountVerification ? "重新验证" : "重试",
                     action: { Task { await refresh() } })
             } else if let sources = model.sources, let scope = model.state?.scope {
                 LibrarySourceContent(model: model, sources: sources, scope: scope, mainScroll: mainScroll,
@@ -885,7 +962,7 @@ struct OnlineFeedView: View {
                 GeometryReader { geometry in
                     LibraryFeedTable(actions: libraryActions, safeAreaInsets: geometry.safeAreaInsets,
                         rows: rows, presentation: presentation, galleryViewport: galleryViewport,
-                        currentRows: currentLibraryRows,
+                        feed: feed, currentRows: currentLibraryRows,
                         ownsSource: ownsSource, enabled: refreshFeedbackEnabled,
                         canRefresh: { !feed.initialLoading && !feed.refreshing },
                         refresh: { await refresh() }, render: { AnyView(libraryRow($0)) },
@@ -1126,7 +1203,7 @@ struct OnlineFeedView: View {
                 })
             }
         }
-        if feed.hasLoaded {
+        if feed.hasLoaded && !feed.showingSnapshot {
             rows.append(.init(id: .footer, value: .footer(paginationRow(lastPageHidden: lastPageHidden))))
         }
         return rows

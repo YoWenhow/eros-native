@@ -20,7 +20,9 @@ actor FakeTransport: HTTPTransport {
         guard !responses.isEmpty else { throw AppError.invalidInput };return try responses.removeFirst().get()
     }
 }
-actor TestCredentials: RequestCredentials {
+actor TestCredentials: RequestCredentials, SiteLoginObserver {
+    var signInRequests = 0
+    func loginRequired(at url: URL, scope: SessionScope, sentCookie: String) { signInRequests += 1 }
     var active: Set<UUID> = []
     private var cancellations: [UUID: @Sendable () -> Void] = [:]
     var responseCount = 0
@@ -771,5 +773,122 @@ final class NetworkingTests: XCTestCase {
         do { _ = try await transport.send(request: request()); XCTFail() } catch AppError.accessDenied {} catch { XCTFail() }
         XCTAssertEqual(StubProtocol.state.captured().count, 1)
         let remaining = await credentials.active; XCTAssertTrue(remaining.isEmpty)
+    }
+}
+
+extension NetworkingTests {
+    func testStartupPoolSeparatesVerificationFromBrowsingAndRetainsTimeouts() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let active = TestCredentials(), staged = TestCredentials()
+        let transport = URLSessionTransport(policy: policy, configuration: config, credentials: active)
+        let verification = transport.startupVerification(using: staged)
+        let reply: WireState.Reply = (200, ["Content-Type": "text/html"], Data("<html>ok</html>".utf8))
+        StubProtocol.state.reset([reply, reply])
+        _ = try await verification.send(request: request(url: "https://eh.example.invalid/uconfig.php"))
+        let stagedCount = await staged.responseCount, before = await active.responseCount
+        XCTAssertEqual(stagedCount, 1)
+        XCTAssertEqual(before, 0)
+        _ = try await transport.send(request: request())
+        let after = await active.responseCount
+        XCTAssertEqual(after, 1)
+        let captured = StubProtocol.state.captured()
+        XCTAssertEqual(captured.first?.timeoutInterval, 8)
+        for disallowed in [request(), request(url: "https://eh.example.invalid/uconfig.php?action=edit")] {
+            do { _ = try await verification.send(request: disallowed); XCTFail("Unexpected non-startup transport") }
+            catch { XCTAssertEqual(error as? AppError, .accessDenied) }
+        }
+        XCTAssertEqual(StubProtocol.state.captured().count, 2)
+    }
+}
+
+extension NetworkingTests {
+    func testSharedSessionResourceDeadlineEndsStalledRequestAndKeepsNextRequestUsable() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OpenSettingsResponse.self]
+        let delegate = ForegroundResponseDelegate()
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        func receive(_ mode: String) -> BoundedResponseReceiver {
+            let input = request(url: "https://eh.example.invalid/uconfig.php?" + mode)
+            return BoundedResponseReceiver(request: input, maximumBytes: 2_000_000,
+                session: session, wire: URLRequest(url: input.url), delegate: delegate)
+        }
+        do {
+            _ = try await receive("cancel").run(resourceLimit: .milliseconds(50))
+            XCTFail("Stalled response should time out")
+        } catch {
+            XCTAssertEqual(error as? AppError, .transport(code: URLError.timedOut.rawValue))
+        }
+        let result = try await receive("success").run(resourceLimit: .seconds(2))
+        XCTAssertEqual(result.body, Data([1]))
+    }
+}
+
+extension NetworkingTests {
+    func testLibraryNetworkPriorityIsLimitedToTheColdRequestChain() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let transport = URLSessionTransport(policy: policy, configuration: config)
+        let reply: WireState.Reply = (200, ["Content-Type": "text/html"], Data("<html>ok</html>".utf8))
+        StubProtocol.state.reset([reply, reply, reply, reply])
+        let normal = request()
+        _ = try await transport.send(request: normal)
+        try await LibraryRequestPriority.$initialPage.withValue(true) {
+            _ = try await transport.send(request: normal)
+        }
+        _ = try await transport.startupVerification(using: TestCredentials()).send(
+            request: request(url: "https://eh.example.invalid/uconfig.php"))
+        _ = try await transport.send(request: normal)
+        let captured = StubProtocol.state.captured()
+        XCTAssertEqual(captured.map { $0.url?.path }, ["/", "/", "/uconfig.php", "/"])
+        XCTAssertFalse(LibraryRequestPriority.initialPage)
+        #if canImport(Darwin)
+        XCTAssertEqual(captured.map { $0.networkServiceType }, [.default, .responsiveData, .responsiveData, .default])
+        #endif
+    }
+}
+
+extension NetworkingTests {
+    func testOnlyExplicitPageLoginChallengesInvalidateRestoredAuthorization() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let credentials = TestCredentials()
+        let transport = URLSessionTransport(policy: policy, configuration: config, credentials: credentials)
+        StubProtocol.state.reset([(403, [:], Data()), (429, [:], Data()), (200, [:], Data()),
+                                  (401, [:], Data()), (302, ["Location": "/bounce_login.php"], Data())])
+        for count in [0, 0, 0, 1, 2] {
+            _ = try await transport.send(request: request())
+            let actual = await credentials.signInRequests
+            XCTAssertEqual(actual, count)
+        }
+    }
+}
+
+extension NetworkingTests {
+    func testLoginControlsRequireSiteStructureAndTrustedTarget() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let credentials = TestCredentials()
+        let transport = URLSessionTransport(policy: policy, configuration: config, credentials: credentials)
+        let form = "<form action='/bounce_login.php'><input type=password></form>"
+        let link = "<a href='https://forums.example.invalid/index.php?act=Login'>Log In</a>"
+        let navigation = "<div id=nb>\(link)</div>"
+        let examples = [
+            ("<div class=comment>\(link)</div>", "text/html", false, 0),
+            ("<nav><a href='https://other.invalid/bounce_login.php'>Login</a></nav>", "text/html", false, 0),
+            ("<form action='/settings'><input type=password></form>", "text/html", false, 0),
+            ("<p>Log in to comment</p>", "text/html", false, 0),
+            (navigation, "application/json", false, 0),
+            (form, "text/html", true, 0),
+            (form, "text/html", false, 1),
+            (navigation, "text/html; charset=UTF-8", false, 2)
+        ]
+        StubProtocol.state.reset(examples.map { (200, ["Content-Type": $0.1], Data($0.0.utf8)) })
+        for (_, _, image, expected) in examples {
+            _ = try await transport.send(request: request(headers: ["accept": image ? "image/*" : "text/html"]))
+            let count = await credentials.signInRequests
+            XCTAssertEqual(count, expected)
+        }
     }
 }

@@ -40,6 +40,12 @@ public struct GalleryListParser: Sendable {
                 guard navigation.next == nil && navigation.previous == nil else { throw AppError.parseMismatch }
                 return try PagedResult(items: [], context: context, totalCount: .exact(0))
             }
+            // ICU date parsing is expensive to initialize. Keep one private formatter per page.
+            let dates = DateFormatter()
+            dates.locale = Locale(identifier: "en_US_POSIX")
+            dates.timeZone = TimeZone(secondsFromGMT: 0)
+            dates.dateFormat = "yyyy-MM-dd HH:mm"
+            dates.isLenient = false
             if let grid = try doc.select("div.itg.gld").first() {
                 guard try doc.select("table.itg").isEmpty() else { throw AppError.parseMismatch }
                 let cards = try grid.select("div.gl1t").array()
@@ -66,7 +72,7 @@ public struct GalleryListParser: Sendable {
                     let style = try HTMLParsing.attr(card.select(".gl5t .ir[style]").first(), "style")
                     return try GallerySummary(reference: reference, title: title,
                         coverURL: policy.mediaURL(cover, base: response.finalURL), category: category,
-                        pageCount: count, rating: Self.rating(style), listTags: Self.tags(card), postedAt: Self.postedAt(card, selector: ".gl5t [id^=posted], .gl5t > div > div"))
+                        pageCount: count, rating: Self.rating(style), listTags: Self.tags(card), postedAt: Self.postedAt(card, dates: dates, selector: ".gl5t [id^=posted], .gl5t > div > div"))
                 }
                 let navigation = try HTMLParsing.pagination(doc, response: response, context: context, policy: policy)
                 return try PagedResult(items: items, context: context, next: navigation.next, previous: navigation.previous, totalCount: Self.totalCount(doc))
@@ -92,7 +98,7 @@ public struct GalleryListParser: Sendable {
                 let style = try HTMLParsing.attr(row.select("td.gl2c .ir[style]").first(), "style")
                 items.append(try GallerySummary(reference: reference, title: title,
                     coverURL: policy.mediaURL(cover, base: response.finalURL), category: category,
-                    uploader: uploader, pageCount: count, rating: Self.rating(style), listTags: Self.tags(row), postedAt: Self.postedAt(row, selector: "td.gl2c [id^=posted], td.gl2c > div:nth-child(2) > div")))
+                    uploader: uploader, pageCount: count, rating: Self.rating(style), listTags: Self.tags(row), postedAt: Self.postedAt(row, dates: dates, selector: "td.gl2c [id^=posted], td.gl2c > div:nth-child(2) > div")))
             }
             // An empty table without the verified structural marker remains an unknown layout.
             guard !items.isEmpty else { throw AppError.parseMismatch }
@@ -132,23 +138,22 @@ public struct GalleryListParser: Sendable {
         }
         return result.isEmpty ? nil : result
     }
-    private static func postedAt(_ element: Element, selector: String) throws -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        formatter.isLenient = false
+    private static let datePattern = Result { try NSRegularExpression(pattern: #"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$"#) }
+    private static let ratingPattern = Result { try NSRegularExpression(pattern: #"(-?\d+)px\s+(-?\d+)px"#) }
+
+    private static func postedAt(_ element: Element, dates: DateFormatter, selector: String) throws -> Date? {
         for field in try element.select(selector).array() {
             if let text = try HTMLParsing.text(field),
-               let value = try HTMLParsing.capture(text, #"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})$"#),
-               let date = formatter.date(from: value) { return date }
+               let match = try datePattern.get().firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+               let range = Range(match.range(at: 1), in: text),
+               let date = dates.date(from: String(text[range])) { return date }
         }
         return nil
     }
     private static func rating(_ style: String?) throws -> Double? {
-        guard let style, let xText = try HTMLParsing.capture(style, #"(-?\d+)px\s+(-?\d+)px"#),
-              let yText = try HTMLParsing.capture(style, #"(-?\d+)px\s+(-?\d+)px"#, group: 2),
-              let x = Double(xText), let y = Double(yText) else { return nil }
+        guard let style, let match = try ratingPattern.get().firstMatch(in: style, range: NSRange(style.startIndex..., in: style)),
+              let xRange = Range(match.range(at: 1), in: style), let yRange = Range(match.range(at: 2), in: style),
+              let x = Double(style[xRange]), let y = Double(style[yRange]) else { return nil }
         let value = (80 - abs(x)) / 16 - (abs(y) == 21 ? 0.5 : 0)
         return (0...5).contains(value) ? value : nil
     }

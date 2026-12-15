@@ -668,13 +668,14 @@ struct NativeStateView: View {
     let title: String
     let message: String
     let symbol: String
+    var actionTitle: LocalizedStringKey = "重试"
     var action: (() -> Void)? = nil
     var body: some View {
         ContentUnavailableView {
             Label(title,systemImage: symbol)
         } description: { Text(message) } actions: {
             if let action {
-                Button("重试", action: action).buttonStyle(.borderedProminent).appAccentTint()
+                Button(actionTitle, action: action).buttonStyle(.borderedProminent).appAccentTint()
             }
         }
     }

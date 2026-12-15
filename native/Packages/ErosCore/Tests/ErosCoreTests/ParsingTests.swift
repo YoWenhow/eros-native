@@ -241,6 +241,17 @@ final class ParsingTests: XCTestCase {
         let malformed = html.replacingOccurrences(of: "2020-01-01 00:00", with: "unknown date")
         XCTAssertNil(try GalleryListParser(policy: policy).parse(response(f, html: malformed), context: f.context).items.first?.postedAt)
     }
+    func testListMetadataHandlesInvalidRowsBetweenValidUTCValues() throws {
+        let f = try load("list-numeric-first")
+        let rows = ["2024-02-29 12:23", "2023-02-29 00:01", "2020-01-01 00:00"].enumerated().map { i, text in
+            let position = i == 1 ? "broken" : "-16px -21px"
+            return #"<tr><td class="gl1c glcat"><div>Non-H</div></td><td class="gl2c"><div id="posted\#(i)">\#(text)</div><div class="ir" style="background-position:\#(position)"></div></td><td class="gl3c glname"><a href="/g/\#(i + 1)/test/"><div class="glink">Test</div></a></td></tr>"#
+        }
+        let html = #"<html><body><table class="itg"><tbody>"# + rows.joined() + "</tbody></table></body></html>"
+        let items = try GalleryListParser(policy: policy).parse(response(f, html: html), context: f.context).items
+        XCTAssertEqual(items.map { $0.postedAt?.timeIntervalSince1970 }, [1709209380, nil, 1577836800])
+        XCTAssertEqual(items.map(\.rating), [3.5, nil, 3.5])
+    }
     func testThumbnailListDisplayMetadataIsOptional() throws {
         let f = try load("list-thumbnail-captured")
         let items = try GalleryListParser(policy: policy).parse(f.response, context: f.context).items

@@ -29,6 +29,35 @@ public struct ParsingPolicy: Sendable {
         // Parsing grants no permission to forward credentials; CDN allowlisting belongs to transport.
         return url
     }
+    /// Use only positive site login controls. A public gallery, an arbitrary
+    /// password field or a link inside a comment is not evidence of logout.
+    public func hasLoginChallenge(_ response: HTTPResponse, isLogin: (URL) -> Bool) -> Bool {
+        let url = response.finalURL
+        guard response.status == 200, secure(url), url.host == host(for: response.scope.storage.site),
+              HTMLParsing.isHTML(HTMLParsing.mimeType(response)), response.body.count <= 2_000_000 else { return false }
+        // Most foreground pages already have their own parser. Avoid building
+        // another DOM unless the top of the page contains a possible login route.
+        let header = response.body.prefix(32_768)
+        guard header.range(of: Data("bounce_login.php".utf8)) != nil ||
+              header.range(of: Data(forumHost.utf8)) != nil && header.range(of: Data("act=".utf8)) != nil,
+              let html = String(data: response.body, encoding: .utf8) else { return false }
+        do {
+            let doc = try SwiftSoup.parse(html)
+            for link in try doc.select("body > #nb a[href], body > nav a[href]").array() {
+                guard let text = try HTMLParsing.text(link)?.lowercased(),
+                      ["log in", "login", "sign in"].contains(text),
+                      let target = URL(string: try link.attr("href"), relativeTo: url)?.absoluteURL else { continue }
+                if isLogin(target) { return true }
+            }
+            for form in try doc.select("form[action]").array() {
+                guard let target = URL(string: try form.attr("action"), relativeTo: url)?.absoluteURL,
+                      isLogin(target), try !form.select("input[type=password]").isEmpty() else { continue }
+                return true
+            }
+        } catch { return false }
+        return false
+    }
+
     private static let navigationCursorPrefix = "url-v1:"
 
     public func navigationCursor(href: String, base: URL, context: RequestContext) throws -> PageCursor {

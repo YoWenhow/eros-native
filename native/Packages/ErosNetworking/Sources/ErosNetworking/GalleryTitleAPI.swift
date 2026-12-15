@@ -65,11 +65,13 @@ public enum GalleryTitleAPI {
     }
 
     public static func loadPageMetadata(_ references: [GalleryReference], scope: SessionScope,
-                                        client: HTTPClient, includeTitles: Bool, includeTags: Bool) async throws
+                                        client: HTTPClient, includeTitles: Bool, includeTags: Bool,
+                                        observe: (@Sendable (HTTPResponse, URL) -> Void)? = nil) async throws
         -> (titles: [GalleryReference: GallerySourceTitles], unavailable: Set<GalleryReference>,
             tags: [GalleryReference: [TagGroup]]) {
         let reply = try await fetch(references, scope: scope, client: client,
                                     namespace: includeTags ? 1 : nil, retryRateLimits: false)
+        observe?(reply, endpoint(for: scope, parsing: client.classifier.policy.parsing))
         let result = includeTitles ? try GalleryTitleMetadataParser.pageTitles(reply.body, requested: references) : (titles: [:], unavailable: [])
         let tags = includeTags ? try GalleryTitleMetadataParser.completeTags(reply.body, requested: references) : [:]
         return (result.titles, result.unavailable, tags)

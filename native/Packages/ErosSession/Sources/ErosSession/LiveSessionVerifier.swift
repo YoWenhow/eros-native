@@ -102,10 +102,20 @@ actor VerificationCookies: RequestCredentials {
         cookies.removeAll { $0.domain == "exhentai.org" && !["ipb_member_id", "ipb_pass_hash"].contains($0.name) }
     }
 
+    func finishRecovery(original: [SessionCookie], token: SessionCookie?) {
+        cookies = original
+        if let token {
+            cookies.removeAll { $0.domain == "exhentai.org" && $0.name == "igneous" }
+            cookies.append(token)
+        }
+    }
+
     func refreshedIgneous() -> SessionCookie? {
         let ex = URL(string: "https://exhentai.org/uconfig.php")!
         let tokens = cookies.filter { $0.name == "igneous" && $0.matches(ex, now: Date()) }
-        return tokens.count == 1 ? tokens.first : nil
+        guard tokens.count == 1, let token = tokens.first, token.path == "/",
+              !["", "deleted", "mystery"].contains(token.value) else { return nil }
+        return token
     }
 
     func loginPair(site: Site) -> [SessionCookie] {
@@ -130,14 +140,16 @@ public struct LiveSessionVerifier: SessionVerifier {
     private let transport: any HTTPTransport
     private let expected: SessionScope
     private let accountWide: Bool
+    private let recoverMissingIgneous: Bool
 
     init(manager: SessionManager, scope: SessionScope, cookies: [SessionCookie], authorizationScope: SessionScope? = nil,
          transport: (any HTTPTransport)? = nil, accountWide: Bool = false,
-         makeTransport: ((VerificationCookies) -> any HTTPTransport)? = nil) {
+         recoverMissingIgneous: Bool = false, makeTransport: ((VerificationCookies) -> any HTTPTransport)? = nil) {
         expected = scope
         let jar = VerificationCookies(cookies: cookies, manager: manager, expected: authorizationScope ?? scope)
         self.cookies = jar
         self.accountWide = accountWide
+        self.recoverMissingIgneous = recoverMissingIgneous
         self.transport = transport ?? makeTransport?(jar) ?? (accountWide
             ? URLSessionTransport(credentials: jar, requestTimeout: 8, resourceTimeout: 10)
             : URLSessionTransport(credentials: jar))
@@ -157,11 +169,25 @@ public struct LiveSessionVerifier: SessionVerifier {
             try await cookies.shareVerifiedEHLogin()
             let access: ProfileSiteAccess
             do {
-                switch try await read(site: .ex) {
-                case .accepted:
-                    access = await cookies.member(site: .ex) == member ? .verified : .unknown
-                case .loginRequired, .denied: access = .denied
-                case .unknown: access = .unknown
+                if recoverMissingIgneous, await cookies.refreshedIgneous() == nil {
+                    // Never replace the verification jar with the deliberately
+                    // stripped EX refresh jar. Adopt only a confirmed token.
+                    let original = await cookies.snapshot()
+                    do {
+                        let token = try await refreshIgneous(subject: member)
+                        await cookies.finishRecovery(original: original, token: token)
+                        access = .verified
+                    } catch {
+                        await cookies.finishRecovery(original: original, token: nil)
+                        throw error
+                    }
+                } else {
+                    switch try await read(site: .ex) {
+                    case .accepted:
+                        access = await cookies.member(site: .ex) == member ? .verified : .unknown
+                    case .loginRequired, .denied: access = .denied
+                    case .unknown: access = .unknown
+                    }
                 }
             } catch is CancellationError {
                 throw CancellationError()

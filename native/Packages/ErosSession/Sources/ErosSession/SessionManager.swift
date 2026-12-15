@@ -8,6 +8,10 @@ import ErosNetworking
 public enum SessionStatus: String, Codable, Sendable {
     case guest, needsVerification, authenticated, expired, rejected, exDenied, storageUnavailable
 }
+public enum LibrarySessionPlan: Sendable, Equatable {
+    case verify, reuse, renew
+}
+
 public struct SessionSnapshot: Sendable {
     public let state: SessionState
     public let status: SessionStatus
@@ -15,6 +19,7 @@ public struct SessionSnapshot: Sendable {
     public let revision: UInt64
     public let ehAuthenticated: Bool
     public let siteAccess: ProfileAccessEvidence?
+    public let verificationInterval: AccountVerificationInterval
     public let downloadScope: SessionScope
     public let activeProfile: ProfileRecord?
     public let profileCount: Int
@@ -34,7 +39,7 @@ public protocol SessionVerifier: Sendable {
 }
 extension SessionVerifier { public func cookiesAfterVerification() async -> [SessionCookie]? { nil } }
 
-public actor SessionManager: SessionProvider, RequestCredentials {
+public actor SessionManager: SessionProvider, RequestCredentials, SiteLoginObserver {
     public static let guest = ProfileIdentity.guestAccount
     private let store: any CredentialStore
     private var archive = SessionArchive()
@@ -56,6 +61,8 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     private var browsingSiteChanges: UInt64 = 0
     private var opened = false
     private var verificationID:UUID?
+    private var coldRestorePending = false
+    private var expiredIgneousOnRestore = false
     private var offlineVerificationScope: SessionScope?
     private var uncertainProfileCommit=false
     private var profileLoginIntent:(attempt:LoginAttempt,intent:ProfileLoginIntent)?
@@ -122,8 +129,12 @@ public actor SessionManager: SessionProvider, RequestCredentials {
             archive.generation=try scope().advanced().generation
             let originalCookies = archive.cookies
             let now = Date()
+            expiredIgneousOnRestore = archive.cookies.contains {
+                $0.domain == "exhentai.org" && $0.name == "igneous" && $0.expires.map { $0 <= now } == true
+            }
             archive.cookies.removeAll { $0.expires.map { $0 <= now } ?? false }
             if SiteReadSession.identity(originalCookies) != SiteReadSession.identity(archive.cookies) {
+                archive.libraryProof = nil
                 archive.revokePageCacheAuthority(for: archive.account)
             }
             do {try persist(&archive);profileStorage = .current}
@@ -134,6 +145,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 try archive.prepareForSaving();profileStorage = .legacyFallback
             }
             status=archive.cookies.isEmpty ? (archive.account==Self.guest ? .guest : .expired) : .needsVerification
+            coldRestorePending = !legacy && profileStorage == .current
             opened=true;changed()
         } catch {status = .storageUnavailable;throw error}
     }
@@ -220,7 +232,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     public func snapshot() throws -> SessionSnapshot {
         SessionSnapshot(state: try current(), status: browsingStatus,
             cookieCount: archive.cookies.filter { $0.expires.map { $0 > Date() } ?? true }.count,
-            revision: revision, ehAuthenticated: ehAuthenticated, siteAccess: accessEvidence,
+            revision: revision, ehAuthenticated: ehAuthenticated, siteAccess: accessEvidence, verificationInterval: archive.verificationInterval,
             downloadScope: downloadScope(site: .eh), activeProfile: archive.activeProfile,
             profileCount: archive.profiles.count, localOnly: archive.localOnly,
             profileSwitching: preparedProfile != nil, profileStorage: profileStorage)
@@ -372,6 +384,36 @@ public actor SessionManager: SessionProvider, RequestCredentials {
 
     func checkDownloadResponse(scope: SessionScope) throws { _ = try checkDownload(scope) }
 
+    public func loginRequired(at url: URL, scope expected: SessionScope, sentCookie: String) throws {
+        try check(expected)
+        let site = expected.storage.site
+        guard !archive.localOnly, let profile = archive.activeProfile,
+              url.host == SiteConfigurationEndpoint.url(for: site).host,
+              sentCookie == credentialHeader(url: url, site: site),
+              sentCookie.split(separator: ";").contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("ipb_member_id=") })
+        else { return }
+        var next = archive
+        next.generation = try expected.advanced().generation
+        next.libraryProof = nil
+        next.revokePageCacheAuthority(for: next.account)
+        let retainEH = site == .ex && ehAuthenticated
+        next.accessEvidence[profile.id.value.uuidString] = ProfileAccessEvidence(
+            eh: retainEH ? .verified : .unknown, ex: site == .ex ? .denied : .unknown, checkedAt: accessEvidence?.checkedAt ?? Date())
+        if retainEH { next.site = .eh }
+        verificationID = nil
+        cancelRequests()
+        invalidateLogin()
+        do { try persist(&next) }
+        catch {
+            archive = next; accountVerified = false; status = .storageUnavailable; changed()
+            throw error
+        }
+        archive = next
+        accountVerified = retainEH
+        status = retainEH ? .authenticated : .expired
+        changed()
+    }
+
     public func receive(headers: [String: String], url: URL, scope: SessionScope) throws {
         try check(scope)
         let host = scope.storage.site == .eh ? "e-hentai.org" : "exhentai.org"
@@ -401,6 +443,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         let previousLive = archive.cookies.filter { $0.expires.map { $0 > now } ?? true }
         let preservesAuthentication = accountVerified && identity(previousLive) == identity(next.cookies)
         if cacheCredentialsChanged(from: archive.cookies, to: next.cookies, now: now) {
+            next.libraryProof = nil
             next.revokePageCacheAuthority(for: next.account)
         }
         try persist(&next); archive = next
@@ -486,8 +529,12 @@ public actor SessionManager: SessionProvider, RequestCredentials {
     /// Explicit trusted-store snapshot for the app-owned WebKit adapter; never log or export.
     public func webCookies(scope: SessionScope) throws -> [SessionCookie] { try check(scope); return archive.localOnly ? [] : archive.cookies }
     public func verify(using verifier: any SessionVerifier) async throws {
+        try await verify(using: verifier, renewing: false)
+    }
+
+    func verify(using verifier: any SessionVerifier, renewing: Bool) async throws {
         do {
-            let status = try await verifySession(using: verifier)
+            let status = try await verifySession(using: verifier, renewing: renewing)
             let outcome: AppOperationOutcome = switch status {
             case .authenticated: .succeeded
             case .expired: .failed(.init("SESSION_EXPIRED"))
@@ -503,19 +550,32 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         }
     }
 
-    private func verifySession(using verifier: any SessionVerifier) async throws -> SessionStatus {
+    private func verifySession(using verifier: any SessionVerifier, renewing: Bool) async throws -> SessionStatus {
         guard preparedProfile?.committed != false else{throw ProfileError.busy}
+        coldRestorePending = false
         let verification=UUID();verificationID=verification
         defer{if verificationID==verification{verificationID=nil}}
         let expected = try current().scope
         let expectedRevision = revision
+        let original = archive
+        let originalStatus = status
+        func stillCurrent() -> Bool {
+            guard verificationID == verification else { return false }
+            if expectedRevision == revision { return true }
+            // The live list can set a preference cookie while renewal is waiting.
+            // It cannot transfer verification to another profile, site or login.
+            return renewing && status == originalStatus && preparedProfile == nil &&
+                !archive.localOnly && archive.activeProfileID == original.activeProfileID &&
+                archive.libraryProof != nil && archive.libraryProof == original.libraryProof &&
+                SiteReadSession.identity(archive.cookies) == SiteReadSession.identity(original.cookies)
+        }
         let result: SessionVerification
         do {
             result = try await verifier.verify(scope: expected)
         } catch {
             try Task.checkCancellation()
             try check(expected)
-            guard expectedRevision == revision, verificationID == verification else { throw AppError.staleSession }
+            guard stillCurrent() else { throw AppError.staleSession }
             let offlineScope = status == .needsVerification && (error as? AppError)?.isConnectionUnavailable == true
                 ? expected : nil
             if offlineVerificationScope != offlineScope {
@@ -527,9 +587,22 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         let updatedCookies = await verifier.cookiesAfterVerification()
         try Task.checkCancellation()
         try check(expected)
-        guard expectedRevision == revision,verificationID==verification else { throw AppError.staleSession }
+        guard stillCurrent() else { throw AppError.staleSession }
         var next = archive
-        if let updatedCookies { next.cookies = updatedCookies }
+        if let updatedCookies {
+            if expectedRevision == revision {
+                next.cookies = updatedCookies
+            } else {
+                // Preserve newer live changes. Only adopt deltas whose original
+                // value still matches, including explicit server deletions.
+                let old = Dictionary(uniqueKeysWithValues: original.cookies.map { ($0.key, $0) })
+                let live = Dictionary(uniqueKeysWithValues: archive.cookies.map { ($0.key, $0) })
+                let updates = Dictionary(updatedCookies.map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
+                let keys = Set(old.keys).union(updates.keys).filter { old[$0] != updates[$0] && old[$0] == live[$0] }
+                next.cookies.removeAll { keys.contains($0.key) }
+                next.cookies += updatedCookies.filter { keys.contains($0.key) }
+            }
+        }
         next.generation = try expected.advanced().generation
         let newStatus: SessionStatus
         let verifiedEH: Bool
@@ -541,6 +614,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
                 // Verification is not an account-switch command. Preserve the
                 // binding and original cookies; deny online use on mismatch.
                 var retained=archive;retained.generation=next.generation
+                retained.libraryProof = nil
                 retained.revokePageCacheAuthority(for: retained.account)
                 cancelRequests();invalidateLogin()
                 do {try persist(&retained);archive=retained;status = .rejected}
@@ -569,18 +643,26 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         case .exDenied: newStatus = .exDenied; verifiedEH = false
         case .unknown: newStatus = .needsVerification; verifiedEH = false
         }
+        if case .verifiedAccount = result {
+            next.libraryProof = next.libraryBinding(at: Date())
+        } else {
+            next.libraryProof = nil
+        }
         let previousAccess = archive.activeProfileID.flatMap { archive.accessEvidence[$0.value.uuidString] }
         let verifiedAccess = next.activeProfileID.flatMap { next.accessEvidence[$0.value.uuidString] }
-        if newStatus != .authenticated || next.account != archive.account ||
-            previousAccess?.eh != verifiedAccess?.eh || previousAccess?.ex != verifiedAccess?.ex ||
-            cacheCredentialsChanged(from: archive.cookies, to: next.cookies) {
-            next.revokePageCacheAuthority(for: next.account)
-        }
+        let sameAccess = newStatus == .authenticated && next.account == archive.account &&
+            previousAccess?.eh == verifiedAccess?.eh && previousAccess?.ex == verifiedAccess?.ex &&
+            !cacheCredentialsChanged(from: archive.cookies, to: next.cookies)
+        if !sameAccess { next.revokePageCacheAuthority(for: next.account) }
+        let keepRequests = renewing && sameAccess && next.site == archive.site &&
+            next.activeProfileID == archive.activeProfileID && next.libraryProof != nil && archive.libraryProof != nil
+        if keepRequests { next.generation = archive.generation }
         do { try persist(&next) } catch {
             cancelRequests(); archive.generation = next.generation; status = .storageUnavailable; accountVerified = false; changed()
             throw error
         }
-        cancelRequests(); archive = next; status = newStatus; accountVerified = verifiedEH
+        if !keepRequests { cancelRequests() }
+        archive = next; status = newStatus; accountVerified = verifiedEH
         changed()
         return newStatus
     }
@@ -588,6 +670,87 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         let verifier = LiveSessionVerifier(manager: self, scope: try current().scope, cookies: archive.cookies)
         try await verify(using: verifier)
     }
+    /// Called once from the foreground after protected storage and its lease are ready.
+    /// restore() alone never authorizes a background wake or a profile transition.
+    public func prepareLibrarySession(_ snapshot: SessionSnapshot) throws -> LibrarySessionPlan {
+        try prepareLibrarySession(snapshot, now: Date())
+    }
+
+    func prepareLibrarySession(_ snapshot: SessionSnapshot, now: Date) throws -> LibrarySessionPlan {
+        try Task.checkCancellation()
+        try check(snapshot.state.scope)
+        guard revision == snapshot.revision else { throw AppError.staleSession }
+        guard coldRestorePending else { return .verify }
+        coldRestorePending = false
+        guard profileStorage == .current, status == .needsVerification, preparedProfile == nil,
+              verificationID == nil, pendingLogin == nil, !uncertainProfileCommit,
+              let proof = archive.libraryProof, proof == archive.libraryBinding(at: now),
+              let checkedAt = accessEvidence?.checkedAt, checkedAt <= now else { return .verify }
+        if archive.site == .ex && !hasLiveIgneous(at: now) { return .verify }
+        let interval = archive.verificationInterval
+        if interval == .everyLaunch { return .verify }
+        if interval != .disabled, now.timeIntervalSince(checkedAt) >= TimeInterval(interval.rawValue * 60) {
+            return .renew
+        }
+        status = .authenticated
+        accountVerified = true
+        changed()
+        return .reuse
+    }
+
+    private func hasLiveIgneous(at now: Date) -> Bool {
+        archive.cookies.contains {
+            $0.domain == "exhentai.org" && $0.name == "igneous" && $0.path == "/" &&
+            $0.matches(SiteConfigurationEndpoint.url(for: .ex), now: now) &&
+            !["", "mystery", "deleted"].contains($0.value)
+        }
+    }
+
+    /// A foreground restore may overlap independent storage and dictionary work.
+    public func verifyAccountSession(ifCurrent restored: SessionSnapshot, reusing transport: URLSessionTransport?,
+                                     renewing: Bool = false) async throws {
+        try Task.checkCancellation()
+        try check(restored.state.scope)
+        guard revision == restored.revision || (renewing && canRenew(restored)) else { throw AppError.staleSession }
+        if renewing {
+            guard canRenew(restored), verificationID == nil else { throw AppError.staleSession }
+        }
+        let repair = accessEvidence?.ex == .verified && !archive.localOnly &&
+            (expiredIgneousOnRestore || archive.site == .ex) && !hasLiveIgneous(at: Date())
+        let verifier = LiveSessionVerifier(manager: self, scope: restored.state.scope, cookies: archive.cookies,
+            accountWide: true, recoverMissingIgneous: repair,
+            makeTransport: repair ? nil : transport.map { shared in { shared.startupVerification(using: $0) } })
+        try await verify(using: verifier, renewing: renewing)
+        expiredIgneousOnRestore = false
+    }
+
+    private func canRenew(_ restored: SessionSnapshot) -> Bool {
+        status == .needsVerification && !archive.localOnly && preparedProfile == nil &&
+            archive.activeProfileID == restored.activeProfile?.id && accessEvidence == restored.siteAccess &&
+            archive.libraryProof != nil && archive.libraryProof == archive.libraryBinding(at: Date())
+    }
+
+    /// Manual verification never consults the schedule. Retain in-flight work
+    /// only when the same authenticated session and access survive the check.
+    public func verifyAccountNow(scope: SessionScope) async throws -> SessionSnapshot {
+        let repair = accessEvidence?.ex == .verified && !archive.localOnly && !hasLiveIgneous(at: Date())
+        let verifier = LiveSessionVerifier(manager: self, scope: scope, cookies: archive.cookies,
+            accountWide: true, recoverMissingIgneous: repair)
+        return try await verifyAccountNow(scope: scope, using: verifier)
+    }
+
+    func verifyAccountNow(scope: SessionScope, using verifier: any SessionVerifier) async throws -> SessionSnapshot {
+        try Task.checkCancellation()
+        try ensureProfileIdle()
+        try check(scope)
+        guard let id = archive.activeProfileID else { throw AppError.authenticationRequired }
+        guard verificationID == nil, pendingLogin == nil else { throw ProfileError.busy }
+        try await verify(using: verifier, renewing: status == .authenticated && ehAuthenticated)
+        let checked = try snapshot()
+        guard id == checked.activeProfile?.id else { throw AppError.staleSession }
+        return checked
+    }
+
     public func verifyAccountSession() async throws {
         let verifier = LiveSessionVerifier(manager: self, scope: try current().scope, cookies: archive.cookies,
             accountWide: true)
@@ -772,7 +935,10 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         var next = archive
         next.cookies.removeAll { $0.name == "igneous" && $0.domain == "exhentai.org" }
         next.cookies.append(igneous)
-        next.recordAccess(status: .verifiedAccount(subject: subject, ex: .verified), site: next.site)
+        // A token refresh proves EX only. Do not renew the EH verification clock.
+        next.accessEvidence[profile.id.value.uuidString] = ProfileAccessEvidence(eh: .verified, ex: .verified,
+            checkedAt: accessEvidence?.checkedAt ?? Date())
+        next.libraryProof = archive.libraryProof == nil ? nil : next.libraryBinding(at: Date())
         next.revokePageCacheAuthority(for: next.account)
         try persist(&next); archive = next; changed()
     }
@@ -781,6 +947,18 @@ public actor SessionManager: SessionProvider, RequestCredentials {
         try reportProfileChange("saveEHDetailPreference") {
             try persistEHDetailPreference(enabled, scope: scope)
         }
+    }
+
+    public func setVerificationInterval(_ interval: AccountVerificationInterval, scope: SessionScope) throws {
+        try ensureProfileIdle()
+        try check(scope)
+        guard let profile = archive.activeProfile else { throw AppError.authenticationRequired }
+        guard archive.verificationInterval != interval else { return }
+        var next = archive
+        next.verificationMinutes[profile.id.value.uuidString] = interval == .daily ? nil : interval.rawValue
+        try persist(&next)
+        archive = next
+        changed()
     }
 
     private func persistEHDetailPreference(_ enabled: Bool, scope: SessionScope) throws {
@@ -924,6 +1102,7 @@ public actor SessionManager: SessionProvider, RequestCredentials {
             let id = next.accounts[material.subject] ?? AccountID(UUID())
             next.accounts[material.subject] = id; next.account = id; next.site = site
             next.generation = try scope().advanced().generation; next.cookies = material.cookies
+            next.libraryProof = nil
             next.revokePageCacheAuthority(for: id)
             // Save before replacing live state. Failure leaves the existing account untouched.
             try persist(&next)
@@ -992,6 +1171,7 @@ extension SessionManager {
         guard let record=archive.profiles.first(where:{$0.id==id}) else{throw ProfileError.invalidProfile}
         var next=archive;next.profiles.removeAll{$0.id==id};next.credentials.removeValue(forKey:record.credentialReference.value.uuidString)
         next.accessEvidence.removeValue(forKey:id.value.uuidString)
+        next.verificationMinutes[id.value.uuidString] = nil
         next.revokePageCacheAuthority(for: record.accountID)
         try persist(&next);archive=next;changed()
     }
@@ -1025,6 +1205,7 @@ extension SessionManager {
     func prepareProfileSwitch(_ target:ProfileSwitchTarget) throws -> ProfileSwitchTicket {
         try ensureProfileIdle();let source=try current().scope
         var next=archive
+        next.libraryProof = nil
         var targetStatus:SessionStatus = .needsVerification,targetEH=false
         switch target {
         case .stored(let id):
@@ -1044,7 +1225,9 @@ extension SessionManager {
             guard let record=archive.activeProfile,record.id==id else{throw ProfileError.invalidProfile}
             next.revokeActiveCredentials();next.site = .eh
             next.profiles.removeAll{$0.id==id};next.credentials.removeValue(forKey:record.credentialReference.value.uuidString)
-            next.accessEvidence.removeValue(forKey:id.value.uuidString);targetStatus = .guest
+            next.accessEvidence.removeValue(forKey:id.value.uuidString)
+            next.verificationMinutes[id.value.uuidString] = nil
+            targetStatus = .guest
         case .candidate(let projection):
             guard let staged=stagedProfileLogin,staged.candidate==projection,staged.attempt.scope==source,
                   staged.attempt.revision==revision,staged.attempt.sourceProfileID==archive.activeProfileID else{throw AppError.staleSession}
@@ -1059,6 +1242,9 @@ extension SessionManager {
             }
         }
         next.generation=try source.advanced().generation;try next.prepareForSaving()
+        if case .candidate = target, targetStatus == .authenticated {
+            next.libraryProof = next.libraryBinding(at: Date())
+        }
         let ticket=ProfileSwitchTicket(id:UUID(),source:source,sourceProfileID:archive.activeProfileID,targetProfile:next.activeProfile,
             targetAccountID:next.account,lockedScope:SessionScope(storage:source.storage,generation:next.generation))
         // Revoke old callbacks immediately, without committing the new pointer.

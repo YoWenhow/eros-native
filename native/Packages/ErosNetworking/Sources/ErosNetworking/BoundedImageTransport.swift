@@ -91,8 +91,17 @@ final class BoundedResponseReceiver: NSObject, URLSessionDataDelegate, @unchecke
         self.request = request; self.maximumBytes = maximumBytes
         self.connection = .shared(session, wire, delegate); self.submit = nil
     }
-    func run() async throws -> HTTPResponse {
-        try await withCheckedThrowingContinuation { continuation in
+    func run(resourceLimit: Duration? = nil, interactive: Bool = false) async throws -> HTTPResponse {
+        // A shared URLSession has a longer resource timeout than the two startup reads.
+        // Keep their original per-hop bounds, including a server that stops mid-body.
+        let deadline = resourceLimit.map { limit in
+            Task {
+                try await Task.sleep(for: limit)
+                finish(.failure(AppError.transport(code: URLError.timedOut.rawValue)))
+            }
+        }
+        defer { deadline?.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if cancelled { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
             self.continuation = continuation
@@ -110,6 +119,7 @@ final class BoundedResponseReceiver: NSObject, URLSessionDataDelegate, @unchecke
                 self.session = session
             case .shared(let session, let wire, let delegate):
                 task = session.dataTask(with: wire)
+                if interactive { task.priority = URLSessionTask.highPriority }
                 delegate.register(self, for: task)
             }
             self.task = task

@@ -45,28 +45,39 @@ private extension SessionState {
 enum GalleryPageMetadata {
     static func resolve(_ page: PagedResult<GallerySummary>, activeScope: SessionScope, metadataScope: SessionScope,
                         client: HTTPClient, sessions: SessionGuard, includeTitles: Bool,
-                        includeTags: Bool = false) async throws -> PagedResult<GallerySummary> {
-        let requiredTitles = Set(page.items.compactMap { item in
-            includeTitles && item.sourceTitles == nil ? item.reference.onSite(metadataScope.storage.site) : nil
-        })
-        var seen = Set<GalleryReference>()
-        let references = page.items.map { $0.reference.onSite(metadataScope.storage.site) }.filter {
-            (includeTags || requiredTitles.contains($0)) && seen.insert($0).inserted
-        }
-        guard !references.isEmpty else { return page }
+                        includeTags: Bool = false, freshness: LibraryFreshness? = nil) async throws -> PagedResult<GallerySummary> {
+        let prior = freshness?.matchingRows() ?? [:]
+        var requiredTitles = Set<GalleryReference>()
         var titles: [GalleryReference: GallerySourceTitles] = [:]
         var unavailableTitles = Set<GalleryReference>()
         var tags: [GalleryReference: [TagGroup]] = [:]
+        for item in page.items {
+            let key = item.reference.onSite(metadataScope.storage.site)
+            let needsTitle = includeTitles && item.sourceTitles == nil
+            if needsTitle { requiredTitles.insert(key) }
+            guard let saved = prior[item.reference], saved.title == item.title else { continue }
+            if needsTitle { titles[key] = saved.sourceTitles }
+            if includeTags { tags[key] = saved.completeRuleTags }
+        }
+        if !titles.isEmpty || !tags.isEmpty { freshness?.usedPriorFields() }
+        var seen = Set<GalleryReference>()
+        let references = page.items.map { $0.reference.onSite(metadataScope.storage.site) }.filter {
+            ((includeTags && tags[$0] == nil) || (requiredTitles.contains($0) && titles[$0] == nil))
+                && seen.insert($0).inserted
+        }
+        guard !references.isEmpty || !titles.isEmpty || !tags.isEmpty else { return page }
         for start in stride(from: 0, to: references.count, by: GalleryTitleAPI.batchSize) {
             try await sessions.checkNetwork(activeScope)
             let end = min(start + GalleryTitleAPI.batchSize, references.count)
             let request = Array(references[start..<end])
-            let needsTitles = request.contains(where: requiredTitles.contains)
+            let needsTitles = request.contains { requiredTitles.contains($0) && titles[$0] == nil }
             let batch = try await GalleryTitleAPI.loadPageMetadata(request, scope: metadataScope,
-                client: client, includeTitles: needsTitles, includeTags: includeTags)
+                client: client, includeTitles: needsTitles, includeTags: includeTags,
+                observe: { freshness?.observe($0, expected: $1) })
             try await sessions.checkNetwork(activeScope)
             guard !includeTags || !batch.tags.isEmpty else { throw AppError.parseMismatch }
             titles.merge(batch.titles) { existing, _ in existing }
+            if !batch.unavailable.isEmpty { freshness?.restrict(to: nil) }
             unavailableTitles.formUnion(batch.unavailable)
             tags.merge(batch.tags) { existing, _ in existing }
         }
@@ -106,13 +117,89 @@ public actor LiveGalleryRepository: GalleryRepository {
             policy: metadataPolicy)
     }
     public func list(request: GalleryListRequest) async throws -> PagedResult<GallerySummary> {
+        try await fetchList(request, freshness: nil)
+    }
+
+    func invalidateLibrary(account: AccountID) async {
+        await pageCache?.invalidateLibrary(account: account)
+    }
+
+    /// Explicitly entered only by library feeds, never inferred from an empty search.
+    func libraryFirstPage(_ request: GalleryListRequest,
+                          preview: (@MainActor @Sendable (LibrarySnapshot, PageCache.Ticket) -> Void)?) async throws
+        -> PagedResult<GallerySummary> {
+        let scope = request.context.scope
+        let state = try await sessions.checkNetwork(scope)
+        guard request.cursor == nil, request.imageSearch == nil, request.position == nil, request.query.terms.isEmpty,
+              request.query.source != .watched || state.authentication == .authenticated else {
+            return try await list(request: request)
+        }
+        var wire = request
+        if case .toplist = request.query.source, scope.storage.site == .ex {
+            let eh = SessionScope(storage: StorageScope(accountID: scope.storage.accountID, site: .eh),
+                                  generation: scope.generation)
+            wire = try GalleryListRequest(query: request.query, context: RequestContext(scope: eh, queryID: request.context.queryID))
+        }
+        // Only initial restoration has a preview callback. Never promote a manual refresh,
+        // search, background download or a later page, even when its URL is identical.
+        func fetch(_ freshness: LibraryFreshness?) async throws -> PagedResult<GallerySummary> {
+            try await LibraryRequestPriority.$initialPage.withValue(preview != nil) {
+                try await self.fetchList(request, freshness: freshness)
+            }
+        }
+        let url = try builder.list(wire).url
+        let identity = [url.absoluteString, String(request.prefersJapaneseTitles),
+                        String(request.requiresRankingRuleTags)].joined(separator: "\0")
+        guard let pageCache, let key = PageCache.Key(library: state, identity: identity) else {
+            return try await fetch(nil)
+        }
+        let ticket = await pageCache.begin(key)
+        let freshness = LibraryFreshness()
+        let read = preview.map { publish in
+            Task { [sessions] in
+                guard let snapshot = await pageCache.librarySnapshot(ticket, state: state,
+                    japanese: request.prefersJapaneseTitles, completeTags: request.requiresRankingRuleTags),
+                    (try? await sessions.checkNetwork(scope)) == state, ticket.valid, !Task.isCancelled else { return }
+                freshness.offer(snapshot, ticket: ticket)
+                await MainActor.run {
+                    guard !Task.isCancelled, ticket.valid, snapshot.expires > Date() else { return }
+                    publish(snapshot, ticket)
+                }
+            }
+        }
+        defer { read?.cancel() }
+        do {
+            guard try await sessions.checkNetwork(scope) == state else { throw AppError.staleSession }
+            let page = try await fetch(freshness)
+            read?.cancel()
+            guard try await sessions.checkNetwork(scope) == state else { throw AppError.staleSession }
+            if let expires = freshness.expires, expires > Date(), !page.items.isEmpty {
+                let snapshot = LibrarySnapshot(key: key, items: page.items, expires: expires)
+                if snapshot.accepts(key, scope: scope, now: Date(), japanese: request.prefersJapaneseTitles,
+                                    completeTags: request.requiresRankingRuleTags) {
+                    await pageCache.save(snapshot, ticket: ticket)
+                } else { await pageCache.discard(key, ticket: ticket) }
+            } else { await pageCache.discard(key, ticket: ticket) }
+            guard try await sessions.checkNetwork(scope) == state else { throw AppError.staleSession }
+            return page
+        } catch {
+            read?.cancel()
+            if freshness.expires == nil || (error as? AppError)?.invalidatesLibrary == true {
+                await pageCache.discard(key, ticket: ticket)
+            } else { _ = await pageCache.finish(ticket) }
+            throw error
+        }
+    }
+
+    private func fetchList(_ request: GalleryListRequest, freshness: LibraryFreshness?) async throws -> PagedResult<GallerySummary> {
         try await sessions.checkNetwork(request.context.scope)
         let page: PagedResult<GallerySummary>
         if request.context.scope.storage.site == .ex, case .toplist(let period) = request.query.source {
-            page = try await publicToplist(request, period: period)
+            page = try await publicToplist(request, period: period, freshness: freshness)
         } else {
             let http = try builder.list(request)
             let response = try await client.send(http, expecting: .html)
+            freshness?.observe(response, expected: http.url)
             try await sessions.checkNetwork(request.context.scope)
             if request.imageSearch != nil, response.finalURL != http.url,
                !ImageSearchEndpoint.isCanonicalResultRedirect(from: http.url, to: response.finalURL,
@@ -130,14 +217,14 @@ public actor LiveGalleryRepository: GalleryRepository {
                                            generation: activeScope.generation)
             return try await GalleryPageMetadata.resolve(page, activeScope: activeScope, metadataScope: publicScope,
                 client: rankingMetadataClient, sessions: sessions, includeTitles: request.prefersJapaneseTitles,
-                includeTags: request.requiresRankingRuleTags)
+                includeTags: request.requiresRankingRuleTags, freshness: freshness)
         }
         guard request.prefersJapaneseTitles else { return page }
         return try await GalleryPageMetadata.resolve(page, activeScope: activeScope, metadataScope: activeScope,
-            client: unavailableMetadataClient ?? client, sessions: sessions, includeTitles: true)
+            client: unavailableMetadataClient ?? client, sessions: sessions, includeTitles: true, freshness: freshness)
     }
 
-    private func publicToplist(_ request: GalleryListRequest, period: String) async throws -> PagedResult<GallerySummary> {
+    private func publicToplist(_ request: GalleryListRequest, period: String, freshness: LibraryFreshness?) async throws -> PagedResult<GallerySummary> {
         let active = request.context
         let transportScope = SessionScope(storage: StorageScope(accountID: active.scope.storage.accountID, site: .eh), generation: active.scope.generation)
         let transportContext = RequestContext(scope: transportScope, queryID: active.queryID)
@@ -152,6 +239,7 @@ public actor LiveGalleryRepository: GalleryRepository {
         let http = try builder.list(GalleryListRequest(query: GalleryQuery(source: .toplist(period: period)), context: transportContext, cursor: cursor))
         try validatePublicToplistURL(http.url, period: period)
         let response = try await publicToplistClient.send(http, expecting: .html, retryRateLimits: false)
+        freshness?.observe(response, expected: http.url)
         try await sessions.checkNetwork(active.scope)
         try validatePublicToplistURL(response.finalURL, period: period)
         let page = try GalleryListParser(policy: builder.policy.parsing).parse(response, context: transportContext)

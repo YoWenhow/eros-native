@@ -126,6 +126,19 @@ enum GalleryFeedPresentation: Equatable {
         }
     }
 
+    var restoringDetail: Bool { returnFrames != nil }
+
+    func preservePosition(in presentation: GalleryFeedPresentation, before: [GalleryKey], after: [GalleryKey]) {
+        guard restore == nil, before != after,
+              let anchor = visibleAnchor(in: presentation, requiresScroll: true),
+              let index = before.firstIndex(of: anchor.key) else { return }
+        let survivors = Set(after)
+        guard let nearest = before.indices.filter({ survivors.contains(before[$0]) })
+            .min(by: { abs($0 - index) < abs($1 - index) }) else { return }
+        restore = Restore(key: before[nearest], fraction: -anchor.distance / anchor.frame.height,
+                          presentation: presentation)
+    }
+
     private func visibleAnchor(in presentation: GalleryFeedPresentation, requiresScroll: Bool,
                                excluding excluded: GalleryKey? = nil) -> VisibleAnchor? {
         markers = markers.filter { $0.value.view != nil }
@@ -292,6 +305,7 @@ struct LibraryFeedTable: UIViewControllerRepresentable {
     let rows: [LibraryFeedRow]
     let presentation: GalleryFeedPresentation
     let galleryViewport: GalleryFeedViewport
+    let feed: LibraryViewModel
     let currentRows: @MainActor () -> [LibraryFeedRow]
     let ownsSource: @MainActor () -> Bool
     let enabled: Bool
@@ -394,6 +408,7 @@ private struct LibraryFeedHostedRow: View {
         if let id = navigationViewport?.id { restoreNavigationViewportIfVisible(id: id) }
         restoreGalleryViewport()
         scheduleRuleReadback()
+        retryReplacement()
     }
 
     func applyRulesAfterDetailReturn(_ readback: @escaping @MainActor () -> Void) {
@@ -412,6 +427,7 @@ private struct LibraryFeedHostedRow: View {
                   owner.navigationController?.topViewController === owner, self.viewIfLoaded?.window != nil else { return }
             self.pendingRuleReadback = nil
             readback()
+            self.retryReplacement()
         }
     }
 
@@ -460,6 +476,7 @@ private struct LibraryFeedHostedRow: View {
             self.maintainNavigationViewport()
             self.navigationViewport = nil
             self.scheduleRuleReadback()
+            self.retryReplacement()
             #if DEBUG
             NativeUITrace.shared.event("library.viewport.restore", ["top": self.table.adjustedContentInset.top,
                 "y": self.table.contentOffset.y])
@@ -633,11 +650,64 @@ private struct LibraryFeedHostedRow: View {
         if needed != additional { additionalSafeAreaInsets = needed }
     }
 
+    private var previewContext: RequestContext?
+    private var previewKeys: [GalleryKey] = []
+    private var pendingReplacement = false
+
+    private func galleryKeys(_ rows: [LibraryFeedRow]) -> [GalleryKey] {
+        rows.flatMap { row -> [GalleryKey] in
+            switch row.value {
+            case .gallery(let summary, _, _, _): [summary.reference.key]
+            case .mosaic(let items, _, _, _, _): items.map(\.reference.key)
+            default: []
+            }
+        }
+    }
+
+    private func retryReplacement() {
+        guard pendingReplacement else { return }
+        pendingReplacement = false
+        applyRows()
+    }
+
+    private func prepareReplacement(_ rows: [LibraryFeedRow], input: LibraryFeedTable) -> Bool {
+        let feed = input.feed
+        if feed.showingSnapshot {
+            previewContext = feed.context
+            previewKeys = galleryKeys(rows)
+            return true
+        }
+        guard let previewContext else { return true }
+        if previewContext == feed.context, feed.pagesLoaded == 1 {
+            guard isAvailable, navigationViewport == nil, pendingRuleReadback == nil,
+                  !table.isTracking, !table.isDragging, !table.isDecelerating, !table.isScrollAnimating,
+                  navigationScrollOwner?.transitionCoordinator == nil, !input.galleryViewport.restoringDetail
+            else {
+                pendingReplacement = true
+                if isAvailable && navigationViewport == nil && !table.isDragging && !table.isDecelerating {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.retryReplacement() }
+                }
+                return false
+            }
+            input.galleryViewport.preservePosition(in: input.presentation, before: previewKeys, after: galleryKeys(rows))
+        }
+        self.previewContext = nil
+        previewKeys = []
+        pendingReplacement = false
+        return true
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { retryReplacement() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { retryReplacement() }
+
     private func applyRows(_ observed: [LibraryFeedRow]? = nil) {
         guard cycle.phase == .idle, returningControl == nil, !control.isRefreshing,
               ownsCurrentSource, let input, !rowSnapshot.isApplying else { return }
         let rows = observed ?? input.currentRows()
-        guard let changed = rowSnapshot.begin(rows) else { return }
+        guard prepareReplacement(rows, input: input), let changed = rowSnapshot.begin(rows) else { return }
         var snapshot = NSDiffableDataSourceSnapshot<Int, LibraryFeedRow.ID>()
         snapshot.appendSections([0])
         snapshot.appendItems(rows.map(\.id))
@@ -814,6 +884,7 @@ private struct LibraryFeedHostedRow: View {
     func retire() { cycle.cancel(on: self) }
 
     func detach() {
+        pendingReplacement = false
         pendingRuleReadback = nil
         input?.actions.detach(self)
         retire()

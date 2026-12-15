@@ -1,6 +1,7 @@
 import ErosCore
 import ErosNetworking
 import Foundation
+import Synchronization
 
 /// Parsed, disposable pages. Storage keys contain hashes of the request inputs
 /// and never include gallery tokens or account identifiers in their filenames.
@@ -33,14 +34,30 @@ public actor PageCache {
             entry = Self.digest(identity.joined(separator: "\0"))
         }
 
+        static let libraryFolder = "library-v1"
+
+        init?(library state: SessionState, identity: String) {
+            guard state.permitsNetwork, case let .persistent(id) = state.pageCacheAuthority,
+                  state.authentication == .authenticated ||
+                    (state.authentication == .guest && state.scope.storage.site == .eh) else { return nil }
+            partition = Self.partition(state.scope.storage.accountID)
+            gallery = Self.libraryFolder
+            entry = Self.digest([gallery, partition, state.scope.storage.site.rawValue,
+                                 state.authentication.rawValue, id.uuidString, identity].joined(separator: "\0"))
+        }
+
         static func partition(_ account: AccountID) -> String { digest(account.value.uuidString) }
         static func gallery(_ gid: GalleryID) -> String { digest(String(gid.value)) }
         private static func digest(_ value: String) -> String { TranslationDigest.sha256(Data(value.utf8)) }
     }
 
-    struct Ticket: Sendable {
+    final class Ticket: Sendable {
         let key: Key
-        let revision: UUID
+        private let active = Mutex(true)
+        private let lease: StorageLease?
+        init(key: Key, lease: StorageLease?) { self.key = key; self.lease = lease }
+        var valid: Bool { active.withLock { $0 } && lease?.isActive != false }
+        func revoke() { active.withLock { $0 = false } }
     }
 
     enum Retention: Equatable, Sendable {
@@ -73,7 +90,7 @@ public actor PageCache {
     private static let maximumEntry = 2 * 1024 * 1024
     private var limit = 256 * 1024 * 1024
     private var records: [String: FileRecord]?
-    private var pending: [Key: UUID] = [:]
+    private var pending: [Key: Ticket] = [:]
     private var mutations: Set<Mutation> = []
 
     init(root: URL, lease: StorageLease? = nil, lifetime: TimeInterval = 3600,
@@ -111,15 +128,32 @@ public actor PageCache {
     }
 
     func begin(_ key: Key) -> Ticket {
-        let revision = UUID()
-        if !isMutating(key) { pending[key] = revision }
-        return Ticket(key: key, revision: revision)
+        let ticket = Ticket(key: key, lease: lease)
+        guard !isMutating(key), ticket.valid else { ticket.revoke(); return ticket }
+        pending.updateValue(ticket, forKey: key)?.revoke()
+        return ticket
     }
 
     func finish(_ ticket: Ticket) -> Bool {
-        guard pending[ticket.key] == ticket.revision else { return false }
+        guard pending[ticket.key] === ticket else { return false }
         pending[ticket.key] = nil
+        ticket.revoke()
         return true
+    }
+
+    /// One bounded file read. The normal index still owns eviction and accounting.
+    /// Ticket revocation also covers a clear or mutation during decoding.
+    @concurrent nonisolated func librarySnapshot(_ ticket: Ticket, state: SessionState,
+                                                japanese: Bool, completeTags: Bool) async -> LibrarySnapshot? {
+        guard !Task.isCancelled, ticket.valid, ticket.key.gallery == Key.libraryFolder else { return nil }
+        let path = url(ticket.key)
+        guard let modified = try? path.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              now().timeIntervalSince(modified) < lifetime,
+              let bytes = try? DownloadStorageFiles.read(path, limit: Self.maximumEntry),
+              let snapshot = try? JSONDecoder().decode(LibrarySnapshot.self, from: bytes),
+              snapshot.accepts(ticket.key, scope: state.scope, now: now(), japanese: japanese, completeTags: completeTags),
+              !Task.isCancelled, ticket.valid else { return nil }
+        return snapshot
     }
 
     func save<Value: Codable & Sendable>(_ value: Value, ticket: Ticket, retention: Retention = .reusable) {
@@ -146,7 +180,7 @@ public actor PageCache {
 
     func discard(_ key: Key, ticket: Ticket? = nil) {
         if let ticket, !finish(ticket) { return }
-        pending[key] = nil
+        pending.removeValue(forKey: key)?.revoke()
         try? remove(url(key))
     }
 
@@ -154,6 +188,7 @@ public actor PageCache {
         let mutation = Mutation(partition: Key.partition(request.scope.storage.accountID),
                                 gallery: Key.gallery(request.reference.key.galleryID))
         mutations.insert(mutation)
+        invalidate(partition: mutation.partition, gallery: Key.libraryFolder)
         invalidate(partition: mutation.partition, gallery: mutation.gallery)
         return mutation
     }
@@ -164,19 +199,27 @@ public actor PageCache {
     }
 
     private func isMutating(_ key: Key) -> Bool {
-        mutations.contains { $0.partition == key.partition && $0.gallery == key.gallery }
+        mutations.contains { $0.partition == key.partition && ($0.gallery == key.gallery || key.gallery == Key.libraryFolder) }
     }
 
     private func invalidate(partition: String, gallery: String) {
-        pending = pending.filter { $0.key.partition != partition || $0.key.gallery != gallery }
+        revoke { $0.partition == partition && $0.gallery == gallery }
         let folder = root.appendingPathComponent(partition).appendingPathComponent(gallery)
         do { try removeFolder(folder) }
         catch { records = nil }
     }
 
+    private func revoke(where matches: (Key) -> Bool) {
+        for key in pending.keys.filter(matches) { pending.removeValue(forKey: key)?.revoke() }
+    }
+
+    func invalidateLibrary(account: AccountID) {
+        invalidate(partition: Key.partition(account), gallery: Key.libraryFolder)
+    }
+
     public func revokeInFlight(account: AccountID) {
         let partition = Key.partition(account)
-        pending = pending.filter { $0.key.partition != partition }
+        revoke { $0.partition == partition }
     }
 
     public func clear(account: AccountID) throws {
@@ -203,7 +246,7 @@ public actor PageCache {
         try evict()
     }
 
-    private func url(_ key: Key) -> URL {
+    private nonisolated func url(_ key: Key) -> URL {
         root.appendingPathComponent(key.partition).appendingPathComponent(key.gallery).appendingPathComponent(key.entry + ".json")
     }
 

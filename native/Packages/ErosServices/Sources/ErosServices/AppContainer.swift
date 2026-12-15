@@ -56,7 +56,7 @@ public struct AppContainer: Sendable {
         let myTagsCache=MyTagsCache(root:myTagsRoot,sessions:sessions)
         let myTagsReader=LiveMyTagsRepository(client:client,sessions:sessions,cache:myTagsCache)
         myTags=myTagsReader
-        let myTagsSignal=MyTagsChangeSignal();myTagsChanges=myTagsSignal
+        let myTagsSignal=MyTagsChangeSignal(pageCache: storage?.pageCache);myTagsChanges=myTagsSignal
         let myTagsPolicy=NetworkPolicy(allowMyTagsWrite:true)
         let myTagsClient=HTTPClient(transport:URLSessionTransport(policy:myTagsPolicy,credentials:sessions as? any RequestCredentials),policy:myTagsPolicy)
         let myTagsRecordRoot=support.appendingPathComponent(MyTagsMutationStore.directoryName)

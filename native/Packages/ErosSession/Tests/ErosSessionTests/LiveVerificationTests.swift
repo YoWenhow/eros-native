@@ -549,3 +549,412 @@ final class LiveVerificationTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try ProtectedSettingsParser.parse(response,request:request))
     }
 }
+
+private actor DelayedSiteVerification: HTTPTransport {
+    private(set) var sites: [Site] = []
+    private var gate: CheckedContinuation<Void, Never>?
+    var waiting: Bool { gate != nil }
+    func finish() { gate?.resume(); gate = nil }
+    func send(request: HTTPRequest) async throws -> HTTPResponse {
+        sites.append(request.scope.storage.site)
+        if sites.count == 2 { await withCheckedContinuation { gate = $0 } }
+        return try HTTPResponse(requestID: request.id, scope: request.scope, status: 200,
+            headers: ["Content-Type": "text/html"], body: Data(configHTML.utf8), finalURL: request.url)
+    }
+}
+
+extension LiveVerificationTests {
+    func testDelayedSecondSiteCannotPublishPartialAccountOrAuthorizeDownloads() async throws {
+        for site in [Site.eh, .ex] {
+            let (manager, scope, cookies) = try await setup(site: site, exCookies: true)
+            let transport = DelayedSiteVerification()
+            let verifier = LiveSessionVerifier(manager: manager, scope: scope, cookies: cookies,
+                transport: transport, accountWide: true)
+            let verification = Task { try await manager.verify(using: verifier) }
+            for _ in 0..<1000 {
+                if await transport.waiting { break }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            let requests = await transport.sites
+            XCTAssertEqual(requests, [.eh, .ex])
+            let pending = try await manager.snapshot()
+            XCTAssertFalse(pending.ehAuthenticated)
+            XCTAssertEqual(pending.state.scope, scope)
+            let ex = try await AccountDownloadSession(manager: manager, site: .ex).current()
+            XCTAssertFalse(ex.permitsNetwork)
+            await transport.finish()
+            try await verification.value
+            let settled = try await manager.snapshot()
+            XCTAssertTrue(settled.ehAuthenticated)
+            XCTAssertEqual(settled.state.scope.storage.site, site)
+            XCTAssertEqual(settled.state.scope.generation, scope.generation + 1)
+        }
+    }
+}
+
+extension LiveVerificationTests {
+    private func savedAccount(_ store: MemoryStore, site: Site = .eh) async throws -> SessionManager {
+        let (manager, scope, _) = try await setup(site: site, exCookies: true, store: store)
+        try await manager.merge([SessionCookie(name: "igneous", value: "fixture-token", domain: "exhentai.org")], scope: scope)
+        try await manager.verify(using: Verifier(result: .verifiedAccount(subject: "12345", ex: .verified)))
+        return manager
+    }
+
+    func testColdProofHasFixedDayBoundaryAndNoSlidingExtension() async throws {
+        for site in [Site.eh, .ex] {
+            let store = MemoryStore()
+            let first = try await savedAccount(store, site: site)
+            let before = try await first.snapshot()
+            let checked = try XCTUnwrap(before.siteAccess?.checkedAt)
+            for (age, expected) in [(86399.0, LibrarySessionPlan.reuse), (86400, .renew), (-1, .verify)] {
+                let next = SessionManager(store: store)
+                try await next.restore()
+                let restored = try await next.snapshot()
+                XCTAssertEqual(restored.state.pageCacheAuthority, .unavailable)
+                let plan = try await next.prepareLibrarySession(restored, now: checked.addingTimeInterval(age))
+                XCTAssertEqual(plan, expected)
+                let state = try await next.snapshot()
+                XCTAssertEqual(state.siteAccess?.checkedAt, checked)
+                XCTAssertEqual(state.state.scope, restored.state.scope)
+                XCTAssertEqual(state.ehAuthenticated, expected == .reuse)
+                XCTAssertEqual(state.state.pageCacheAuthority, expected == .reuse ? before.state.pageCacheAuthority : .unavailable)
+                let download = try await AccountDownloadSession(manager: next, site: site).current()
+                XCTAssertEqual(download.permitsNetwork, expected == .reuse)
+            }
+        }
+    }
+
+    func testColdProofRequiresBoundAccountAndUnchangedCredentials() async throws {
+        for change in ["noProof", "hash", "wrongOwner", "local", "expired", "exDenied", "exCookie"] {
+            let store = MemoryStore()
+            _ = try await savedAccount(store, site: .ex)
+            var saved = try JSONDecoder().decode(SessionArchive.self, from: XCTUnwrap(store.load()))
+            switch change {
+            case "noProof": saved.libraryProof = nil
+            case "local": saved.localOnly = true
+            case "exDenied":
+                let key = try XCTUnwrap(saved.activeProfileID?.value.uuidString)
+                saved.accessEvidence[key] = ProfileAccessEvidence(eh: .verified, ex: .denied, checkedAt: Date())
+            default:
+                let name = change == "wrongOwner" ? "ipb_member_id" : change == "exCookie" ? "igneous" : "ipb_pass_hash"
+                let domain = change == "exCookie" ? "exhentai.org" : "e-hentai.org"
+                saved.cookies.removeAll { $0.name == name && $0.domain == domain }
+                saved.cookies.append(try SessionCookie(name: name, value: "923", domain: domain,
+                    expires: change == "expired" ? .distantPast : nil))
+            }
+            try saved.prepareForSaving()
+            try store.save(JSONEncoder().encode(saved))
+            let next = SessionManager(store: store)
+            try await next.restore()
+            let plan = try await next.prepareLibrarySession(next.snapshot(), now: Date())
+            XCTAssertEqual(plan, .verify, change)
+            let download = try await AccountDownloadSession(manager: next, site: .ex).current()
+            XCTAssertFalse(download.permitsNetwork, change)
+        }
+    }
+
+    func testColdProofRefusalSurvivesRelaunch() async throws {
+        for result in [SessionVerification.expired, .unknown, .rejected] {
+            let store = MemoryStore()
+            let current = try await savedAccount(store)
+            try await current.verify(using: Verifier(result: result))
+            let next = SessionManager(store: store)
+            try await next.restore()
+            let plan = try await next.prepareLibrarySession(next.snapshot(), now: Date())
+            XCTAssertEqual(plan, .verify)
+        }
+    }
+}
+
+extension LiveVerificationTests {
+    func testColdProofRenewalPreservesScopeLiveCookieAndList() async throws {
+        let store = MemoryStore()
+        _ = try await savedAccount(store)
+        let manager = SessionManager(store: store)
+        try await manager.restore()
+        let entry = try await manager.snapshot()
+        let plan = try await manager.prepareLibrarySession(entry, now: Date().addingTimeInterval(86410))
+        XCTAssertEqual(plan, .renew)
+        let scope = entry.state.scope
+        let cookies = try await manager.webCookies(scope: scope)
+        let transport = DelayedSiteVerification()
+        let verifier = LiveSessionVerifier(manager: manager, scope: scope, cookies: cookies, transport: transport, accountWide: true)
+        let check = Task { try await manager.verify(using: verifier, renewing: true) }
+        for _ in 0..<500 {
+            if await transport.waiting { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let pending = try await manager.snapshot()
+        XCTAssertFalse(pending.ehAuthenticated)
+        XCTAssertEqual(pending.state.pageCacheAuthority, .unavailable)
+        let cancelled = Mutex(false)
+        let id = UUID()
+        try await manager.register(id: id, scope: scope) { cancelled.withLock { $0 = true } }
+        let pref = try SessionCookie(name: "nw", value: "1", domain: "e-hentai.org")
+        try await manager.merge([pref], scope: scope)
+        await transport.finish()
+        try await check.value
+        let result = try await manager.snapshot()
+        XCTAssertTrue(result.ehAuthenticated)
+        XCTAssertEqual(result.state.scope, scope)
+        XCTAssertEqual(result.downloadScope, entry.downloadScope)
+        XCTAssertFalse(cancelled.withLock { $0 })
+        let after = try await manager.webCookies(scope: scope)
+        XCTAssertTrue(after.contains(pref))
+        await manager.unregister(id: id)
+    }
+
+    func testColdProofLateRenewalCannotReviveLogoutOrChangedCredentials() async throws {
+        for logout in [true, false] {
+            let store = MemoryStore()
+            _ = try await savedAccount(store)
+            let manager = SessionManager(store: store)
+            try await manager.restore()
+            let scope = try await manager.current().scope
+            let cookies = try await manager.webCookies(scope: scope)
+            let transport = DelayedSiteVerification()
+            let verifier = LiveSessionVerifier(manager: manager, scope: scope, cookies: cookies, transport: transport, accountWide: true)
+            let check = Task { try await manager.verify(using: verifier, renewing: true) }
+            for _ in 0..<500 {
+                if await transport.waiting { break }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            if logout { try await manager.logout() }
+            else { try await manager.merge([SessionCookie(name: "ipb_pass_hash", value: "changed", domain: "e-hentai.org")], scope: scope) }
+            await transport.finish()
+            do { try await check.value; XCTFail("Obsolete renewal committed") }
+            catch AppError.staleSession {}
+            let next = try await manager.snapshot()
+            XCTAssertFalse(next.ehAuthenticated)
+            let second = SessionManager(store: store)
+            try await second.restore()
+            let plan = try await second.prepareLibrarySession(second.snapshot(), now: Date())
+            XCTAssertEqual(plan, .verify)
+        }
+    }
+
+    func testColdProofLoginRedirectRevokesOnlyCurrentOwnerAndSite() async throws {
+        for site in [Site.eh, .ex] {
+            let store = MemoryStore()
+            _ = try await savedAccount(store, site: site)
+            let manager = SessionManager(store: store)
+            try await manager.restore()
+            let entry = try await manager.snapshot()
+            let plan = try await manager.prepareLibrarySession(entry)
+            XCTAssertEqual(plan, .reuse)
+            let scope = entry.state.scope
+            let url = SiteConfigurationEndpoint.url(for: site)
+            let sent = try await manager.cookieHeader(url: url, scope: scope)
+            try await manager.loginRequired(at: url, scope: scope, sentCookie: "different")
+            let stillLive = try await manager.snapshot()
+            XCTAssertTrue(stillLive.ehAuthenticated)
+            try await manager.loginRequired(at: url, scope: scope, sentCookie: XCTUnwrap(sent))
+            let changed = try await manager.snapshot()
+            XCTAssertEqual(changed.ehAuthenticated, site == .ex)
+            XCTAssertNotEqual(changed.state.scope, scope)
+            let ex = try await AccountDownloadSession(manager: manager, site: .ex).current()
+            XCTAssertFalse(ex.permitsNetwork)
+            let cold = SessionManager(store: store)
+            try await cold.restore()
+            let next = try await cold.prepareLibrarySession(cold.snapshot())
+            XCTAssertEqual(next, .verify)
+        }
+    }
+
+    func testColdProofRepairsOnlyMissingIgneousAndPreservesPreferences() async throws {
+        for missing in [true, false] {
+            let (manager, scope, initial) = try await setup(exCookies: true)
+            let pref = try SessionCookie(name: "nw", value: "1", domain: "exhentai.org")
+            let token = try SessionCookie(name: "igneous", value: "current", domain: "exhentai.org")
+            let calls = StartupPaths()
+            let cookies = initial + [pref] + (missing ? [] : [token])
+            let verifier = LiveSessionVerifier(manager: manager, scope: scope, cookies: cookies, accountWide: true,
+                recoverMissingIgneous: true, makeTransport: { jar in
+                    StartupSettingsTransport(jar: jar, paths: calls)
+                })
+            try await manager.verify(using: verifier)
+            let checked = try await manager.snapshot()
+            let stored = try await manager.webCookies(scope: checked.state.scope)
+            XCTAssertTrue(stored.contains(pref))
+            XCTAssertEqual(stored.filter { $0.name == "igneous" }.count, 1)
+            XCTAssertEqual(checked.siteAccess?.ex, .verified)
+            XCTAssertEqual(calls.paths.withLock { $0 }, missing ? ["/uconfig.php", "/", "/uconfig.php"] : ["/uconfig.php", "/uconfig.php"])
+        }
+    }
+}
+
+private final class StartupPaths: Sendable { let paths = Mutex<[String]>([]) }
+
+private struct StartupSettingsTransport: HTTPTransport {
+    let jar: VerificationCookies
+    let paths: StartupPaths
+    func send(request: HTTPRequest) async throws -> HTTPResponse {
+        paths.paths.withLock { $0.append(request.url.path) }
+        if request.url.path == "/" {
+            XCTAssertEqual(request.scope.storage.site, .ex)
+            try await jar.receive(headers: ["Set-Cookie": "igneous=renewed; Path=/; Secure; HttpOnly"],
+                                  url: request.url, scope: request.scope)
+        }
+        return try HTTPResponse(requestID: request.id, scope: request.scope, status: 200,
+            headers: ["Content-Type": "text/html"], body: Data(configHTML.utf8), finalURL: request.url)
+    }
+}
+
+private struct AccountCheckTimeout: SessionVerifier {
+    func verify(scope: SessionScope) throws -> SessionVerification { throw AppError.transport(code: -1001) }
+}
+
+extension LiveVerificationTests {
+    func testVerificationIntervalsUseLastSuccessAndNeverChangeLiveAuthority() async throws {
+        XCTAssertNil(AccountVerificationInterval(rawValue: -2))
+        XCTAssertNil(AccountVerificationInterval(rawValue: 525_601))
+        for minutes in [-1, 0, 1, 75, 1440, 4320, 10080, 21600, 43200, 525600] {
+            let interval = try XCTUnwrap(AccountVerificationInterval(rawValue: minutes))
+            let store = MemoryStore()
+            let manager = try await savedAccount(store)
+            let before = try await manager.snapshot()
+            XCTAssertEqual(before.verificationInterval, .daily)
+            try await manager.setVerificationInterval(interval, scope: before.state.scope)
+            let after = try await manager.snapshot()
+            XCTAssertEqual(after.state.scope, before.state.scope)
+            XCTAssertEqual(after.downloadScope, before.downloadScope)
+            XCTAssertEqual(after.state.pageCacheAuthority, before.state.pageCacheAuthority)
+            XCTAssertEqual(after.siteAccess, before.siteAccess)
+            let checked = try XCTUnwrap(after.siteAccess?.checkedAt)
+            let boundary = Double(minutes > 0 ? minutes * 60 : 63_072_000)
+            for age in [-1, boundary - 1, boundary] {
+                let restored = SessionManager(store: store)
+                try await restored.restore()
+                let cold = try await restored.snapshot()
+                XCTAssertEqual(cold.verificationInterval, interval)
+                let result = try await restored.prepareLibrarySession(cold, now: checked.addingTimeInterval(age))
+                let expected: LibrarySessionPlan = age < 0 || minutes == -1 ? .verify :
+                    minutes > 0 && age == boundary ? .renew : .reuse
+                XCTAssertEqual(result, expected, "\(minutes) minutes at \(age) seconds")
+                let download = try await AccountDownloadSession(manager: restored, site: .eh).current()
+                XCTAssertEqual(download.permitsNetwork, expected == .reuse)
+            }
+        }
+    }
+
+    func testOldOrInvalidIntervalRestoresDefaultWithoutDiscardingProof() async throws {
+        let store = MemoryStore()
+        let manager = try await savedAccount(store)
+        let snapshot = try await manager.snapshot()
+        let key = try XCTUnwrap(snapshot.activeProfile?.id.value.uuidString)
+        let original = try XCTUnwrap(store.load())
+        for value in [nil, [key: -2], [key: 999_999], [key: "wrong"]] as [Any?] {
+            var archive = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+            archive["verificationMinutes"] = value
+            try store.save(JSONSerialization.data(withJSONObject: archive))
+            let cold = SessionManager(store: store)
+            try await cold.restore()
+            let state = try await cold.snapshot()
+            XCTAssertEqual(state.verificationInterval, .daily)
+            let plan = try await cold.prepareLibrarySession(state, now: Date().addingTimeInterval(86500))
+            XCTAssertEqual(plan, .renew)
+        }
+    }
+
+    func testIntervalIsProfileBoundTransactionalAndRemovedWithProfile() async throws {
+        let store = MemoryStore()
+        let manager = try await savedAccount(store)
+        let first = try await manager.snapshot()
+        let profile = try XCTUnwrap(first.activeProfile)
+        store.setFailure(true)
+        do {
+            try await manager.setVerificationInterval(.disabled, scope: first.state.scope)
+            XCTFail("Failed save must not become live")
+        } catch CredentialStoreError.keychain {}
+        store.setFailure(false)
+        let unchanged = try await manager.snapshot()
+        XCTAssertEqual(unchanged.verificationInterval, .daily)
+        try await manager.setVerificationInterval(.disabled, scope: first.state.scope)
+        let attempt = try await manager.beginLogin()
+        let pair = try [SessionCookie(name: "ipb_member_id", value: "76543", domain: "e-hentai.org"),
+                        SessionCookie(name: "ipb_pass_hash", value: "synthetic", domain: "e-hentai.org")]
+        _ = try await manager.performLogin(cookies: pair, site: .eh, attempt: attempt,
+            verifier: Verifier(result: .authenticated(subject: "76543")))
+        let second = try await manager.snapshot()
+        XCTAssertNotEqual(first.activeProfile?.id, second.activeProfile?.id)
+        XCTAssertEqual(second.verificationInterval, .daily)
+        do {
+            try await manager.setVerificationInterval(.everyLaunch, scope: first.state.scope)
+            XCTFail("Stale preference crossed profiles")
+        } catch AppError.staleSession {}
+        try await manager.setVerificationInterval(.everyLaunch, scope: second.state.scope)
+        let archive = try JSONDecoder().decode(SessionArchive.self, from: XCTUnwrap(store.load()))
+        XCTAssertEqual(archive.verificationMinutes[profile.id.value.uuidString], 0)
+        XCTAssertEqual(archive.verificationMinutes.count, 2)
+        try await manager.removeInactiveProfile(profile.id)
+        let active = try XCTUnwrap(second.activeProfile)
+        let removal = try await manager.prepareProfileSwitch(.removeActive(active.id))
+        _ = try await manager.commitProfileSwitch(removal)
+        _ = try await manager.finishProfileSwitch(removal)
+        let cleaned = try JSONDecoder().decode(SessionArchive.self, from: XCTUnwrap(store.load()))
+        XCTAssertTrue(cleaned.verificationMinutes.isEmpty)
+    }
+
+    func testDisabledScheduleCannotOverrideInvalidCredentialsOrExplicitDenial() async throws {
+        for site in [Site.eh, .ex] {
+            let store = MemoryStore()
+            let manager = try await savedAccount(store, site: site)
+            let state = try await manager.snapshot()
+            try await manager.setVerificationInterval(.disabled, scope: state.state.scope)
+            let url = SiteConfigurationEndpoint.url(for: site)
+            let header = try await manager.cookieHeader(url: url, scope: state.state.scope)
+            try await manager.loginRequired(at: url, scope: state.state.scope, sentCookie: XCTUnwrap(header))
+            let revoked = try await manager.snapshot()
+            XCTAssertEqual(revoked.ehAuthenticated, site == .ex)
+            XCTAssertEqual(revoked.siteAccess?.checkedAt, state.siteAccess?.checkedAt)
+            let download = try await AccountDownloadSession(manager: manager, site: site).current()
+            XCTAssertFalse(download.permitsNetwork)
+            let cold = SessionManager(store: store)
+            try await cold.restore()
+            let plan = try await cold.prepareLibrarySession(cold.snapshot())
+            XCTAssertEqual(plan, .verify)
+        }
+        let store = MemoryStore()
+        let manager = try await savedAccount(store, site: .ex)
+        let scope = try await manager.snapshot().state.scope
+        try await manager.setVerificationInterval(.disabled, scope: scope)
+        try await manager.merge([SessionCookie(name: "igneous", value: "removed", domain: "exhentai.org",
+            expires: .distantPast)], scope: scope)
+        let cold = SessionManager(store: store)
+        try await cold.restore()
+        let plan = try await cold.prepareLibrarySession(cold.snapshot())
+        XCTAssertEqual(plan, .verify)
+    }
+
+    func testManualVerificationIgnoresScheduleAndTimeoutPreservesActiveWork() async throws {
+        let store = MemoryStore()
+        let manager = try await savedAccount(store)
+        let before = try await manager.snapshot()
+        let scope = before.state.scope
+        let cancelled = Mutex(false)
+        try await manager.register(id: UUID(), scope: scope) { cancelled.withLock { $0 = true } }
+        try await manager.setVerificationInterval(.disabled, scope: scope)
+        do {
+            _ = try await manager.verifyAccountNow(scope: scope, using: AccountCheckTimeout())
+            XCTFail("Expected a transport error")
+        } catch AppError.transport(-1001) {}
+        let failed = try await manager.snapshot()
+        XCTAssertTrue(failed.ehAuthenticated)
+        XCTAssertEqual(failed.siteAccess, before.siteAccess)
+        let verified = try await manager.verifyAccountNow(scope: scope,
+            using: Verifier(result: .verifiedAccount(subject: "12345", ex: .verified)))
+        XCTAssertEqual(verified.verificationInterval, .disabled)
+        XCTAssertEqual(verified.state.scope, scope)
+        XCTAssertEqual(verified.downloadScope, before.downloadScope)
+        XCTAssertEqual(verified.state.pageCacheAuthority, before.state.pageCacheAuthority)
+        XCTAssertGreaterThan(try XCTUnwrap(verified.siteAccess?.checkedAt), try XCTUnwrap(before.siteAccess?.checkedAt))
+        XCTAssertFalse(cancelled.withLock { $0 })
+        let expired = try await manager.verifyAccountNow(scope: scope, using: Verifier(result: .expired))
+        XCTAssertFalse(expired.ehAuthenticated)
+        XCTAssertTrue(cancelled.withLock { $0 })
+        do {
+            _ = try await manager.verifyAccountNow(scope: scope, using: Verifier(result: .verifiedAccount(subject: "12345", ex: .verified)))
+            XCTFail("Stale button restored revoked scope")
+        } catch AppError.staleSession {}
+    }
+}

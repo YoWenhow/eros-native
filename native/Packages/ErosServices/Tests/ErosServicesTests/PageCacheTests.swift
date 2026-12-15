@@ -457,3 +457,90 @@ private final class CacheTestClock: Sendable {
     func now() -> Date { date.withLock { $0 } }
     func advance(_ seconds: TimeInterval) { date.withLock { $0 = $0.addingTimeInterval(seconds) } }
 }
+
+extension PageCacheTests {
+    @Test func libraryReopenAbsoluteExpiryAndReadWriteRevocation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = CacheTestClock()
+        let authority = PageCacheAccess.persistent(UUID())
+        let first = try sample(authority: authority)
+        let account = first.state.scope.storage.accountID
+        let key = try #require(PageCache.Key(library: first.state, identity: "feed"))
+        let row = try GallerySummary(reference: first.request.reference, title: "Sample")
+        let cache = PageCache(root: root, now: clock.now)
+        let saved = LibrarySnapshot(key: key, items: [row], expires: clock.now().addingTimeInterval(20))
+        let older = await cache.begin(key)
+        let ticket = await cache.begin(key)
+        await cache.save(saved, ticket: ticket)
+        await cache.discard(key, ticket: older)
+        clock.advance(17)
+        let reopened = PageCache(root: root, now: clock.now)
+        let state = try sample(account: account, generation: 44, authority: authority).state
+        #expect(PageCache.Key(library: state, identity: "feed") == key)
+        let read = await reopened.begin(key)
+        let snapshot = await reopened.librarySnapshot(read, state: state, japanese: false, completeTags: false)
+        #expect(snapshot?.items == [row])
+        #expect(await reopened.librarySnapshot(read, state: state, japanese: true, completeTags: false) == nil)
+        clock.advance(4)
+        #expect(await reopened.librarySnapshot(read, state: state, japanese: false, completeTags: false) == nil)
+        try await reopened.clear(account: account)
+        #expect(!read.valid)
+        await reopened.save(saved, ticket: read)
+        #expect(try await reopened.bytes(account: account) == 0)
+        let late = await reopened.begin(key)
+        let mutation = await reopened.beginMutation(first.request)
+        #expect(!late.valid)
+        await reopened.endMutation(mutation)
+        await reopened.save(saved, ticket: late)
+        #expect(try await reopened.bytes(account: account) == 0)
+    }
+
+    @Test func libraryKeysRequireOnlinePersistentAuthorityAndMatchingSite() throws {
+        let auth = PageCacheAccess.persistent(UUID())
+        let state = try sample(authority: auth).state
+        let key = try #require(PageCache.Key(library: state, identity: "feed"))
+        let ex = try sample(account: state.scope.storage.accountID, site: .ex, authority: auth).state
+        #expect(PageCache.Key(library: ex, identity: "feed") != key)
+        #expect(PageCache.Key(library: state, identity: "other") != key)
+        #expect(PageCache.Key(library: try sample(authority: auth).state, identity: "feed") != key)
+        for authority in [PageCacheAccess.offline(UUID()), .unavailable, .session] {
+            let other = SessionState(scope: state.scope, authentication: .authenticated, pageCacheAuthority: authority)
+            #expect(PageCache.Key(library: other, identity: "feed") == nil)
+        }
+    }
+}
+
+extension PageCacheTests {
+    @Test func libraryReadWithUnrelatedFilesAndCorruptEntry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = try sample(authority: .persistent(UUID()))
+        let key = try #require(PageCache.Key(library: state.state, identity: "browse"))
+        let row = try GallerySummary(reference: state.request.reference, title: "Sample")
+        let cache = PageCache(root: root)
+        let write = await cache.begin(key)
+        await cache.save(LibrarySnapshot(key: key, items: [row], expires: Date().addingTimeInterval(300)), ticket: write)
+        let files = FileManager.default
+        if ProcessInfo.processInfo.environment["EROS_P9_INDEX"] == "1" {
+            let other = root.appendingPathComponent("other/other")
+            try files.createDirectory(at: other, withIntermediateDirectories: true)
+            for i in 0..<3000 { try Data("{}".utf8).write(to: other.appendingPathComponent("\(i).json")) }
+        }
+        for _ in 0..<3 {
+            let reopened = PageCache(root: root)
+            let start = ContinuousClock.now
+            let ticket = await reopened.begin(key)
+            let entry = await reopened.librarySnapshot(ticket, state: state.state, japanese: false, completeTags: false)
+            print("P9Index \(start.duration(to: .now))")
+            #expect(entry?.items == [row])
+        }
+        let url = root.appendingPathComponent("\(key.partition)/\(key.gallery)/\(key.entry).json")
+        try Data("{}".utf8).write(to: url)
+        let read = await cache.begin(key)
+        #expect(await cache.librarySnapshot(read, state: state.state, japanese: false, completeTags: false) == nil)
+        let invalid = try GallerySummary(reference: row.reference, title: "Test", coverURL: URL(string: "file:///private/blocked"))
+        let snapshot = LibrarySnapshot(key: key, items: [invalid], expires: Date().addingTimeInterval(50))
+        #expect(!snapshot.accepts(key, scope: state.state.scope, now: Date(), japanese: false, completeTags: false))
+    }
+}
