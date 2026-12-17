@@ -12,6 +12,16 @@
       "iconURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Resources/AppIcon.png",
       "versions": [
         {
+          "version": "1.00",
+          "buildVersion": "393",
+          "date": "2026-12-17T02:58:04Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build393/ErosNative-1.00-Build393-unsigned.ipa",
+          "size": 41570559,
+          "minOSVersion": "27.0",
+          "sha256": "33b454e371279e091df662450fa24f103dd903322c77ae82d5699a8393d68b48",
+          "localizedDescription": "## 更新内容\n\n- 归档下载按网站当前报价操作。免费档案可直接下载，收费档案会在提交前再次核价。上次创建没有收到回执时，重新打开可查看新报价，应用不会自动重复提交。\n- 修复退出阅读后历史列表仍显示旧页码的问题。长图加载时，进度条尽量留在可见区域。\n- 修复首次打开阅读菜单时图像屏蔽操作不可用的问题。横屏双页中，窄图被屏蔽后可以直接在对应页解除。\n- 修复导入标签词库时部分插图链接被重复转义的问题。已有词库可通过重新下载更新。"
+        },
+        {
           "version": "0.90",
           "buildVersion": "392",
           "date": "2026-12-15T08:39:48Z",
@@ -90,11 +100,11 @@
       },
       "subtitle": "Eros FE 的 iPhone 原生客户端",
       "category": "entertainment",
-      "version": "0.90",
-      "versionDate": "2026-12-15T08:39:48Z",
-      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build392/ErosNative-0.90-Build392-unsigned.ipa",
-      "size": 41568839,
-      "versionDescription": "## 更新内容\n\n- 加快冷启动时的资料库加载。页面允许使用缓存时，先显示可用列表，再在后台取回最新内容。需要联网的页面也能更早开始加载。\n- 「设置 → 当前账号」新增账号复验周期，默认 24 小时，可按账号自定义或关闭。可查看上次验证时间并立即验证。关闭定期复验后，登录失效和权限变化仍会触发检查。\n- 「当前账号」放大了头像，EH 和 EX 验证状态显示在用户名下方，上次验证时间跟随系统地区格式。"
+      "version": "1.00",
+      "versionDate": "2026-12-17T02:58:04Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build393/ErosNative-1.00-Build393-unsigned.ipa",
+      "size": 41570559,
+      "versionDescription": "## 更新内容\n\n- 归档下载按网站当前报价操作。免费档案可直接下载，收费档案会在提交前再次核价。上次创建没有收到回执时，重新打开可查看新报价，应用不会自动重复提交。\n- 修复退出阅读后历史列表仍显示旧页码的问题。长图加载时，进度条尽量留在可见区域。\n- 修复首次打开阅读菜单时图像屏蔽操作不可用的问题。横屏双页中，窄图被屏蔽后可以直接在对应页解除。\n- 修复导入标签词库时部分插图链接被重复转义的问题。已有词库可通过重新下载更新。"
     }
   ],
   "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",
