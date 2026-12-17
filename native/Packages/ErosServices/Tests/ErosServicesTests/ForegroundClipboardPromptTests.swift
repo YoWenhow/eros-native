@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 import ErosCore
 import ErosServices
 
@@ -222,6 +223,45 @@ private struct FailingForegroundClock:ErosCore.Clock {
         model.phase(.active,provider:provider,allowsPresentation:{true})
         XCTAssertEqual(provider.reads,1)
     }
+    func testReaderBlocksPendingSnapshotWhenTabChangesAndOldPageDisappears() async {
+        let provider = DelayedForegroundProvider(), prompt = ForegroundClipboardPrompt()
+        let generation = UUID(), old = UUID(), current = UUID()
+        var pages = TabPageVisibility(generation: generation)
+        pages.appear(id: old, tab: 0, selectedTab: 0, generation: generation, isRoot: true)
+        let reader = ReaderPresentationTracker()
+        prompt.phase(.active, provider: provider) { !reader.isReading(tab: 2, generation: generation) }
+        await until { provider.continuation != nil }
+        pages.appear(id: current, tab: 2, selectedTab: 2, generation: generation, isRoot: false)
+        reader.set(id: current, tab: 2, generation: generation, visible: true)
+        pages.disappear(id: old, tab: 0, generation: generation)
+        XCTAssertEqual(pages.pages[2]?.id, current)
+        provider.finish(link)
+        await until { !prompt.checking }
+        XCTAssertTrue(prompt.candidates.isEmpty)
+        reader.reset()
+        prompt.phase(.active, provider: provider) { true }
+        XCTAssertEqual(provider.reads, 1)
+        XCTAssertTrue(prompt.candidates.isEmpty)
+    }
+
+    func testProfileResetInvalidatesPendingSnapshotUntilAnotherForeground() async {
+        let old = DelayedForegroundProvider(), fresh = ForegroundProvider(link)
+        let prompt = ForegroundClipboardPrompt()
+        prompt.phase(.active, provider: old) { true }
+        await until { old.continuation != nil }
+        prompt.suppress()
+        prompt.phase(.active, provider: fresh) { true }
+        XCTAssertEqual(fresh.reads, 0)
+        prompt.phase(.background, provider: fresh) { true }
+        prompt.phase(.active, provider: fresh) { true }
+        await until { !prompt.checking }
+        old.finish("https://e-hentai.org/g/43/abcdef0123/")
+        await Task.yield()
+        XCTAssertEqual(prompt.candidates.first?.url.absoluteString, link)
+        XCTAssertEqual(fresh.reads, 1)
+        prompt.suppress()
+    }
+
     func testReaderRegistryIsPerTabGenerationAndPresentationIdentity() {
         let registry=ReaderPresentationTracker(),generation=UUID(),newGeneration=UUID(),a=UUID(),b=UUID(),other=UUID()
         registry.set(id:a,tab:0,generation:generation,visible:true)
@@ -236,4 +276,19 @@ private struct FailingForegroundClock:ErosCore.Clock {
         XCTAssertTrue(registry.isReading(tab:2,generation:generation))
         registry.reset();XCTAssertFalse(registry.isReading(tab:2,generation:generation))
     }
+}
+
+/// Historical presentation registry used only by the sequence test.
+@MainActor @Observable private final class ReaderPresentationTracker {
+    private struct Presentation {let tab:Int;let generation:UUID}
+    private var entries:[UUID:Presentation]=[:]
+    init() {}
+    func set(id:UUID,tab:Int,generation:UUID,visible:Bool) {
+        if visible {entries[id]=Presentation(tab:tab,generation:generation)}
+        else {entries.removeValue(forKey:id)}
+    }
+    func isReading(tab:Int,generation:UUID) -> Bool {
+        entries.values.contains{$0.tab==tab && $0.generation==generation}
+    }
+    func reset() {entries=[:]}
 }

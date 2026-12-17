@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import ErosCore
-import ErosPersistence
+@testable import ErosPersistence
 
 struct ArchiveOperationStoreTests {
     @Test func journalSurvivesReopenAndDeduplicatesByFullArchiveIdentity() async throws {
@@ -37,5 +37,48 @@ struct ArchiveOperationStoreTests {
         var loaded=try #require(try await store.operation(key:initial.contentKey))
         try loaded.recover(scope:scope)
         #expect(loaded.state == .creationUnknown && loaded.purchaseAttempted)
+    }
+
+    @Test func newAttemptArchivesOnlyTheMatchingSnapshotAndRollsBackOnConflict() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("archive.sqlite")
+        let store = try ArchiveOperationStore(url: url)
+        let owner = AccountID(UUID()), now = Date(), gallery = try GalleryID(42)
+        let scope = SessionScope(storage: StorageScope(accountID: owner, site: .eh), generation: 1)
+        let quote = try ArchiveQuote(scope: scope, gallery: gallery, variant: .display, price: .free,
+            sizeLabel: "1 MiB", serverBinding: SensitiveText("synthetic-private"),
+            acquiredAt: now, expiresAt: now.addingTimeInterval(30))
+        func preparing(_ initial: ArchiveOperation) throws -> ArchiveOperation {
+            var op = initial
+            try op.beginQuote(scope: scope)
+            try op.receiveQuote(quote, scope: scope)
+            try op.authorizeCreation(confirmed: quote, fresh: quote, scope: scope, now: now)
+            return op
+        }
+        let first = try ArchiveOperation(owner: owner, gallery: gallery, variant: .display, addedAt: now)
+        _ = try await store.insert(first)
+        var unknown = try preparing(first)
+        try unknown.creationUncertain(scope: scope, lastConfirmed: .attemptRecorded)
+        try await store.replace(unknown, expected: first)
+        let other = try ArchiveOperation(owner: owner, gallery: gallery, variant: .original, addedAt: now)
+        _ = try await store.insert(other)
+        let conflict = try preparing(ArchiveOperation(id: other.id, owner: owner, gallery: gallery,
+                                                      variant: .display, addedAt: now))
+        await #expect(throws: PersistenceError.self) { try await store.beginNewAttempt(conflict, replacing: unknown) }
+        #expect(try await store.operation(key: first.contentKey) == unknown)
+        let next = try preparing(ArchiveOperation(owner: owner, gallery: gallery, variant: .display, addedAt: now))
+        let second = try ArchiveOperationStore(url: url)
+        try await store.beginNewAttempt(next, replacing: unknown)
+        await #expect(throws: AppError.staleSession) { try await second.beginNewAttempt(next, replacing: unknown) }
+        await #expect(throws: AppError.staleSession) { try await second.replace(unknown, expected: unknown) }
+        #expect(try await second.operation(key: first.contentKey) == next)
+        #expect(try await second.operation(key: other.contentKey) == other)
+        let reader = try SQLiteConnection(path: url.path, migrations: [Migration(version: 1, statements: [])])
+        let rows = try reader.rows("SELECT payload FROM archive_operation_history")
+        #expect(rows.count == 1)
+        guard case .blob(let data) = rows.first?.first else { Issue.record("missing historical attempt"); return }
+        #expect(try JSONDecoder().decode(ArchiveOperation.self, from: data) == unknown)
+        #expect(!String(decoding: data, as: UTF8.self).contains("synthetic-private"))
     }
 }

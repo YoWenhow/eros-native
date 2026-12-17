@@ -2,14 +2,6 @@ import Foundation
 import ErosCore
 import ErosNetworking
 
-public actor MutableSessionProvider: SessionProvider {
-    private var state: SessionState
-    public init(_ state: SessionState) { self.state = state }
-    public func current() -> SessionState { state }
-    /// SessionManager must cancel old work and advance generation before publishing a new state.
-    public func update(_ state: SessionState) { self.state = state }
-}
-
 struct SessionGuard: Sendable {
     let provider: any SessionProvider
     @discardableResult func checkNetwork(_ scope:SessionScope) async throws -> SessionState {
@@ -524,7 +516,6 @@ public actor LiveImagePageResolver: ImagePageResolver {
         self.retriesSiteReads = retriesSiteReads
         self.pageCache = pageCache
     }
-    public func clearContexts() { contexts.removeAll();latest.removeAll();htmlOnly.removeAll();coldCachedPages.removeAll() }
     public func resolve(request: ImageResolutionRequest) async throws -> ResolvedImage {
         try await resolveBackgroundImage(request: request).image
     }

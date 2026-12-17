@@ -38,6 +38,19 @@ public struct HistoryEntry: Identifiable, Sendable {
         self.metadataNetworkAvailable = metadataNetworkAvailable
         self.database = database; self.sessions = SessionGuard(provider: sessions); self.scope = scope
     }
+    /// Subscribe before reading. The initial event covers commits while the reader was
+    /// open, and the buffered event covers a final save that finishes after dismissal.
+    public func observeProgress() async {
+        let updates = await database.watchAccountProgress(account: scope.storage.accountID)
+        for await _ in updates {
+            guard !Task.isCancelled else { return }
+            // A removal or clear already reloads the committed list before it finishes.
+            guard !changing else { continue }
+            await load()
+            if error == .staleSession { return }
+        }
+    }
+
     public func load() async {
         stopMetadata()
         let ticket = UUID(); revision = ticket; loading = true; error = nil

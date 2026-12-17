@@ -34,6 +34,13 @@ public enum ArchivePrice: Equatable, Sendable {
     case unknown
     case free
     case amount(Decimal, currency: String)
+    public var isFree: Bool {
+        switch self {
+        case .free: true
+        case .amount(let value, _): isKnown && value == 0
+        case .unknown: false
+        }
+    }
     public var isKnown: Bool {
         switch self {
         case .unknown: false
@@ -82,6 +89,14 @@ public struct ArchiveOperation: Codable, Equatable, Sendable {
     public private(set) var downloadJobID: UUID?
     /// Rounded site quote, used only when the file response has no exact byte length.
     public private(set) var estimatedSizeBytes: Int64?
+    /// A new offer is separate from this attempt. The caller must also rule
+    /// out a live library job and require a new, explicit user action.
+    public var acceptsNewOffer: Bool {
+        switch state {
+        case .creationUnknown, .ready, .paused, .failed, .cancelled, .completed: true
+        default: false
+        }
+    }
     public var contentKey: DownloadContentKey {
         DownloadContentKey(account:owner,gallery:gallery,sourceKind:.archive,variant:variant)
     }

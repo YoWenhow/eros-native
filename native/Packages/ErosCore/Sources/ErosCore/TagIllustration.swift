@@ -46,6 +46,19 @@ enum TagIllustrationParser {
     private static let imagePattern = try! NSRegularExpression(
         pattern: #"!\[((?:\\.|[^\]\\]){0,1024})\]\(\s*(?:(#{1,2})\s+"([^"\r\n]{1,4096})"|(<[^>\r\n]{1,4096}>|[^\s)]{1,4096})(?:\s+"[^"\r\n]*")?)\s*\)"#)
 
+    private static let ascii = CharacterSet(charactersIn: "\u{0}"..."\u{7f}")
+
+    private static func imageURL(_ target: String) -> URL? {
+        // Encoding Unicode and existing %HH escapes together can turn %28 into %2528.
+        // Leave the original ASCII bytes intact, including separators and literal %25.
+        if target.contains("%"), target.utf8.contains(where: { $0 >= 0x80 }),
+           let encoded = target.addingPercentEncoding(withAllowedCharacters: ascii),
+           let url = URL(string: encoded, encodingInvalidCharacters: false) {
+            return url
+        }
+        return URL(string: target)
+    }
+
     static func parts(_ value: String) throws -> [TagDescriptionPart] {
         guard value.utf8.count <= 65_536, value.contains("![") else { return [] }
         let source = value as NSString
@@ -74,7 +87,7 @@ enum TagIllustrationParser {
                 rating = marker.length == 2 ? .r18g : .r18
                 target = source.substring(with: match.range(at: 3))
             }
-            if let url = URL(string: target), TagIllustration.permits(url) {
+            if let url = imageURL(target), TagIllustration.permits(url) {
                 result.append(.image(TagIllustration(url: url, alternateText: alt, rating: rating)))
             } else {
                 try text(alt)

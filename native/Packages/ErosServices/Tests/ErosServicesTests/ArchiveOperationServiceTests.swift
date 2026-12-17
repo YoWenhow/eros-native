@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import ErosCore
 import ErosNetworking
-import ErosPersistence
+@testable import ErosPersistence
 @testable import ErosServices
 import F21ArchiveExtraction
 
@@ -25,7 +25,14 @@ private actor F20PostGate {
 
 private actor F20CreateWire: HTTPTransport {
     enum Result: Sendable { case locator, unknown, transportFailure }
-    let result: Result
+    var result: Result
+    private var price: String?
+    private var path = "synthetic"
+    func show(_ price: String, result: Result = .locator, path: String = "current") {
+        self.price = price
+        self.result = result
+        self.path = path
+    }
     let changePriceAfterFirstRead: Bool
     let disableOfferAfterFirstRead: Bool
     let postGate: F20PostGate?
@@ -46,10 +53,11 @@ private actor F20CreateWire: HTTPTransport {
         if request.method == .get {
             quoteReads += 1
             let amount = changePriceAfterFirstRead && quoteReads > 1 ? 25 : 23
+            let label = price ?? "\(amount) GP"
             let disabled = disableOfferAfterFirstRead && quoteReads > 1 ? " disabled" : ""
             let action = request.url.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
             body = """
-            <html><body><div id='db'><div><div>Download Cost: <strong>\(amount) GP</strong></div>
+            <html><body><div id='db'><div><div>Download Cost: <strong>\(label)</strong></div>
             <form method='post' action='\(action)'><input type='hidden' name='dltype' value='\(display ? "res" : "org")'>
             <div><input type='submit' name='dlcheck' value='Download \(display ? "Resample" : "Original") Archive'\(disabled)></div></form>
             <p>Estimated Size: <strong>1 MiB</strong></p></div></div></body></html>
@@ -61,7 +69,7 @@ private actor F20CreateWire: HTTPTransport {
             case .locator:
                 let gallery = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?
                     .queryItems?.first(where: { $0.name == "gid" })?.value ?? "42"
-                let peer = "https://abcdefghijklmnopqrst.hath.network/archive/\(gallery)/0123456789012345678901234567890123456789/synthetic/2"
+                let peer = "https://abcdefghijklmnopqrst.hath.network/archive/\(gallery)/0123456789012345678901234567890123456789/\(path)/2"
                 body = """
                 <html><body><div id='db'><p>Locating archive server and preparing file for download...</p>
                 <p>(this can take several minutes)</p>
@@ -211,6 +219,169 @@ struct ArchiveOperationServiceTests {
         let second = service(store: store, wire: wire, peer: peer, sessions: sessions)
         await #expect(throws: ArchiveContractError.invalidTransition) { _ = try await second.create(confirmed: offer, request: request()) }
         #expect(await wire.counts().1 == 1)
+    }
+
+    @Test(arguments: ["27 GP", "Free!", "0 GP"])
+    func newActionAfterUnknownUsesOnlyTheNewOffer(_ price: String) async throws {
+        let url = storeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let wire = F20CreateWire(result: .transportFailure), peer = F20Peer(ready: true)
+        let store = try ArchiveOperationStore(url: url)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let request = try request()
+        let old = try #require(await reader.read(request).first)
+        let first = service(store: store, wire: wire, peer: peer, sessions: sessions)
+        await #expect(throws: AppError.transport(code: -1)) { _ = try await first.create(confirmed: old, request: request) }
+        let restarted = service(store: try ArchiveOperationStore(url: url), wire: wire, peer: peer, sessions: sessions)
+        let previous = try #require(await restarted.status(request: request, variant: .original))
+        #expect(previous.state == .creationUnknown && previous.acceptsNewOffer)
+        await wire.show(price)
+        let offer = try #require(await reader.read(request).first)
+        #expect(offer.quote.price.isFree == (price != "27 GP"))
+        #expect(await wire.counts().1 == 1)
+        await #expect(throws: ArchiveContractError.invalidTransition) {
+            _ = try await restarted.create(confirmed: offer, request: request)
+        }
+        let ready = try await restarted.create(confirmed: offer, request: request, replacing: previous)
+        #expect(ready.id != previous.id && ready.state == .ready)
+        await #expect(throws: ArchiveContractError.invalidTransition) {
+            _ = try await first.create(confirmed: offer, request: request, replacing: previous)
+        }
+        #expect(await wire.counts().1 == 2)
+        #expect(await peer.count() == 1)
+    }
+
+    @Test func currentFreeAddressWinsWithoutChangingACompletedDownload() async throws {
+        let url = storeURL(), root = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let wire = F20CreateWire(), peer = F20Peer(ready: true)
+        await wire.selectDisplay()
+        let store = try ArchiveOperationStore(url: url), capabilities = MemoryArchivePreparationCapabilityStore()
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let database = try await SQLiteDatabase.open(url: root.appendingPathComponent("library.sqlite"))
+        let installer = ArchiveFileInstaller(libraryRoot: root) { _ in }
+        let fixture = try #require(Bundle.module.url(forResource:"one-page",withExtension:"zip",subdirectory:"Fixtures"))
+        let live = service(store: store, wire: wire, peer: peer, sessions: sessions, capabilities: capabilities,
+            database: database, installer: installer, archiveFileHop: { prepared, stage in
+                try ArchiveFileTransport.checkLink(prepared)
+                #expect(prepared.downloadURL.path.hasSuffix("/newReceipt/2"))
+                let file = stage.appendingPathComponent("received.zip")
+                try FileManager.default.copyItem(at: fixture, to: file)
+                return file
+            })
+        let request = try request()
+        let summary = try GallerySummary(reference: request.reference, title: "Synthetic", pageCount: NonnegativeCount(1))
+        let old = try #require(await reader.read(request).first)
+        let initial = try await live.create(confirmed: old, request: request)
+        #expect(initial.state == .ready)
+        await wire.show("Free!", path: "newReceipt")
+        let free = try #require(await reader.read(request).first)
+        let fresh = try await live.create(confirmed: free, request: request, replacing: initial)
+        #expect(fresh.id != initial.id && fresh.state == .ready)
+        #expect(try await capabilities.load(for: initial) == nil)
+        await #expect(throws: ArchiveContractError.invalidTransition) {
+            _ = try await live.enqueueDownloadResult(request: request, summary: summary, variant: .display,
+                                                      expectedOperationID: initial.id)
+        }
+        let done = try await live.download(request: request, summary: summary, variant: .display)
+        let job = try #require(await database.archiveDownload(key: done.contentKey))
+        #expect(done.state == .completed && done.downloadJobID == job.job.id)
+        await wire.show("28 GP")
+        let paid = try #require(await reader.read(request).first)
+        await #expect(throws: ArchiveContractError.invalidTransition) {
+            _ = try await live.create(confirmed: paid, request: request, replacing: done)
+        }
+        let same = try #require(await database.archiveDownload(key: done.contentKey))
+        #expect(same.job.id == job.job.id && same.job.generation == job.job.generation && same.job.state == .completed)
+        #expect(await wire.counts().1 == 2)
+    }
+
+    @Test func repricedFreeOrUnknownCannotPostOrDisplaceHistory() async throws {
+        let url = storeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let wire = F20CreateWire(result: .unknown), peer = F20Peer(ready: true)
+        let store = try ArchiveOperationStore(url: url)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let live = service(store: store, wire: wire, peer: peer, sessions: sessions)
+        let request = try request()
+        let paid = try #require(await reader.read(request).first)
+        await #expect(throws: AppError.parseMismatch) { _ = try await live.create(confirmed: paid, request: request) }
+        let old = try #require(await live.status(request: request, variant: .original))
+        await wire.show("Free!")
+        let free = try #require(await reader.read(request).first)
+        await wire.show("27 GP")
+        await #expect(throws: ArchiveContractError.quoteChanged) {
+            _ = try await live.create(confirmed: free, request: request, replacing: old)
+        }
+        await wire.show("?")
+        let unknown = try #require(await reader.read(request).first)
+        #expect(!unknown.quote.price.isFree && !unknown.quote.price.isKnown)
+        await #expect(throws: ArchiveContractError.unknownPrice) {
+            _ = try await live.create(confirmed: unknown, request: request, replacing: old)
+        }
+        #expect(try await store.operation(key: old.contentKey) == old)
+        #expect(await wire.counts().1 == 1)
+        #expect(await peer.count() == 0)
+    }
+
+    @Test func waitingRequiresStoppingBeforeANewExplicitAttemptAndAnotherFailureStaysUnknown() async throws {
+        let url = storeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let wire = F20CreateWire(), peer = F20Peer(ready: false)
+        let store = try ArchiveOperationStore(url: url)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let live = service(store: store, wire: wire, peer: peer, sessions: sessions)
+        let request = try request()
+        let quote = try #require(await reader.read(request).first)
+        let waiting = try await live.create(confirmed: quote, request: request)
+        await wire.show("Free!", result: .transportFailure)
+        let free = try #require(await reader.read(request).first)
+        await #expect(throws: ArchiveContractError.invalidTransition) {
+            _ = try await live.create(confirmed: free, request: request, replacing: waiting)
+        }
+        let stopped = try await live.cancelLocalWait(request: request, variant: .original)
+        await #expect(throws: AppError.transport(code: -1)) {
+            _ = try await live.create(confirmed: free, request: request, replacing: stopped)
+        }
+        let latest = try #require(await live.status(request: request, variant: .original))
+        #expect(latest.id != waiting.id && latest.state == .creationUnknown)
+        await #expect(throws: ArchiveContractError.invalidTransition) {
+            _ = try await live.create(confirmed: free, request: request, replacing: stopped)
+        }
+        #expect(await wire.counts().1 == 2)
+    }
+
+    @Test func cancellingAReplacementCannotStartAnotherRequestOrPublishALateReceipt() async throws {
+        let url = storeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let wire = F20CreateWire(result: .unknown), peer = F20Peer(ready: true)
+        let store = try ArchiveOperationStore(url: url)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let first = service(store: store, wire: wire, peer: peer, sessions: sessions)
+        let request = try request()
+        let price = try #require(await reader.read(request).first)
+        await #expect(throws: AppError.parseMismatch) { _ = try await first.create(confirmed: price, request: request) }
+        let old = try #require(await first.status(request: request, variant: .original))
+        let gate = F20PostGate(), next = F20CreateWire(postGate: gate)
+        let live = service(store: store, wire: next, peer: peer, sessions: sessions)
+        let fresh = try #require(await reader.read(request).first)
+        let task = Task { try await live.create(confirmed: fresh, request: request, replacing: old) }
+        await gate.waitForPost()
+        await #expect(throws: ArchiveContractError.invalidTransition) {
+            _ = try await live.create(confirmed: fresh, request: request, replacing: old)
+        }
+        task.cancel()
+        await gate.release()
+        if case .success = await task.result { Issue.record("cancelled create published a receipt") }
+        let current = try #require(await live.status(request: request, variant: .original))
+        #expect(current.id != old.id && current.state == .creationUnknown)
+        #expect(await next.counts().1 == 1)
+        #expect(await peer.count() == 0)
     }
 
     @Test func changedQuoteNeverPostsAndCanBeReconfirmed() async throws {
@@ -512,7 +683,88 @@ struct ArchiveOperationServiceTests {
         let again=try await reopened.download(request:request(),summary:summary,variant:variant)
         let posts=await wire.counts().1, peerAfter=await peer.count()
         #expect(again == done && posts == 1 && peerAfter == peerCount)
+        try await reopened.pauseDownload(id: job.job.id, scope: scope)
+        try await reopened.reconcileDownloads(scope: scope)
+        #expect(try await database.download(jobID: job.job.id, scope: scope.storage)?.job == job.job)
+        #expect(try await reopened.store.operation(key: done.contentKey) == done)
+        #expect(await wire.counts().1 == 1)
         await database.close()
+    }
+
+    // Each path commits a different database first. Fail only the second write.
+    @Test(arguments: [false, true], [ArchiveState.ready, .transferring, .verifying, .extracting])
+    func pauseSurvivesSecondWriteFailure(cold: Bool, state: ArchiveState) async throws {
+        let url = storeURL(), root = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = root.appendingPathComponent("library.sqlite")
+        let store = try ArchiveOperationStore(url: url), wire = F20CreateWire(), peer = F20Peer(ready: true)
+        let db = try await SQLiteDatabase.open(url: library)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let offer = try #require(await reader.read(request()).first)
+        let live = service(store: store, wire: wire, peer: peer, sessions: sessions, database: db)
+        let ready = try await live.create(confirmed: offer, request: request())
+        let id = UUID()
+        let summary = try GallerySummary(reference: request().reference, title: "Synthetic", pageCount: NonnegativeCount(1))
+        let job = try DownloadJob(id: id, scope: scope.storage, reference: summary.reference,
+            state: .queued, totalPages: NonnegativeCount(1), completedPages: NonnegativeCount(0),
+            generation: 1, sourceKind: .archive, variant: .original)
+        let snapshot = try DownloadSnapshot(job: job, pages: [DownloadPage(jobID: id, index: PageIndex(0), state: .pending)])
+        _ = try await db.insertDownloadWithLibrary(summary: summary, snapshot: snapshot)
+        var bound = ready
+        try bound.attachDownload(jobID: id, key: job.contentKey, scope: scope)
+        if state != .ready { try bound.beginTransfer(jobID: id, scope: scope) }
+        if state == .verifying || state == .extracting { try bound.advanceTransfer(to: .verifying, scope: scope) }
+        if state == .extracting { try bound.advanceTransfer(to: .extracting, scope: scope) }
+        try await store.replace(bound, expected: ready)
+
+        let other = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .ex), generation: 2)
+        await sessions.update(SessionState(scope: other, authentication: .authenticated))
+        await #expect(throws: AppError.staleSession) { try await live.pauseDownload(id: id, scope: scope) }
+        try await live.reconcileDownloads(scope: other)
+        #expect(try await store.operation(key: job.contentKey) == bound)
+        #expect(try await db.download(jobID: id, scope: scope.storage)?.job.generation == 1)
+        await sessions.update(SessionState(scope: scope, authentication: .authenticated))
+
+        let target = cold ? "download_jobs" : "archive_operations"
+        let fault = try cold ? SQLiteConnection(path: library.path) :
+            SQLiteConnection(path: url.path, migrations: [Migration(version: 1, statements: [])])
+        try fault.execute("CREATE TRIGGER pause_fault BEFORE UPDATE ON \(target) BEGIN SELECT RAISE(ABORT,'second write'); END")
+        do {
+            if cold { try await live.reconcileDownloads(scope: scope) }
+            else { try await live.pauseDownload(id: id, scope: scope) }
+            Issue.record("the second write did not fail")
+        } catch PersistenceError.sqlite {}
+        let firstRow = try #require(await db.download(jobID: id, scope: scope.storage))
+        let firstOp = try #require(await store.operation(key: job.contentKey))
+        #expect(firstRow.job.state == (cold ? .queued : .paused))
+        #expect(firstRow.job.generation == (cold ? 1 : 2))
+        #expect(firstOp.state == (cold ? .paused : state))
+        try fault.execute("DROP TRIGGER pause_fault")
+        fault.close()
+        try await store.checkpointAndClose()
+        await db.close()
+
+        let reopened = try await SQLiteDatabase.open(url: library)
+        let journal = try ArchiveOperationStore(url: url)
+        let restored = service(store: journal, wire: wire, peer: peer, sessions: sessions, database: reopened)
+        if cold { try await restored.reconcileDownloads(scope: scope) }
+        else { try await restored.pauseDownload(id: id, scope: scope) }
+        try await restored.pauseDownload(id: id, scope: scope)
+        try await restored.reconcileDownloads(scope: scope)
+        let result = try #require(await journal.operation(key: job.contentKey))
+        let row = try #require(await reopened.download(jobID: id, scope: scope.storage))
+        #expect(result.state == .paused && result.downloadJobID == id && result.purchaseAttempted)
+        #expect(result.transferIssue?.reason == (state == .ready ? nil : .interrupted))
+        #expect(row.job.state == .paused && row.job.generation == 2)
+        await #expect(throws: AppError.staleSession) { try await journal.replace(result, expected: bound) }
+        await #expect(throws: AppError.staleSession) { try await reopened.updateDownload(snapshot, expectedGeneration: 1) }
+        #expect(try await journal.operation(key: job.contentKey) == result)
+        #expect(try await reopened.download(jobID: id, scope: scope.storage)?.job.generation == 2)
+        #expect(await wire.counts().1 == 1)
+        #expect(await peer.count() == 1)
+        try await journal.checkpointAndClose()
+        await reopened.close()
     }
 
     @Test func coldTransferRecoveryPausesBothOperationAndDownloadRow() async throws {

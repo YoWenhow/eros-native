@@ -36,6 +36,23 @@ actor RequestGate {
     }
 }
 
+/// Stateless conversion shared by the two bounded data delegates.
+enum HTTPResponseFields {
+    static func failure(_ error: any Error) -> any Error {
+        let urlError = error as? URLError
+        if urlError?.code == .cancelled { return CancellationError() }
+        return AppError.transport(code: urlError?.errorCode ?? -1)
+    }
+
+    static func headers(_ response: HTTPURLResponse) -> [String: String] {
+        var headers: [String: String] = [:]
+        for (key, value) in response.allHeaderFields {
+            headers[String(describing: key)] = String(describing: value)
+        }
+        return headers
+    }
+}
+
 /// The foreground transport keeps one connection pool. Its serial URLSession delegate routes
 /// each task to the same size-limited receiver used by reader images and archive preparation.
 final class ForegroundResponseDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {

@@ -115,6 +115,52 @@ private final class OpenSettingsResponse: URLProtocol {
 
 @MainActor
 final class NetworkingTests: XCTestCase {
+    func testBoundedCompletionWithoutResponseAndLateCancellation() async throws {
+        let request = request(url: "https://eh.example.invalid/uconfig.php")
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        for cancelFirst in [false, true] {
+            let (submitted, signal) = AsyncStream<URLSessionDataTask>.makeStream()
+            let receiver = BoundedResponseReceiver(request: request, maximumBytes: 8, configuration: .ephemeral) {
+                signal.yield($0)
+                signal.finish()
+            }
+            let work = Task { try await receiver.run() }
+            var iterator = submitted.makeAsyncIterator()
+            let pending = await iterator.next()
+            let task = try XCTUnwrap(pending) // Never resumed. Drive the delegate directly.
+            if cancelFirst { receiver.cancel() }
+            receiver.urlSession(session, task: task, didCompleteWithError: nil)
+            receiver.cancel()
+            receiver.urlSession(session, task: task, didCompleteWithError: URLError(.timedOut))
+            do {
+                _ = try await work.value
+                XCTFail("Missing response was accepted")
+            } catch {
+                if cancelFirst { XCTAssertTrue(error is CancellationError) }
+                else { XCTAssertEqual(error as? AppError, .unsupportedContent) }
+            }
+        }
+    }
+
+    func testPublicResponsePreservesStatusHeadersAndTransportErrors() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let url = URL(string: "https://example.invalid/resource")!
+        StubProtocol.state.reset([(429, ["Retry-After": "12"], Data([42]))])
+        let reply = try await PublicDataReceiver.get(request: url, maximumBytes: 2, configuration: config, headers: [:])
+        XCTAssertEqual(reply.status, 429)
+        XCTAssertEqual(reply.header("retry-after"), "12")
+        XCTAssertEqual(reply.body, Data([42]))
+        do {
+            _ = try await PublicDataReceiver.get(request: url, maximumBytes: 2, configuration: config, headers: [:])
+            XCTFail("Expected synthetic timeout")
+        } catch {
+            XCTAssertEqual(error as? AppError, .transport(code: URLError.timedOut.rawValue))
+        }
+        XCTAssertEqual(StubProtocol.state.captured().count, 2)
+    }
+
     func testForegroundStopsOversizeSettingsBeforeUpstreamFinishes() async throws {
         struct Timeout: Error {}
         let config = URLSessionConfiguration.ephemeral

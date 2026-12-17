@@ -81,7 +81,7 @@ public actor CommentDraftStore {
         guard value.operationID==mutation.id else { throw AppError.staleSession }
         value.state=state;value.reason=reason
         if state == .confirmed, case .post=mutation.action { value.body="" }
-        try write(value, to: record.url);active.remove(mutation.id);return value
+        try write(value, to: record.url);return value
     }
     public func resolve(request: GalleryRequest, operationID: UUID, success: Bool) async throws -> CommentDraft {
         try await check(request)

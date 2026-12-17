@@ -27,6 +27,25 @@ private actor HistoryTagRepository: GalleryRepository {
     func readerPages(request:ReaderPagesRequest) throws -> PagedResult<ReaderPage> { throw AppError.notFound }
 }
 
+/// Hold the final scope recheck after a history snapshot has been read.
+private actor HistoryReadGate: SessionProvider {
+    private var state: SessionState
+    private var calls = 0
+    private var held: CheckedContinuation<Void, Never>?
+    init(_ scope: SessionScope) { state = SessionState(scope: scope, authentication: .authenticated) }
+    var waiting: Bool { held != nil }
+    func current() async throws -> SessionState {
+        calls += 1
+        if calls == 2 { await withCheckedContinuation { held = $0 } }
+        return state
+    }
+    func release(as newScope: SessionScope? = nil) {
+        if let newScope { state = SessionState(scope: newScope, authentication: .authenticated) }
+        held?.resume()
+        held = nil
+    }
+}
+
 @MainActor final class HistoryTests: XCTestCase {
     func seed(_ db: SQLiteDatabase, scope: StorageScope, id: Int64 = 42, time: Double = 100, index: Int = 2) async throws {
         let gid = try GalleryID(id)
@@ -34,6 +53,99 @@ private actor HistoryTagRepository: GalleryRepository {
         try await db.saveGallery(summary, scope: scope)
         try await db.saveProgress(ReadingProgress(scope: scope, galleryID: gid, index: PageIndex(index), fraction: UnitFraction(0.45), readingMode: .vertical, updatedAt: Date(timeIntervalSince1970: time)))
     }
+    private func waitForHistory(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !(await condition()) {
+            guard ContinuousClock.now < deadline else { throw AppError.notFound }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func testHistoryResubscriptionReadsLatestAcrossSitesAndIgnoresOtherAccounts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = try SQLiteDatabase(url: root.appendingPathComponent("history.sqlite"))
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let model = HistoryViewModel(database: db, sessions: sessions, scope: scope)
+        try await seed(db, scope: scope.storage, index: 0)
+        try await seed(db, scope: scope.storage, id: 43, time: 150)
+        await model.load()
+        XCTAssertEqual(model.items.map(\.id.value), [43, 42])
+        let ex = StorageScope(accountID: scope.storage.accountID, site: .ex)
+        try await seed(db, scope: ex, time: 200, index: 2)
+        let watch = Task { await model.observeProgress() }
+        defer { watch.cancel() }
+        try await waitForHistory { model.items.first?.progress.scope == ex && !model.loading }
+        XCTAssertEqual(model.items.map(\.id.value), [42, 43])
+        XCTAssertEqual(model.items.first?.progress.index.value, 2)
+        let pass = model.metadataPass
+        try await seed(db, scope: StorageScope(accountID: AccountID(UUID()), site: .ex), time: 300, index: 3)
+        await db.close()
+        await watch.value
+        XCTAssertEqual(model.metadataPass, pass)
+        XCTAssertNil(model.error)
+    }
+
+    func testFinalSaveDuringHistoryReadIsObservedWithoutReopening() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = try SQLiteDatabase(url: root.appendingPathComponent("history.sqlite"))
+        let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+        let gate = HistoryReadGate(scope)
+        let model = HistoryViewModel(database: db, sessions: gate, scope: scope)
+        try await seed(db, scope: scope.storage, index: 0)
+        let watch = Task { await model.observeProgress() }
+        defer { watch.cancel() }
+        try await waitForHistory { await gate.waiting }
+        let gid = try GalleryID(42)
+        let time = ContinuousClock.now
+        let value = try ReadingProgress(scope: scope.storage, galleryID: gid, index: PageIndex(2),
+            fraction: UnitFraction(0), readingMode: .leftToRight, updatedAt: Date())
+        let saved = try await db.saveAccountProgress(value, observedAt: time)
+        XCTAssertTrue(saved)
+        await gate.release()
+        try await waitForHistory { model.items.first?.progress.index.value == 2 && !model.loading }
+        try await db.removeAccountProgress(galleryID: gid, account: scope.storage.accountID)
+        let stale = try await db.saveAccountProgress(value, observedAt: time)
+        XCTAssertFalse(stale)
+        try await waitForHistory { model.items.isEmpty && !model.loading }
+        try await seed(db, scope: scope.storage, id: 43)
+        try await waitForHistory { model.items.first?.id.value == 43 && !model.loading }
+        try await db.clearAccountProgress(account: scope.storage.accountID)
+        try await waitForHistory { model.items.isEmpty && !model.loading }
+        watch.cancel()
+        await watch.value
+        try await seed(db, scope: scope.storage, id: 44)
+        XCTAssertTrue(model.items.isEmpty)
+        await db.close()
+    }
+
+    func testCancelledOrSupersededHistoryReadCannotPublishOldRows() async throws {
+        for cancelled in [true, false] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let db = try SQLiteDatabase(url: root.appendingPathComponent("history.sqlite"))
+            let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
+            let gate = HistoryReadGate(scope)
+            let model = HistoryViewModel(database: db, sessions: gate, scope: scope)
+            try await seed(db, scope: scope.storage)
+            let watch = Task { await model.observeProgress() }
+            defer { watch.cancel() }
+            try await waitForHistory { await gate.waiting }
+            if cancelled { watch.cancel() }
+            await gate.release(as: cancelled ? nil : try scope.advanced())
+            try await waitForHistory { !model.loading }
+            XCTAssertTrue(model.items.isEmpty)
+            XCTAssertEqual(model.error, cancelled ? nil : .staleSession)
+            await db.close()
+            await watch.value
+        }
+    }
+
     func testLegacyTagsPersistWithoutChangingProgressOrRepeatingRequests() async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)

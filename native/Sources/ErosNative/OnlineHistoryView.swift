@@ -2,6 +2,10 @@ import SwiftUI
 import ErosCore
 import ErosServices
 
+extension EnvironmentValues {
+    @Entry var isReaderPresented = false
+}
+
 struct OnlineHistoryView: View {
     let previews: PreviewImageLoader
     private let downloadLibrary: DownloadLibraryRepository
@@ -12,6 +16,9 @@ struct OnlineHistoryView: View {
     @State private var history: HistoryViewModel
     @State private var confirmClear = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.isReaderPresented) private var readerPresented
+    @Environment(\.galleryDownloadListsActive) private var tabActive
+    @ObservedObject private var privacy = PrivacyController.shared
     @Environment(\.galleryTitleNetwork) private var titleNetwork
     init(services: AppContainer, scope: SessionScope, previews: PreviewImageLoader) {
         self.previews = previews
@@ -21,6 +28,7 @@ struct OnlineHistoryView: View {
     }
     @ObservedObject private var rules = LocalRulesCatalog.shared
     var body: some View {
+        let observeHistory = tabActive && phase == .active && !readerPresented && !privacy.locked
         let visibleItems = history.items.filter { !rules.decision($0.summary, account: history.scope.storage.accountID).hidden }
         let rowStatuses = galleryDownloads.rowStatuses(scope: history.scope)
         GalleryCollectionList(source: history.scope) { presentation, viewport in
@@ -144,7 +152,11 @@ struct OnlineHistoryView: View {
             Button("清空阅读历史", role: .destructive) { Task { await history.clear() } }
             Button("取消", role: .cancel) {}
         } message: { Text("将清空此账号在 EH 和 EX 的阅读历史与续读进度。") }
-        .task { await history.load() }
+        .task(id: observeHistory) {
+            guard !Task.isCancelled else { return }
+            guard observeHistory else { history.stopMetadata(); return }
+            await history.observeProgress()
+        }
         .onChange(of: titleNetwork, initial: true) { _, status in
             switch status {
             case .checking: break
@@ -154,7 +166,6 @@ struct OnlineHistoryView: View {
         }
         .refreshable { await history.load() }
         .onDisappear { history.stopMetadata() }
-        .onChange(of: phase) { _, value in if value == .active { Task { await history.load() } } }
         .nativeTabPage(nonScrolling: !history.loading && history.items.isEmpty && history.error == nil)
     }
     private func progressDescription(_ entry: HistoryEntry) -> String {

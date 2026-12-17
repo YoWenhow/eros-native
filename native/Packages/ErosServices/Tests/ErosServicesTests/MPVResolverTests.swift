@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 import ErosCore
 import ErosNetworking
-import ErosServices
+@testable import ErosServices
 
 private actor MPVSessions: SessionProvider {
     var scope: SessionScope

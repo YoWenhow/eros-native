@@ -185,6 +185,54 @@ private actor CommentWire: HTTPTransport {
         let ref=GalleryReference(key:GalleryKey(site:.ex,galleryID:try GalleryID(43)),token:try SensitiveText("other"))
         let different=try await reopened.load(request:GalleryRequest(reference:ref,scope:c.request.scope));XCTAssertEqual(different.body,"")
     }
+    func testFailedFinishReleasesActiveIDAndReopenRequiresConfirmation() async throws {
+        let c = try context([])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let lease = StorageLease()
+        let store = CommentDraftStore(root: c.root, sessions: c.sessions, storageLease: lease)
+        let mutation = try CommentMutation(request: c.request, action: .post, text: "keep on failure")
+        _ = try await store.begin(mutation)
+        lease.revoke()
+        do {
+            _ = try await store.finish(mutation, state: .confirmed, reason: nil)
+            XCTFail("revoked lease accepted write")
+        } catch AppError.cancelled {}
+        // An inactive ID forces recovery to persist unknown, even on the original actor.
+        do {
+            _ = try await store.load(request: c.request)
+            XCTFail("stale operation remained active")
+        } catch AppError.cancelled {}
+        let recovered = try await c.store.load(request: c.request)
+        XCTAssertEqual(recovered.state, .unknown)
+        XCTAssertEqual(recovered.operationID, mutation.id)
+        XCTAssertEqual(recovered.body, mutation.text)
+        do {
+            _ = try await c.store.begin(mutation)
+            XCTFail("unconfirmed post was replayed")
+        } catch CommentMutationError.pending {}
+    }
+
+    func testLateFinishCannotClearNewSubmission() async throws {
+        let c = try context([])
+        defer { try? FileManager.default.removeItem(at: c.root) }
+        let old = try CommentMutation(request: c.request, action: .post, text: "old")
+        let next = try CommentMutation(request: c.request, action: .post, text: "new")
+        _ = try await c.store.begin(old)
+        _ = try await c.store.finish(old, state: .unknown, reason: .unconfirmed)
+        _ = try await c.store.resolve(request: c.request, operationID: old.id, success: false)
+        _ = try await c.store.begin(next)
+        do {
+            _ = try await c.store.finish(old, state: .confirmed, reason: nil)
+            XCTFail("late receipt consumed another operation")
+        } catch AppError.staleSession {}
+        let active = try await c.store.load(request: c.request)
+        XCTAssertEqual(active.state, .submitting)
+        XCTAssertEqual(active.operationID, next.id)
+        XCTAssertEqual(active.body, next.text)
+        let result = try await c.store.finish(next, state: .confirmed, reason: nil)
+        XCTAssertTrue(result.body.isEmpty)
+    }
+
     func testRestartDuringSubmittingConservativelyRequiresConfirmation() async throws {
         let c=try context([]);defer { try? FileManager.default.removeItem(at:c.root) }
         let operation=try CommentMutation(request:c.request,action:.post,text:"in flight")

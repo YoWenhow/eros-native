@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ErosCore
 import F21ArchiveExtraction
+import ZIPFoundation
 @testable import ErosServices
 
 @Suite struct ArchiveFileInstallerTests {
@@ -80,6 +81,68 @@ import F21ArchiveExtraction
         #expect(!FileManager.default.fileExists(atPath:stage.path))
     }
 
+    private func siteInstaller(_ root:URL) -> ArchiveFileInstaller {
+        ArchiveFileInstaller(libraryRoot:root) { bytes in
+            if bytes.starts(with:[0xff,0xd8,0xff]) ||
+               bytes.starts(with:[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]) {
+                return
+            }
+            // RIFF also wraps non-image data. Check the WebP form, first chunk and declared size.
+            let chunk=bytes.dropFirst(12).prefix(4)
+            guard bytes.count >= 20, bytes.starts(with:"RIFF".utf8),
+                  bytes.dropFirst(8).starts(with:"WEBP".utf8),
+                  ["VP8 ", "VP8L", "VP8X"].contains(where: { chunk.elementsEqual($0.utf8) }),
+                  bytes.dropFirst(4).prefix(4).reversed().reduce(0, { ($0 << 8) | Int($1) }) == bytes.count-8 else {
+                throw AppError.unsupportedContent
+            }
+        }
+    }
+
+    // One lossless WebP pixel. Exercise the same validator as the optional site sample.
+    private var webP:Data {
+        Data(base64Encoded:"UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")!
+    }
+
+    private func mixedArchive(in stage:URL, secondPage:Data) throws -> URL {
+        let url=stage.appendingPathComponent("mixed.zip")
+        try FileManager.default.copyItem(at:fixture,to:url)
+        let archive=try Archive(url:url,accessMode:.update)
+        try archive.addEntry(with:"02_page.webp",type:.file,uncompressedSize:Int64(secondPage.count)) { offset,size in
+            let start=Int(offset)
+            return secondPage.subdata(in:start..<(start+size))
+        }
+        return url
+    }
+
+    @Test func siteArchivePublishesAndRecoversMixedPNGAndWebP() throws {
+        let root=try workspace();defer { try? FileManager.default.removeItem(at:root) }
+        let id=UUID(),worker=siteInstaller(root)
+        let stage=try worker.prepare(jobID:id)
+        let archive=try mixedArchive(in:stage,secondPage:webP)
+        let pages=try worker.publish(archiveURL:archive,jobID:id,expectedPages:2)
+        #expect(pages.count == 2)
+        #expect(pages.allSatisfy { $0.state == .completed && $0.contentDigest != nil })
+        let file=root.appendingPathComponent("Downloads/\(id.uuidString)/1.img")
+        #expect(try Data(contentsOf:file) == webP)
+        #expect(try siteInstaller(root).recover(jobID:id,expectedPages:2) == pages)
+        #expect(!FileManager.default.fileExists(atPath:stage.path))
+    }
+
+    @Test func siteArchiveRejectsOtherRIFFAndTruncatedWebP() throws {
+        let root=try workspace();defer { try? FileManager.default.removeItem(at:root) }
+        let worker=siteInstaller(root)
+        var wave=webP
+        wave.replaceSubrange(8..<12,with:"WAVE".utf8)
+        for invalid in [wave,Data(webP.dropLast())] {
+            let id=UUID(),stage=try worker.prepare(jobID:id)
+            let archive=try mixedArchive(in:stage,secondPage:invalid)
+            #expect(throws:AppError.unsupportedContent) {
+                _=try worker.publish(archiveURL:archive,jobID:id,expectedPages:2)
+            }
+            #expect(try worker.recover(jobID:id,expectedPages:2) == nil)
+        }
+    }
+
     /// Private acceptance sample is supplied by environment only; never print or package it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["F21_SAMPLE_ZIP"] != nil, "F21_SAMPLE_ZIP is required for the supplied archive check"))
     func privateSiteArchivePublishesExactPages() throws {
@@ -88,12 +151,7 @@ import F21ArchiveExtraction
         let expected=Int(environment["F21_SAMPLE_EXPECTED_PAGES"] ?? "63") ?? 0
         #expect(expected > 0)
         let root=try workspace();defer { try? FileManager.default.removeItem(at:root) }
-        let worker=ArchiveFileInstaller(libraryRoot:root) { bytes in
-            guard bytes.starts(with:[0xff,0xd8,0xff]) ||
-                  bytes.starts(with:[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]) else {
-                throw AppError.unsupportedContent
-            }
-        }
+        let worker=siteInstaller(root)
         let id=UUID(),stage=try worker.prepare(jobID:id)
         let archive=stage.appendingPathComponent("private.zip")
         try FileManager.default.copyItem(at:URL(fileURLWithPath:path),to:archive)

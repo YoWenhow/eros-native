@@ -1059,9 +1059,6 @@ public actor SessionManager: SessionProvider, RequestCredentials, SiteLoginObser
         guard pendingLogin?.attempt == attempt, revision == attempt.revision, archive.activeProfileID == attempt.sourceProfileID else { throw AppError.staleSession }
         try Task.checkCancellation()
     }
-    public func submitLogin(cookies: [SessionCookie], site: Site, attempt: LoginAttempt) async throws -> SessionSnapshot {
-        try await performLogin(cookies: cookies, site: site, attempt: attempt, verifier: nil)
-    }
     // Internal verifier seam for deterministic tests; production always uses LiveSessionVerifier.
     func performLogin(cookies: [SessionCookie], site: Site, attempt: LoginAttempt, verifier: (any SessionVerifier)?, stageOnly:Bool=false) async throws -> SessionSnapshot {
         try checkLogin(attempt)

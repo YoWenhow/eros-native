@@ -4,8 +4,8 @@ import WebKit
 import ErosCore
 
 /// Owns one ephemeral WebKit store. No default browser store or Apple credentials are accessed.
-@MainActor public final class CookieBridge: NSObject, WKHTTPCookieStoreObserver {
-    public let dataStore: WKWebsiteDataStore
+@MainActor final class CookieBridge: NSObject, WKHTTPCookieStoreObserver {
+    let dataStore: WKWebsiteDataStore
     private let manager: SessionManager
     private var listener: Task<Void, Never>?
     private var contextRegistration:UUID?
@@ -15,12 +15,12 @@ import ErosCore
     private var webChanged = false
     private var applied: SessionSnapshot?
     private var baseline: [SessionCookie] = []
-    public private(set) var failed = false
-    public init(manager: SessionManager) {
+    private(set) var failed = false
+    init(manager: SessionManager) {
         self.manager = manager; dataStore = .nonPersistent()
         super.init()
     }
-    public func start() {
+    func start() {
         guard listener == nil else { return }
         if contextRegistration==nil {
             do {contextRegistration=try WebSessionContexts.shared.register(store:dataStore){[weak self] in self?.stop();await self?.clear()}}
@@ -38,13 +38,13 @@ import ErosCore
         let registration=contextRegistration
         Task{@MainActor in if let registration{WebSessionContexts.shared.unregister(registration)}}
     }
-    public func stop() {
+    func stop() {
         // A stopped but still-live view can retain its WebKit store. Keep that
         // context registered until it is cleared or its owner is deallocated.
         listener?.cancel(); listener = nil
         dataStore.httpCookieStore.remove(self)
     }
-    public func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { schedule(web: true) }
+    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { schedule(web: true) }
     private func schedule(web: Bool) {
         guard !clearing else { return }
         if web { webChanged = true }
@@ -110,7 +110,7 @@ import ErosCore
             && cookie.expiresDate == item.expires
     }
     /// Explicit logout cleanup is awaited before the UI reports completion.
-    public func clear() async {
+    func clear() async {
         clearing = true; pending = false; webChanged = false
         while running { try? await Task.sleep(for: .milliseconds(10)) }
         applied = nil; baseline = []

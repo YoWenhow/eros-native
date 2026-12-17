@@ -515,6 +515,22 @@ final class LiveVerificationTests: XCTestCase, @unchecked Sendable {
         let result = try await manager.snapshot(); XCTAssertEqual(result.status, .needsVerification); XCTAssertTrue(result.ehAuthenticated)
         let count = await transport.requests.count; XCTAssertEqual(count, 1)
     }
+    func testGuestSettingsRequireLoginAndRejectStaleResponse() async throws {
+        let scope = SessionScope(storage: StorageScope(accountID: SessionManager.guest, site: .eh), generation: 0)
+        let request = HTTPRequest(id: UUID(), scope: scope, url: URL(string: "https://e-hentai.org/uconfig.php")!,
+            method: .get, headers: ["Accept": "text/html"])
+        let wire = VerificationTransport([(200, "<input type=password>", [:])])
+        let response = try await wire.send(request: request)
+        XCTAssertEqual(try ProtectedSettingsParser.parse(response, request: request), .loginRequired)
+        let newer = HTTPRequest(id: request.id, scope: try scope.advanced(), url: request.url,
+            method: .get, headers: [:])
+        XCTAssertThrowsError(try ProtectedSettingsParser.parse(response, request: newer)) {
+            XCTAssertEqual($0 as? AppError, .staleSession)
+        }
+        let requests = await wire.requests
+        XCTAssertEqual(requests.count, 1)
+    }
+
     func testNoCredentialsDoesNotContactServer() async throws {
         let manager = SessionManager(store: MemoryStore()); try await manager.restore()
         let scope = try await manager.current().scope; let transport = VerificationTransport([])

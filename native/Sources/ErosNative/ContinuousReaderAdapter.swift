@@ -10,6 +10,8 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
     let startFraction: Double
     let retry: Int
     let active: Bool
+    let topBarHeight: CGFloat
+    let bottomBarHeight: CGFloat
     let onSelect: (Int) -> Void
     let onTap: () -> Void
     let onViewport: (ReaderPrefetchViewport) -> Void
@@ -18,12 +20,22 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
     func updateUIView(_ view: ContinuousReaderScrollView, context: Context) {
         view.onSelect = onSelect; view.onTap = onTap; view.onViewport = onViewport
         view.onReadable = onReadable
+        view.barInsets = UIEdgeInsets(top: topBarHeight, left: 0, bottom: bottomBarHeight, right: 0)
         view.update(selected: selected, retry: retry, active: active)
     }
     static func dismantleUIView(_ view: ContinuousReaderScrollView, coordinator: ()) { view.stop() }
 }
 
 @MainActor final class ContinuousReaderScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    var barInsets: UIEdgeInsets = .zero {
+        didSet { if barInsets != oldValue { setNeedsLayout() } }
+    }
+    fileprivate var transferViewport: CGRect {
+        let top = safeAreaInsets.top + barInsets.top
+        let bottom = safeAreaInsets.bottom + barInsets.bottom
+        guard bounds.height > top + bottom else { return bounds }
+        return bounds.inset(by: UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0))
+    }
     private let model: ReaderViewModel
     private let memory: ReaderImageMemory
     private var geometry = VerticalReaderGeometry(count: 0, width: 1)
@@ -155,6 +167,8 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
             tile.imageBlockOverlay?.setControlRegion(CGRect(x: 0, y: top, width: tile.bounds.width, height: min(300, tile.bounds.height)))
             if visible?.contains(index) == true {
                 if tile.needsLoad { start(tile, index: index) }
+                // Scrolling changes the visible part of a tile even if its bounds stay fixed.
+                tile.positionTransfer()
             } else if tile.loader != nil {
                 tile.cancel()
             }
@@ -298,12 +312,11 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
     }
     func showTransfer(_ loader: ReaderViewModel, loadStartedAt: TimeInterval) {
         hideTransfer()
-        guard let page=try? PageIndex(index) else { return }
-        let overlay = ReaderTransferOverlay(
-            owner: .reader(loader.document.scope, loader.document.reference.key.galleryID, page),
-            loadStartedAt: loadStartedAt
-        )
-        transfer=overlay;addSubview(overlay);message.isHidden=true;setNeedsLayout()
+        guard let overlay = ReaderTransferOverlay(loader: loader, index: index, loadStartedAt: loadStartedAt) else { return }
+        transfer = overlay
+        addSubview(overlay)
+        message.isHidden = true
+        setNeedsLayout()
     }
     func hideTransfer() { transfer?.removeFromSuperview();transfer=nil }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -311,8 +324,18 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
     override func layoutSubviews() {
         super.layoutSubviews(); picture.frame = bounds
         imageBlockOverlay?.frame = bounds
-        transfer?.frame=CGRect(x:12,y:max(0,(bounds.height-90)/2),width:max(0,bounds.width-24),height:90)
+        positionTransfer()
         ReaderPageStatusLayout.apply(bounds: bounds, message: message, scroll: statusScroll, retry: retry)
+    }
+    func positionTransfer() {
+        guard let transfer else { return }
+        let viewport: CGRect?
+        if let scroll = superview as? ContinuousReaderScrollView, bounds.height > scroll.bounds.height {
+            viewport = convert(scroll.transferViewport, from: scroll)
+        } else {
+            viewport = nil
+        }
+        transfer.place(in: bounds, viewport: viewport)
     }
     func cancel() {
         hideTransfer()

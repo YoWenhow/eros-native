@@ -1,5 +1,6 @@
 import SwiftUI
 import ErosCore
+import ErosServices
 
 struct ImageTransferProgressView: View {
     let owner: TransferOwner
@@ -70,6 +71,16 @@ private struct ReaderLoadingTrack: View {
 
 @MainActor final class ReaderTransferOverlay:UIView {
     private let content:UIView
+    convenience init?(loader: ReaderViewModel, index: Int, loadStartedAt: TimeInterval) {
+        guard let page = try? PageIndex(index) else { return nil }
+        self.init(owner: .reader(loader.document.scope, loader.document.reference.key.galleryID, page),
+                  loadStartedAt: loadStartedAt)
+    }
+
+    func place(in bounds: CGRect, viewport: CGRect? = nil) {
+        frame = VerticalReaderGeometry.transferFrame(in: bounds, viewport: viewport)
+    }
+
     init(owner: TransferOwner, loadStartedAt: TimeInterval) {
         let accent = PreferencesStore.shared.value.appAccent
         content = UIHostingConfiguration {

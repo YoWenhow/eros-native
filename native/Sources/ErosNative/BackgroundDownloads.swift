@@ -54,41 +54,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
     private var storageFailed = false
     private var admissions = BackgroundTransferAdmissions()
     private let policy = ImagePipeline.productionPolicy
-    private var probeArmed = false
-    private var probeTask: URLSessionDownloadTask?
-    private var probeKey: String?
-    private var probeBackground = false
-    private var probeMessage = "未运行"
-    var probeStatus: String { lock.lock(); defer { lock.unlock() }; return probeMessage }
-    func armProbe() {
-        lock.lock(); defer { lock.unlock() }
-        guard probeKey == nil else { return }
-        probeArmed = true; probeBackground = false
-        probeMessage = "已启用：请开始或继续未完成下载，等待收到字节后暂停的提示。"
-    }
-    func endProbe() {
-        lock.lock(); let task = probeTask
-        probeArmed = false; probeTask = nil; probeKey = nil; probeBackground = false
-        probeMessage = "已退出定向测试，正常下载继续"
-        lock.unlock(); task?.resume()
-    }
-    func resumeProbeInBackground() {
-        lock.lock()
-        guard let task = probeTask, probeKey != nil else { lock.unlock(); return }
-        probeTask = nil; probeBackground = true
-        probeMessage = "已进入后台并恢复同一系统任务，等待真实收件"
-        let record = task.taskDescription.flatMap { records[$0] }
-        lock.unlock()
-        if let record { Task { await ReaderLog.record(.backgroundProbeResumed, request: record.ticket.jobID, attempt: 2, pageIndex: record.ticket.index.value, phase: "sameSystemTask") } }
-        task.resume()
-    }
-    private func timeoutProbe(key: String, suspendedTask: URLSessionDownloadTask) {
-        lock.lock()
-        guard probeKey == key, probeTask === suspendedTask else { lock.unlock(); return }
-        probeTask = nil; probeKey = nil; probeBackground = false
-        probeMessage = "未完成：等待锁屏超时，已恢复正常下载，可重新启用"
-        lock.unlock(); suspendedTask.resume()
-    }
     private override init() { super.init() }
 
     private func reconnect(protectedStorageAvailable: Bool = true) throws -> URLSession {
@@ -404,7 +369,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             admissions.retire(ticket)
         }
         TransferProgress.shared.finish(id:"download:"+ticket.key)
-        if probeKey == ticket.key { probeTask = nil; probeKey = nil; probeBackground = false; probeMessage = "未完成：任务已取消或切换，请重新启用" }
         releaseRestoredDisplayLease(ticket.key)
         let taskID = records.removeValue(forKey: ticket.key)?.taskID
         let waiter = taskID.flatMap { handoff.take(ticket, taskID: $0) }
@@ -424,34 +388,13 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
         }
         guard let key = downloadTask.taskDescription else { return }
         let taskID = downloadTask.taskIdentifier
-        let held = lock.withLock { () -> BackgroundTransferTicket? in
+        lock.withLock {
             guard self.session === session, let record = records[key], record.taskID == taskID,
-                  !record.complete else { return nil }
+                  !record.complete else { return }
             let progressID = "download:" + key
             TransferProgress.shared.begin(id: progressID, owner: .download(record.ticket.storage, record.ticket.jobID), replacing: false)
             TransferProgress.shared.update(id: progressID, received: totalBytesWritten, expected: totalBytesExpectedToWrite, delta: bytesWritten)
-            guard probeArmed, totalBytesWritten > 0, DownloadApplicationState.shared.value == 0 else { return nil }
-            probeArmed = false
-            probeKey = key
-            probeBackground = false
-            return record.ticket
         }
-        guard let held else { return }
-        downloadTask.suspend()
-        let retained = lock.withLock {
-            guard probeKey == key, let record = records[key], record.taskID == taskID,
-                  record.ticket == held, !record.complete else { return false }
-            probeTask = downloadTask
-            probeMessage = "已收到真实字节并暂停传输：请现在锁屏，等待60秒后返回。"
-            return true
-        }
-        guard retained else { downloadTask.resume(); return }
-        Task { await ReaderLog.record(.backgroundProbeHeld, request: held.jobID, attempt: 0, pageIndex: held.index.value, phase: "receivedBytesThenSuspend") }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 90) { [weak self, weak downloadTask] in
-            guard let downloadTask else { return }
-            self?.timeoutProbe(key: key, suspendedTask: downloadTask)
-        }
-        if DownloadApplicationState.shared.value == 2 { resumeProbeInBackground() }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -477,21 +420,8 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
                 let deliver = try handoff.receive(bytes, ticket: record.ticket, taskID: taskID,
                     inbox: inbox, records: &records, route: receiptRoute)
                 let state = DownloadApplicationState.shared.value
-                var probePassed: Bool?
-                if probeKey == key {
-                    let passed = probeBackground && state == 2
-                    probePassed = passed
-                    probeMessage = passed ? "PASS：同一任务进入后台后收件并持久保存" : "未覆盖：传输在进入后台前已完成，请重新启用后换未下载页"
-                    probeTask = nil
-                    probeKey = nil
-                    probeBackground = false
-                }
                 return {
-                    Task { [probePassed] in
-                        if let probePassed {
-                            await ReaderLog.record(.backgroundProbeResult, request: record.ticket.jobID, attempt: state,
-                                pageIndex: record.ticket.index.value, phase: probePassed ? "PASS" : "NOT_COVERED")
-                        }
+                    Task {
                         await ReaderLog.record(.backgroundReceived, request: record.ticket.jobID, attempt: state,
                             status: response?.statusCode, pageIndex: record.ticket.index.value, phase: "inboxDurable")
                     }
@@ -561,12 +491,6 @@ final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecke
             // didFinishDownloadingTo already classified an HTTP or file error.
             // The subsequent success callback carries no better error information.
             guard error != nil || record.errorCode == nil else { return nil }
-            if probeKey == key {
-                probeTask = nil
-                probeKey = nil
-                probeBackground = false
-                probeMessage = "未通过：定向任务失败，请导出诊断"
-            }
             let failure = status.flatMap(BackgroundImageResponse.error(forStatus:))
                 ?? error.map { AppError.transport(code: ($0 as NSError).code) } ?? .unsupportedContent
             let code = ReaderLog.failureCode(failure)
@@ -647,7 +571,6 @@ private final class DownloadApplicationState: @unchecked Sendable {
     var value: Int { lock.lock(); defer { lock.unlock() }; return state }
     private func update(_ value: Int) {
         lock.lock(); state = value; lock.unlock()
-        if value == 2 { BackgroundDownloads.shared.resumeProbeInBackground() }
         Task { @MainActor in
             guard NativeProtectedStorage.isAvailable else { return }
             switch value {

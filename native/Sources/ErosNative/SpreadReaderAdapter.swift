@@ -131,7 +131,8 @@ struct SpreadReaderAdapter: UIViewRepresentable {
         for index in order {
             guard let tile = tiles[index] else { continue }
             tile.loader?.mode = mode
-            if resumed || presentationChanged || (tile.task == nil && tile.picture.image == nil && !tile.failed) { start(tile, retry: false) }
+            let needsLoad = tile.task == nil && tile.picture.image == nil && tile.imageBlockOverlay == nil && !tile.failed
+            if resumed || presentationChanged || needsLoad { start(tile, retry: false) }
         }
         if retry != lastRetry {
             let requested = retry > lastRetry
@@ -239,10 +240,15 @@ struct SpreadReaderAdapter: UIViewRepresentable {
                 if self.memory.isBlocked(loader) {
                     tile.picture.image = nil
                     let overlay = ReaderImageBlockOverlay(loader: loader, memory: self.memory) { [weak self, weak tile] in
-                        tile?.imageBlockOverlay?.removeFromSuperview(); tile?.imageBlockOverlay = nil
-                        tile?.picture.image = image
-                        self?.publishReadable()
-                        self?.autoAdvance.readable(page, presentation: presentation)
+                        guard let self, let tile, self.active, self.tiles[index] === tile,
+                              tile.ticket == ticket, tile.loader === loader else { return }
+                        tile.imageBlockOverlay?.removeFromSuperview()
+                        tile.imageBlockOverlay = nil
+                        tile.picture.image = image
+                        self.setNeedsLayout()
+                        self.layoutIfNeeded()
+                        self.publishReadable()
+                        self.autoAdvance.readable(page, presentation: presentation)
                     }
                     tile.imageBlockOverlay = overlay; tile.addSubview(overlay)
                     self.autoAdvance.pause(.modeChanged)
@@ -329,8 +335,10 @@ struct SpreadReaderAdapter: UIViewRepresentable {
             return 1 / (memory.aspectRatios[index] ?? 1.5)
         }
         let geometry = SpreadReaderGeometry(width: fittedSize.width, height: fittedSize.height, aspectRatios: ratios)
-        for (column, index) in order.enumerated() where column < geometry.frames.count {
-            var frame = geometry.frames[column]
+        let blocked = IndexSet(order.indices.filter { tiles[order[$0]]?.imageBlockOverlay != nil })
+        let frames = geometry.displayFrames(blockedColumns: blocked)
+        for (column, index) in order.enumerated() where column < frames.count {
+            var frame = frames[column]
             if tiles[index]?.failed == true {
                 // Grow only this column's error canvas, not the peer image or
                 // the spread's page/zoom geometry. Retry restores the image fit.
@@ -391,12 +399,11 @@ struct SpreadReaderAdapter: UIViewRepresentable {
     }
     func showTransfer(_ loader: ReaderViewModel, loadStartedAt: TimeInterval) {
         hideTransfer()
-        guard let page=try? PageIndex(index) else { return }
-        let overlay = ReaderTransferOverlay(
-            owner: .reader(loader.document.scope, loader.document.reference.key.galleryID, page),
-            loadStartedAt: loadStartedAt
-        )
-        transfer=overlay;addSubview(overlay);message.isHidden=true;setNeedsLayout()
+        guard let overlay = ReaderTransferOverlay(loader: loader, index: index, loadStartedAt: loadStartedAt) else { return }
+        transfer = overlay
+        addSubview(overlay)
+        message.isHidden = true
+        setNeedsLayout()
     }
     func hideTransfer() { transfer?.removeFromSuperview();transfer=nil }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -405,7 +412,7 @@ struct SpreadReaderAdapter: UIViewRepresentable {
     override func layoutSubviews() {
         super.layoutSubviews(); picture.frame = bounds
         imageBlockOverlay?.frame = bounds
-        transfer?.frame=CGRect(x:12,y:max(0,(bounds.height-90)/2),width:max(0,bounds.width-24),height:90)
+        transfer?.place(in: bounds)
         ReaderPageStatusLayout.apply(bounds: bounds, message: message, scroll: statusScroll, retry: retry)
     }
     func stop() { hideTransfer(); imageBlockOverlay?.removeFromSuperview(); imageBlockOverlay = nil; ticket = UUID(); task?.cancel(); task = nil; loader?.stop(); loader = nil }

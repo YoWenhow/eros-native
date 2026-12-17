@@ -4,7 +4,7 @@ import ErosNetworking
 
 /// One reader, one gallery. The ordinary ReaderDocument supplies stable page identity.
 /// Successful MPV data feeds the existing ImagePipeline; no alternate history/download store.
-public actor MPVImagePageResolver: ImagePageResolver {
+actor MPVImagePageResolver: ImagePageResolver {
     private let client: HTTPClient
     private let sessions: SessionGuard
     private let repository: any GalleryRepository
@@ -15,10 +15,10 @@ public actor MPVImagePageResolver: ImagePageResolver {
     private var generation = UUID()
     private var bootstrap: Task<RequestContext, any Error>?
     private var bootstrapID: UUID?
-    public init(client: HTTPClient, sessions: any SessionProvider, repository: any GalleryRepository, reference: GalleryReference, scope: SessionScope) {
+    init(client: HTTPClient, sessions: any SessionProvider, repository: any GalleryRepository, reference: GalleryReference, scope: SessionScope) {
         self.client = client; self.sessions = SessionGuard(provider: sessions); self.repository = repository; self.reference = reference; self.scope = scope
     }
-    public func invalidate() async {
+    func invalidate() async {
         generation = UUID(); bootstrap?.cancel(); bootstrap = nil; bootstrapID = nil; ticket = nil; await adapter.invalidate()
     }
     private func directory() async throws -> RequestContext {
@@ -52,7 +52,7 @@ public actor MPVImagePageResolver: ImagePageResolver {
             throw error
         }
     }
-    public func resolve(request: ImageResolutionRequest) async throws -> ResolvedImage {
+    func resolve(request: ImageResolutionRequest) async throws -> ResolvedImage {
         let epoch = generation
         do {
             try await sessions.check(scope)

@@ -39,6 +39,14 @@ import ErosServices
 /// A page retains its own main scroll view, obtained only from a marker inside
 /// that scroll view's real content. No global view search or screen hit-testing.
 @MainActor final class NativePageScroll: ObservableObject {
+    static var hasPresentedModal: Bool {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows).contains {
+                $0.isKeyWindow && $0.rootViewController?.presentedViewController != nil
+            }
+    }
+
     private weak var scroll: UIScrollView?
     private weak var searchFirstMarker: UIView?
     private var searchStart: (owner: UUID, align: @MainActor (Bool) -> Void)?
@@ -63,7 +71,7 @@ import ErosServices
             atTop: searchStart == nil ? scroll.contentOffset.y <= restingY + 1 : firstSearchRowIsVisible(in: scroll))
     }
     func attach(_ scroll: UIScrollView) {
-        guard enabled, scroll.window != nil, !LibraryTabActions.hasPresentedModal else { return }
+        guard enabled, scroll.window != nil, !Self.hasPresentedModal else { return }
         if self.scroll !== scroll { cancel(); self.scroll = scroll }
     }
     func registerSearchStart(owner: UUID, align: @escaping @MainActor (Bool) -> Void) {

@@ -392,6 +392,7 @@ struct OnlineReaderView: View {
             if model.mode == .vertical {
                 ContinuousReaderAdapter(model: model, memory: memory, selected: selected, startFraction: resumeFraction,
                     retry: retry, active: viewportActive,
+                    topBarHeight: recoveryTopInset, bottomBarHeight: recoveryBottomInset,
                     onSelect: { autoAdvance.pause(.manualNavigation); selected = $0 },
                     onTap: { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { controls.toggle() } },
                     onViewport: { reportPrefetchViewport($0, for: viewport) },
@@ -474,7 +475,8 @@ struct OnlineReaderView: View {
             }
     }
     private var readerOptions: some View {
-        Menu {
+        let canBlock = activeImageLoader?.contentDigest != nil
+        return Menu {
             if variantContext != nil {
                 Button("切换已下载版本", systemImage: "arrow.left.arrow.right") {
                     autoAdvance.pause(.modeChanged)
@@ -538,7 +540,7 @@ struct OnlineReaderView: View {
                 blockTarget = BlockTarget(loader: loader, digest: digest, image: bitmap)
                 blockNote = ""
                 showBlockEditor = true
-            }.disabled(activeImageLoader?.contentDigest == nil)
+            }.disabled(!canBlock)
             Button(model.count == 0 ? "重试加载页面" : (offlineLoad == nil ? "重新下载本页" : "重新读取本页"),
                    systemImage: "arrow.clockwise", action: retryCurrentPage)
         } label: {

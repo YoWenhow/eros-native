@@ -30,4 +30,30 @@ final class VerticalReaderTests: XCTestCase {
         XCTAssertEqual(layout.anchor(at: 999999).fraction, 1)
         XCTAssertEqual(layout.visible(from: 128, to: 3000), 1...1)
     }
+
+    func testLongPageProgressStaysInsideUnobscuredViewport() {
+        let tile = CGRect(x: 0, y: 0, width: 440, height: 9841.4)
+        let centered = VerticalReaderGeometry.transferFrame(in: tile)
+        for top: CGFloat in [-180, 100, 4530, 8800, 9620] {
+            let viewport = CGRect(x: 0, y: top, width: 440, height: 700)
+            let frame = VerticalReaderGeometry.transferFrame(in: tile, viewport: viewport)
+            XCTAssertTrue(tile.contains(frame))
+            XCTAssertTrue(viewport.contains(frame))
+            XCTAssertEqual(frame.size, centered.size)
+            if viewport.contains(centered) { XCTAssertEqual(frame, centered) }
+        }
+    }
+
+    func testProgressKeepsNormalCenterAndHandlesPartialPage() {
+        let tile = CGRect(x: 0, y: 0, width: 440, height: 660)
+        let normal = CGRect(x: 12, y: 285, width: 416, height: 90)
+        XCTAssertEqual(VerticalReaderGeometry.transferFrame(in: tile), normal)
+        XCTAssertEqual(VerticalReaderGeometry.transferFrame(in: tile, viewport: tile), normal)
+        let other = tile.offsetBy(dx: 0, dy: 690)
+        XCTAssertEqual(VerticalReaderGeometry.transferFrame(in: tile, viewport: other), normal)
+        let sliver = tile.offsetBy(dx: 0, dy: 630)
+        let partial = VerticalReaderGeometry.transferFrame(in: tile, viewport: sliver)
+        XCTAssertTrue(tile.contains(partial))
+        XCTAssertTrue(partial.intersects(sliver))
+    }
 }

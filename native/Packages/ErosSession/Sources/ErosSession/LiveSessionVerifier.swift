@@ -238,12 +238,4 @@ public struct LiveSessionVerifier: SessionVerifier {
         return try ProtectedSettingsParser.parse(await transport.send(request: request), request: request)
     }
     public func cookiesAfterVerification() async -> [SessionCookie]? { await cookies.snapshot() }
-    /// Anonymous real-network probe; has no access to saved credentials or a WebKit store.
-    public static func checkGuestBoundary() async throws -> Bool {
-        let scope = SessionScope(storage: StorageScope(accountID: SessionManager.guest, site: .eh), generation: 0)
-        let request = HTTPRequest(id: UUID(), scope: scope, url: URL(string: "https://e-hentai.org/uconfig.php")!,
-            method: .get, headers: ["Accept":"text/html"])
-        let response = try await URLSessionTransport().send(request: request)
-        return try ProtectedSettingsParser.parse(response, request: request) == .loginRequired
-    }
 }

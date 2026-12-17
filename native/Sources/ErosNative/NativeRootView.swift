@@ -457,6 +457,7 @@ struct NativeTabShell: View {
         .environmentObject(profiles)
         .environment(\.galleryTitleLookup, privacy.locked ? nil : online.services?.galleryTitleLookup)
         .environment(\.galleryTitleNetwork, titleNetwork)
+        .environment(\.isReaderPresented, readingPage)
         .disabled(profiles.busy)
         .accessibilityHidden(profiles.busy)
         .fullScreenCover(item: navigation.readerBinding()) { reader in

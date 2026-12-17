@@ -234,7 +234,10 @@ public actor ArchiveOperationService {
         }
         return current
     }
-    public func create(confirmed: ArchiveOffer, request: GalleryRequest) async throws -> ArchiveOperation {
+    /// Only an explicit action on an offer displayed alongside this exact
+    /// snapshot can start a separate attempt. Recovery never supplies one.
+    public func create(confirmed: ArchiveOffer, request: GalleryRequest,
+                       replacing previous: ArchiveOperation? = nil) async throws -> ArchiveOperation {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         try await check(request.scope)
@@ -242,7 +245,16 @@ public actor ArchiveOperationService {
         guard confirmed.quote.scope==request.scope,confirmed.quote.gallery==content.gallery else { throw AppError.scopeMismatch }
         guard pending.insert(content).inserted else { throw ArchiveContractError.invalidTransition }
         defer { pending.remove(content) }
-        if let old=try await store.operation(key:content),old.state != .idle { throw ArchiveContractError.invalidTransition }
+        let old = try await store.operation(key: content)
+        if let previous {
+            guard old == previous, previous.acceptsNewOffer else { throw ArchiveContractError.invalidTransition }
+            if let id = previous.downloadJobID, database == nil || transferTasks[id] != nil {
+                throw ArchiveContractError.invalidTransition
+            }
+        } else if let old, old.state != .idle {
+            throw ArchiveContractError.invalidTransition
+        }
+        try await check(request.scope)
         let freshOffers=try await quoteReader.read(request)
         try await check(request.scope)
         guard let fresh = freshOffers.first(where: { $0.variant == confirmed.variant }) else {
@@ -250,20 +262,35 @@ public actor ArchiveOperationService {
                 outcome: .failed(AppDiagnosticCode("ARCHIVE_QUOTE_CHANGED")))
             throw ArchiveContractError.quoteChanged
         }
-        // Validate the exact POST while no purchase-attempt record exists yet.
-        let submission=try makeSubmission(fresh,scope:request.scope)
-        let initial=try await store.insert(ArchiveOperation(owner:content.account,gallery:content.gallery,
-                                                           variant:content.variant,addedAt:Date()))
+        // Never submit the displayed form or reuse the previous signed address.
+        let submission = try makeSubmission(fresh, scope: request.scope)
+        if let database, try await database.archiveDownload(key: content) != nil {
+            throw ArchiveContractError.invalidTransition
+        }
+        let proposed = try ArchiveOperation(owner: content.account, gallery: content.gallery,
+                                            variant: content.variant, addedAt: Date())
+        let initial = previous == nil ? try await store.insert(proposed) : proposed
+        try await check(request.scope)
         guard initial.state == .idle && !initial.purchaseAttempted else { throw ArchiveContractError.invalidTransition }
         var creating=initial
         try creating.beginQuote(scope:request.scope)
         try creating.receiveQuote(confirmed.quote,scope:request.scope)
         try creating.authorizeCreation(confirmed:confirmed.quote,fresh:fresh.quote,scope:request.scope,now:Date())
         // This durable transition is the gate. Nothing below may POST before it succeeds.
-        try await store.replace(creating,expected:initial)
+        if let previous {
+            try await store.beginNewAttempt(creating, replacing: previous)
+            preparation.removeValue(forKey: previous.id)
+            try? await capabilities.remove(for: previous)
+        } else {
+            try await store.replace(creating,expected:initial)
+        }
         var lastConfirmed: ArchiveCreationStep = .attemptRecorded
         do {
             try await check(request.scope)
+            guard try await store.operation(key: content) == creating else { throw AppError.staleSession }
+            try await check(request.scope)
+            let now = Date()
+            guard now < confirmed.quote.expiresAt, now < fresh.quote.expiresAt else { throw ArchiveContractError.expired }
             let response=try await client.send(submission,expecting:.html,retryTransportFailures:false,retryRateLimits:false)
             lastConfirmed = .responseReceived
             try await check(request.scope)
@@ -392,12 +419,14 @@ public actor ArchiveOperationService {
     public func enqueueDownloadResult(request: GalleryRequest, summary: GallerySummary, variant: DownloadVariant,
                                       destinationFolderID: DownloadFolderID? = nil,
                                       metadata: DownloadLibraryMetadata = .unknown,
-                                      galleryInfo: DownloadGalleryInfo? = nil) async throws -> EnqueueResult {
+                                      galleryInfo: DownloadGalleryInfo? = nil,
+                                      expectedOperationID: UUID? = nil) async throws -> EnqueueResult {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         let pinned = try await execution?.sessionsBySite[request.scope.storage.site]?.current()
         let queued=try await executeDownload(request:request,summary:summary,variant:variant,
-                                             destinationFolderID:destinationFolderID,metadata:metadata,createOnly:true,galleryInfo:galleryInfo)
+                                             destinationFolderID:destinationFolderID,metadata:metadata,createOnly:true,galleryInfo:galleryInfo,
+                                             expectedOperationID:expectedOperationID)
         try storageLease?.check()
         guard let id = queued.operation.downloadJobID else { throw AppError.notFound }
         guard queued.job.state != .completed, transferTasks[id] == nil else { return queued.result }
@@ -560,6 +589,20 @@ public actor ArchiveOperationService {
         return true
     }
 
+    // Only the value transition is shared. Explicit pause and cold recovery commit in opposite order.
+    private static func pausedOperation(_ operation: ArchiveOperation, scope: SessionScope) throws -> ArchiveOperation {
+        var paused = operation
+        switch operation.state {
+        case .ready:
+            try paused.pause(scope: scope)
+        case .transferring, .verifying, .extracting:
+            try paused.interruptTransfer(scope: scope, issue: ArchiveTransferIssue(phase: .file, reason: .interrupted))
+        default:
+            break
+        }
+        return paused
+    }
+
     public func pauseDownload(id: UUID, scope: SessionScope) async throws {
         try storageLease?.admit()
         defer { storageLease?.finish() }
@@ -575,12 +618,7 @@ public actor ArchiveOperationService {
             try await database.updateDownload(paused,expectedGeneration:latest.job.generation)
         }
         if let operation=try await store.operation(key:latest.job.contentKey), operation.downloadJobID == id {
-            var paused=operation
-            if operation.state == .ready { try paused.pause(scope:scope) }
-            else if [.transferring,.verifying,.extracting].contains(operation.state) {
-                try paused.interruptTransfer(scope:scope,
-                    issue:ArchiveTransferIssue(phase:.file,reason:.interrupted))
-            }
+            let paused = try Self.pausedOperation(operation, scope: scope)
             if paused != operation { try await store.replace(paused,expected:operation) }
         }
     }
@@ -594,12 +632,6 @@ public actor ArchiveOperationService {
         guard try await archivedJob(id:id,scope:scope) != nil, let installer else { throw AppError.notFound }
         guard transferTasks[id] == nil else { throw AppError.invalidInput }
         return installer
-    }
-
-    public func discardStaging(id: UUID, scope: SessionScope) async throws {
-        try storageLease?.admit()
-        defer { storageLease?.finish() }
-        try await removableStaging(id: id, scope: scope).removeStaging(jobID: id)
     }
 
     public func resumeDownload(id: UUID, scope: SessionScope) async throws {
@@ -640,12 +672,7 @@ public actor ArchiveOperationService {
             if let operation=try await store.operation(key:job.job.contentKey),
                operation.downloadJobID == job.job.id {
                 guard transferTasks[job.job.id] == nil, !pending.contains(job.job.contentKey) else { continue }
-                var paused=operation
-                if operation.state == .ready { try paused.pause(scope:scope) }
-                else if [.transferring,.verifying,.extracting].contains(operation.state) {
-                    try paused.interruptTransfer(scope:scope,
-                        issue:ArchiveTransferIssue(phase:.file,reason:.interrupted))
-                }
+                let paused = try Self.pausedOperation(operation, scope: scope)
                 if paused != operation { try await store.replace(paused,expected:operation) }
             }
             let paused=try DownloadStateMachine.replacing(job,state:.paused,
@@ -668,7 +695,7 @@ public actor ArchiveOperationService {
     private func executeDownload(request: GalleryRequest, summary: GallerySummary, variant: DownloadVariant,
                                  destinationFolderID: DownloadFolderID?, metadata: DownloadLibraryMetadata,
                                  createOnly: Bool, executionScoped: Bool = false, admittedJob: DownloadJob? = nil,
-                                 galleryInfo: DownloadGalleryInfo? = nil) async throws
+                                 galleryInfo: DownloadGalleryInfo? = nil, expectedOperationID: UUID? = nil) async throws
         -> (operation: ArchiveOperation, result: EnqueueResult, job: DownloadJob) {
         try storageLease?.admit()
         defer { storageLease?.finish() }
@@ -680,6 +707,7 @@ public actor ArchiveOperationService {
         guard pending.insert(content).inserted else { throw ArchiveContractError.invalidTransition }
         defer { pending.remove(content) }
         guard var operation=try await store.operation(key:content), operation.purchaseAttempted,
+              expectedOperationID == nil || expectedOperationID == operation.id,
               operation.state == .ready || operation.downloadJobID != nil && [.paused,.completed].contains(operation.state) else {
             throw ArchiveContractError.invalidTransition
         }

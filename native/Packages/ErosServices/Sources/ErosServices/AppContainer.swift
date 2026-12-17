@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import ErosCore
 import ErosNetworking
 import ErosPersistence
@@ -113,40 +112,5 @@ public struct AppContainer: Sendable {
             downloadFileHealth: DownloadFileHealthVerifier(database: database, root: layout.downloads,
                 validate: archiveImageValidator, publicRoot: storage.publicDownloads), storage: storage,
             galleryTitleLookup: galleryTitles, availableDownloadSites: availableDownloadSites, galleryTitleClient: titleClient)
-    }
-}
-
-/// Shared live/offline ViewModel. T17 supplies navigation; late selections cannot replace the current selection.
-@MainActor @Observable
-public final class GalleryFlowModel {
-    public private(set) var list: PagedResult<GallerySummary>?
-    public private(set) var detail: GalleryDetail?
-    public private(set) var pages: PagedResult<ReaderPage>?
-    public private(set) var loading = false
-    public private(set) var error: AppError?
-    private let repository: any GalleryRepository
-    private var revision = UUID()
-    public init(repository: any GalleryRepository) { self.repository = repository }
-    public func reset() { revision = UUID();list = nil;detail = nil;pages = nil;error = nil;loading = false }
-    public func load(_ request: GalleryListRequest) async {
-        let ticket = UUID();revision = ticket;loading = true;error = nil
-        if list?.context != request.context { list = nil;detail = nil;pages = nil }
-        defer { if revision == ticket { loading = false } }
-        do { let result = try await repository.list(request: request);try Task.checkCancellation();if revision == ticket { list = result } }
-        catch is CancellationError {}
-        catch AppError.cancelled {}
-        catch { if revision == ticket { self.error = error as? AppError ?? .parseMismatch } }
-    }
-    public func open(_ request: ReaderPagesRequest) async {
-        let ticket = UUID();revision = ticket;loading = true;error = nil;detail = nil;pages = nil
-        defer { if revision == ticket { loading = false } }
-        do {
-            let selected = try await repository.detail(request: GalleryRequest(reference: request.reference,scope: request.context.scope))
-            let result = try await repository.readerPages(request: request)
-            try Task.checkCancellation()
-            if revision == ticket { detail = selected;pages = result }
-        } catch is CancellationError {}
-        catch AppError.cancelled {}
-        catch { if revision == ticket { self.error = error as? AppError ?? .parseMismatch } }
     }
 }

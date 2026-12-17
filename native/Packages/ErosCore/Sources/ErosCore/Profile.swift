@@ -121,5 +121,4 @@ public struct ProfileSwitchTransaction: Equatable, Sendable {
         }
     }
     public var mayStartTargetRequests: Bool { phase == .ready }
-    public static let downloadHandoffMessage = "新请求已暂停，已提交传输可完成"
 }

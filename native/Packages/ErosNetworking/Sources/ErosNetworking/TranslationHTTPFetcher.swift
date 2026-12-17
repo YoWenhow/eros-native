@@ -134,13 +134,12 @@ final class PublicDataReceiver: NSObject, URLSessionDataDelegate, @unchecked Sen
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         if let error {
-            finish(.failure((error as? URLError)?.code == .cancelled ? CancellationError() : AppError.transport(code: (error as? URLError)?.errorCode ?? -1)))
+            finish(.failure(HTTPResponseFields.failure(error)))
             return
         }
         lock.lock(); let http = response; let bytes = body; lock.unlock()
         guard let http, let url = http.url else { finish(.failure(AppError.unsupportedContent)); return }
-        var headers: [String: String] = [:]
-        for (key, value) in http.allHeaderFields { headers[String(describing: key)] = String(describing: value) }
+        let headers = HTTPResponseFields.headers(http)
         finish(.success(PublicDataResponse(status:http.statusCode,headers:headers,body:bytes,url:url)))
     }
 }

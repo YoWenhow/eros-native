@@ -25,6 +25,41 @@ import Testing
         #expect(images.allSatisfy { $0.rating.loadsAutomatically(directR18: true, directR18G: true) })
     }
 
+    @Test func mixedUnicodeAndEscapesPreserveTheOriginalPathBytes() throws {
+        let source = "![示例](https://ehgt.org/图%28A%29%2B%26%2C.png?size=2%2B3)"
+        let parts = try TagIllustrationParser.parts(source)
+        let url = try #require(parts.first.flatMap { part -> URL? in
+            if case .image(let image) = part { return image.url }
+            return nil
+        })
+        #expect(url.absoluteString == "https://ehgt.org/%E5%9B%BE%28A%29%2B%26%2C.png?size=2%2B3")
+        #expect(try JSONDecoder().decode([TagDescriptionPart].self, from: JSONEncoder().encode(parts)) == parts)
+    }
+
+    @Test func encodedSeparatorsAndLiteralPercentRemainEscaped() throws {
+        let parts = try TagIllustrationParser.parts(
+            #"![保留](# "https://ehgt.org/图%2528%2F%3F%23.png") ![原样](https://ehgt.org/%2528.png)"#)
+        let images = parts.compactMap { part -> TagIllustration? in
+            if case .image(let image) = part { return image }
+            return nil
+        }
+        #expect(images.map(\.url.absoluteString) == [
+            "https://ehgt.org/%E5%9B%BE%2528%2F%3F%23.png",
+            "https://ehgt.org/%2528.png"
+        ])
+        #expect(images.map(\.rating) == [.r18, .general])
+    }
+
+    @Test func mixedEncodingStillRequiresAPermittedImageURL() throws {
+        let parts = try TagIllustrationParser.parts("""
+        ![外部](https://example.invalid/图%29.png)
+        ![用户](https://user@ehgt.org/图%29.png)
+        ![片段](https://ehgt.org/图%29.png#x)
+        ![明文](http://ehgt.org/图%29.png)
+        """)
+        #expect(parts == [.text("外部"), .text("用户"), .text("片段"), .text("明文")])
+    }
+
     @Test func oldPreferenceDecodeKeepsOriginalValuesAndAppliesMissingDefaults() throws {
         var before = AppPreferences()
         before.cacheMiB = 64

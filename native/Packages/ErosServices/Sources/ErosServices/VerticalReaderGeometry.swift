@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Geometry stores numbers only, never image data or signed addresses.
 public struct VerticalReaderGeometry: Sendable {
@@ -47,5 +50,23 @@ public struct VerticalReaderGeometry: Sendable {
         guard count > 0 else { return [] }
         let index = min(count - 1, max(0, index))
         return Set(max(0, index - 2)...min(count - 1, index + 2))
+    }
+
+    /// Both rectangles are in tile coordinates. Only a long page supplies a viewport.
+    public static func transferFrame(in tile: CGRect, viewport: CGRect? = nil) -> CGRect {
+        let height: CGFloat = 90
+        var y = max(tile.minY, tile.midY - height / 2)
+        if let viewport, viewport.height > 0 {
+            let visible = tile.intersection(viewport)
+            if !visible.isEmpty {
+                // Project the normal center onto the usable interval without jumping as we scroll.
+                if visible.height >= height {
+                    y = min(max(y, visible.minY), visible.maxY - height)
+                } else {
+                    y = min(max(tile.minY, visible.midY - height / 2), max(tile.minY, tile.maxY - height))
+                }
+            }
+        }
+        return CGRect(x: tile.minX + 12, y: y, width: max(0, tile.width - 24), height: height)
     }
 }

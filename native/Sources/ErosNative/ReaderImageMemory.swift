@@ -38,7 +38,9 @@ import ErosServices
     }
 
     func displayedLoader(at index: Int, continuous: Bool) -> ReaderViewModel? {
-        cached(index, continuous: continuous)?.displayedLoader
+        // The bitmap LRU is observation-ignored. A menu may first read it before decode finishes.
+        _ = displayRevision
+        return cached(index, continuous: continuous)?.displayedLoader
     }
 
     func displayedImage(at index: Int, continuous: Bool) -> UIImage? {

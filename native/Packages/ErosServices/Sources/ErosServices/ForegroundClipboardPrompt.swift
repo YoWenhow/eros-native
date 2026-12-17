@@ -59,17 +59,3 @@ public enum ClipboardAppPhase:Sendable {case active,inactive,background}
         return (candidate.target, changeCount)
     }
 }
-/// Distinct presentations avoid old reader disappearance clearing a newer reader or another Tab.
-@MainActor @Observable public final class ReaderPresentationTracker {
-    private struct Presentation {let tab:Int;let generation:UUID}
-    private var entries:[UUID:Presentation]=[:]
-    public init() {}
-    public func set(id:UUID,tab:Int,generation:UUID,visible:Bool) {
-        if visible {entries[id]=Presentation(tab:tab,generation:generation)}
-        else {entries.removeValue(forKey:id)}
-    }
-    public func isReading(tab:Int,generation:UUID) -> Bool {
-        entries.values.contains{$0.tab==tab && $0.generation==generation}
-    }
-    public func reset() {entries=[:]}
-}

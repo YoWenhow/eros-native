@@ -35,7 +35,7 @@ public actor SQLiteDatabase {
     private var progressClearedAt: [StorageScope: ContinuousClock.Instant] = [:]
     private struct AccountProgressObserver {
         let account: AccountID
-        let galleryID: GalleryID
+        let galleryID: GalleryID?
         let wake: AsyncStream<Void>.Continuation
     }
     private var accountProgressObservers: [UUID: AccountProgressObserver] = [:]
@@ -295,7 +295,8 @@ public actor SQLiteDatabase {
     }
 
     /// Register before the first read and wake again only after committed changes.
-    public func watchAccountProgress(galleryID: GalleryID, account: AccountID) -> AsyncStream<Void> {
+    /// Omit the gallery for the account-wide history list. Detail pages watch just their own gallery.
+    public func watchAccountProgress(galleryID: GalleryID? = nil, account: AccountID) -> AsyncStream<Void> {
         let (updates, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         guard connection.acceptsWork, !Task.isCancelled else {
             wake.finish()
@@ -319,7 +320,8 @@ public actor SQLiteDatabase {
 
     private func accountProgressChanged(account: AccountID, galleryID: GalleryID? = nil) {
         for observer in accountProgressObservers.values
-            where observer.account == account && (galleryID == nil || observer.galleryID == galleryID) {
+            where observer.account == account &&
+                (observer.galleryID == nil || galleryID == nil || observer.galleryID == galleryID) {
             observer.wake.yield()
         }
     }
