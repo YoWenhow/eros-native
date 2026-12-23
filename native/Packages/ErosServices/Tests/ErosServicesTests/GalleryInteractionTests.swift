@@ -144,6 +144,8 @@ private actor RatingRefreshRepository: GalleryRepository {
         ])
         let model = GalleryDetailViewModel(repository: repository)
         await model.load(reference: c.request.reference, scope: c.request.scope)
+        XCTAssertEqual(model.headerRating.value, 3)
+        XCTAssertNil(model.headerRating.count)
         let stale = Task { await model.refresh(reference: c.request.reference, scope: c.request.scope) }
         for _ in 0..<1000 {
             if await repository.holdingRefresh { break }
@@ -165,10 +167,32 @@ private actor RatingRefreshRepository: GalleryRepository {
         XCTAssertEqual(model.detail?.summary.webtoonTagged, true)
         XCTAssertEqual(model.detail?.infoMetadata?.language, "Japanese")
         XCTAssertEqual(model.detail?.infoMetadata?.ratingCount?.value, 8)
+        XCTAssertEqual(model.headerRating.value, 4)
+        XCTAssertEqual(model.headerRating.count, 8)
+        XCTAssertEqual(model.headerRating.hasPersonalRating, true)
 
         await model.refresh(reference: c.request.reference, scope: c.request.scope)
         XCTAssertEqual(model.detail?.summary.title, "Natural Refresh")
         XCTAssertEqual(model.detail?.summary.rating, 4.3)
+        XCTAssertEqual(model.headerRating.value, 4.3)
+        XCTAssertNil(model.headerRating.count)
+    }
+
+    func testHeaderRatingNeverSubstitutesAnAverageForHiddenPersonalRating() async throws {
+        for (page, expected, rated) in [(html(), 4.2 as Double?, false), (html(personal: 2.5), 2.5, true),
+            (html(personal: 2.2), nil, true)] {
+            let c = try context([.init(body: page)])
+            defer { try? FileManager.default.removeItem(at: c.root) }
+            let detail = GalleryDetail(summary: try GallerySummary(reference: c.request.reference,
+                title: "Synthetic", rating: 3), infoMetadata: GalleryInfoMetadata(ratingCount: try NonnegativeCount(0)))
+            let model = GalleryDetailViewModel(repository: RatingRefreshRepository([detail]))
+            await model.load(reference: c.request.reference, scope: c.request.scope)
+            let read = try await c.service.prepareRating(request: c.request)
+            model.acceptRatingRead(read, request: c.request)
+            XCTAssertEqual(model.headerRating.hasPersonalRating, rated)
+            XCTAssertEqual(model.headerRating.value, expected)
+            XCTAssertEqual(model.headerRating.count, 0)
+        }
     }
 
     func testTagVoteAndWithdrawalRequirePersonalStateInBothReceipts() async throws {

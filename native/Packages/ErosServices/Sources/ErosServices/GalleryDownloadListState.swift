@@ -74,15 +74,21 @@ public final class GalleryDownloadListState {
 
     private func consume(_ watch: GalleryDownloadWatch, token: UUID, scope: SessionScope,
                          repository: DownloadLibraryRepository, wake: AsyncStream<Void>.Continuation) async {
-        var first = true
+        // Limit bursts by the start of the last nonempty read. A solitary
+        // change after an idle interval should not pay another full window.
+        let clock = ContinuousClock()
+        var nextRead = clock.now
         for await _ in watch.updates {
-            if !first { try? await Task.sleep(for: .milliseconds(120)) }
-            first = false
+            if clock.now < nextRead {
+                do { try await clock.sleep(until: nextRead) } catch { return }
+            }
             guard owns(token) else { return }
             let changes = await repository.takeGalleryDownloadChanges(watch)
-            let sites = await repository.downloadSites(scope: scope)
             guard owns(token) else { return }
             guard !changes.galleryIDs.isEmpty else { continue }
+            nextRead = clock.now.advanced(by: .milliseconds(120))
+            let sites = await repository.downloadSites(scope: scope)
+            guard owns(token) else { return }
 
             var visible = statuses
             readingIDs = changes.galleryIDs
@@ -151,7 +157,7 @@ public final class GalleryDownloadListState {
                 guard checks[task] == revision else { continue }
                 checks[task] = nil
                 let gallery = task.contentKey.gallery
-                guard !newer.invalidatedJobs.contains(task.id), !newer.deletedGalleryIDs.contains(gallery),
+                guard !newer.filesChanged, !newer.invalidatedJobs.contains(task.id), !newer.deletedGalleryIDs.contains(gallery),
                       let projection = projections[gallery], projection.tasks.contains(task) else { continue }
 
                 fileHealth[task] = health

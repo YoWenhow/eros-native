@@ -115,6 +115,7 @@ enum GalleryInfoValueFormat {
 
 struct GalleryInfoBar: View {
     let information: GalleryInformation
+    let rating: GalleryHeaderRating
     let open: () -> Void
     @Environment(\.displayScale) private var displayScale
 
@@ -124,7 +125,7 @@ struct GalleryInfoBar: View {
         return [
             .init(field: .favoriteCount, value: information.value(for: .favoriteCount), unit: "次"),
             .init(field: .language, value: language.value, unit: language.unit),
-            .init(field: .ratingCount, value: information.value(for: .ratingCount), unit: "人"),
+            .init(field: .ratingCount, value: rating.count.map(String.init), unit: "人"),
             .init(field: .pages, value: information.value(for: .pages), unit: "页"),
             .init(field: .fileSize, value: size.value, unit: size.unit)
         ]
@@ -136,12 +137,19 @@ struct GalleryInfoBar: View {
             GalleryInfoColumns {
                 ForEach(metrics) { metric in
                     VStack(spacing: 4) {
-                        columnLine(metric.field.rawValue, font: .caption2)
-                        columnLine(metric.value ?? "—", font: .headline.monospacedDigit())
-                        columnLine(metric.unit ?? " ", font: .caption2)
+                        let isRating = metric.field == .ratingCount
+                        columnLine(isRating ? countText : metric.field.rawValue, font: .caption2)
+                        columnLine(isRating ? scoreText : (metric.value ?? "—"), font: .headline.monospacedDigit())
+                        // Reserve the same third-line height for stars as for the other units.
+                        columnLine(isRating ? " " : (metric.unit ?? " "), font: .caption2)
+                            .overlay {
+                                if isRating {
+                                    GalleryStars(rating: rating.value, personal: rating.hasPersonalRating == true)
+                                }
+                            }
                     }
                     .frame(minWidth: 0, maxWidth: .infinity)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, metric.field == .ratingCount ? 2 : 4)
                     .overlay(alignment: .trailing) {
                         if metric.id != metrics.last?.id {
                             Rectangle().fill(Color(uiColor: .separator))
@@ -159,8 +167,17 @@ struct GalleryInfoBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("画廊信息")
-        .accessibilityValue(metrics.map(\.accessibilityText).joined(separator: "，"))
+        .accessibilityValue(metrics.map { $0.field == .ratingCount ? ratingDescription : $0.accessibilityText }.joined(separator: "，"))
         .accessibilityHint("打开完整画廊信息")
+    }
+
+    private var countText: String { rating.count.map { "\($0) 人评分" } ?? "评分人数暂无" }
+    private var scoreText: String {
+        rating.value.map { String(format: "%.1f", $0) } ?? (rating.hasPersonalRating == true ? "已评分" : "—")
+    }
+    private var ratingDescription: String {
+        let source = rating.hasPersonalRating == true ? "我的评分" : "网站平均分"
+        return "\(countText)，\(source) \(rating.value == nil ? (rating.hasPersonalRating == true ? "已评分，分数不可见" : "暂无") : scoreText)"
     }
 
     private func columnLine(_ value: String, font: Font) -> some View {
@@ -175,6 +192,14 @@ struct GalleryInfoBar: View {
 }
 
 private struct GalleryInfoColumns: Layout {
+    // Five 12-point stars, four gaps and two points of padding at either edge.
+    private func widths(_ total: CGFloat, count: Int) -> [CGFloat] {
+        let equal = total / CGFloat(count)
+        guard count == 5, equal < 68 else { return Array(repeating: equal, count: count) }
+        let other = max(0, total - 68) / 4
+        return [other, other, 68, other, other]
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard !subviews.isEmpty else { return .zero }
         let count = CGFloat(subviews.count)
@@ -184,18 +209,20 @@ private struct GalleryInfoColumns: Layout {
         } else {
             width = (subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0) * count
         }
-        let column = ProposedViewSize(width: width / count, height: nil)
-        let height = subviews.map { $0.sizeThatFits(column).height }.max() ?? 0
+        let columns = widths(width, count: subviews.count)
+        let height = zip(subviews, columns).map { view, size in
+            view.sizeThatFits(ProposedViewSize(width: size, height: nil)).height
+        }.max() ?? 0
         return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard !subviews.isEmpty else { return }
-        let width = bounds.width / CGFloat(subviews.count)
-        let column = ProposedViewSize(width: width, height: bounds.height)
-        for (index, subview) in subviews.enumerated() {
-            let point = CGPoint(x: bounds.minX + CGFloat(index) * width, y: bounds.minY)
-            subview.place(at: point, anchor: .topLeading, proposal: column)
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(bounds.width, count: subviews.count)) {
+            subview.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width
         }
     }
 }

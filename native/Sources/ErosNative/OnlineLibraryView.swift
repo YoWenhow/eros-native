@@ -987,7 +987,7 @@ struct OnlineFeedView: View {
             } else {
                 ScrollViewReader { proxy in
                     let first = firstSearchRow
-                    searchList(visibleItems: visibleItems, lastPageHidden: lastPageHidden, first: first, rowStatuses: rowStatuses)
+                    searchList(visibleItems: visibleItems, hidden: hidden, lastPageHidden: lastPageHidden, first: first, rowStatuses: rowStatuses)
                         .onAppear { registerSearchStart(first, with: proxy) }
                         .onChange(of: first) { _, next in registerSearchStart(next, with: proxy) }
                         .task(id: presentation) { restoreSearchGallery(with: proxy, presentation: presentation) }
@@ -1079,9 +1079,11 @@ struct OnlineFeedView: View {
         }
     }
 
-    private func searchList(visibleItems: [GallerySummary],
+    private func searchList(visibleItems: [GallerySummary], hidden: Set<GalleryKey>,
         lastPageHidden: Bool, first: SearchRow, rowStatuses: [GalleryID: GalleryDownloadStatus]) -> some View {
         let mainScroll = pageScroll
+        let batch = feed.pageEntrance
+        let visibleInBatch = batch.map { Set($0.items).subtracting(hidden) }
         return List {
             if let error = feed.initialError, feed.items.isEmpty {
                 initialErrorRow(error)
@@ -1122,6 +1124,7 @@ struct OnlineFeedView: View {
                 ForEach(visibleItems, id: \.reference.key) { summary in
                     if let scope = feed.context?.scope {
                         galleryButton(summary, scope: scope, status: rowStatuses[summary.reference.key.galleryID],
+                            entrance: batch?.cue(for: summary.reference.key, visible: visibleInBatch),
                             showsSeparator: summary.reference.key != visibleItems.last?.reference.key)
                             .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                             .listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -1227,7 +1230,8 @@ struct OnlineFeedView: View {
         case .downloadUnavailable:
             GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).padding(.horizontal, 12).padding(.vertical, 8)
         case let .gallery(summary, scope, status, showsSeparator):
-            galleryButton(summary, scope: scope, status: status, showsSeparator: showsSeparator)
+            galleryButton(summary, scope: scope, status: status,
+                entrance: entranceCue(for: summary.reference.key), showsSeparator: showsSeparator)
                 .padding(.horizontal, 12).padding(.vertical, 4)
         case let .mosaic(items, scope, rowStatuses, style, columns):
             mosaic(items, scope: scope, rowStatuses: rowStatuses, style: style, columns: columns)
@@ -1264,28 +1268,31 @@ struct OnlineFeedView: View {
         }.accessibilityElement(children: .contain)
     }
     @ViewBuilder private func galleryButton(_ summary: GallerySummary, scope: SessionScope,
-                                            status: GalleryDownloadStatus?, showsSeparator: Bool) -> some View {
+                                            status: GalleryDownloadStatus?, entrance: PageEntranceCue?,
+                                            showsSeparator: Bool) -> some View {
         let source = DetailTransitionSource(item: .gallery(summary.reference.key), namespace: detailNamespace)
         let row = CompactGalleryRow(summary: summary, previews: previews, scope: scope, downloadStatus: status, detailSource: source)
         if libraryActions != nil {
             GalleryTitleView(summary: summary, scope: scope, titleAndSource: { title, sourceTitles in
                 let snapshot = sourceTitles.flatMap { try? summary.withSourceTitles($0) } ?? summary
                 galleryButton(snapshot, scope: scope, source: source, status: status,
-                    showsSeparator: showsSeparator, label: row.label(title: title))
+                    entrance: entrance, showsSeparator: showsSeparator, label: row.label(title: title))
             })
         } else {
-            galleryButton(summary, scope: scope, source: source, status: status, showsSeparator: showsSeparator, label: row)
+            galleryButton(summary, scope: scope, source: source, status: status,
+                entrance: entrance, showsSeparator: showsSeparator, label: row)
         }
     }
 
     private func galleryButton(_ summary: GallerySummary, scope: SessionScope, source: DetailTransitionSource,
-                               status: GalleryDownloadStatus?, showsSeparator: Bool, label: some View) -> some View {
+                               status: GalleryDownloadStatus?, entrance: PageEntranceCue?,
+                               showsSeparator: Bool, label: some View) -> some View {
         Button {
             openGalleryFromFeed(summary, scope: scope, source: source)
         } label: {
             label.modifier(GalleryListRowStyle(showsSeparator: showsSeparator))
         }.buttonStyle(.plain).galleryDownloadAccessibility(status)
-            .pageEntrance(entranceCue(for: summary.reference.key), player: pageEntrancePlayer)
+            .pageEntrance(entrance, player: pageEntrancePlayer)
             .background {
                 GalleryFeedScrollAnchor(viewport: galleryViewport, key: summary.reference.key, presentation: .list)
             }

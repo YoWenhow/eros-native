@@ -533,6 +533,151 @@ final class NetworkingTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
+    func testArchiveRestartDownloadsOnlyMissingBytesAndRejectsChangedValidators() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let body = Data([0x50, 0x4b, 0x03, 0x04] + Array(4...63))
+        let headers = ["Content-Length": "64", "ETag": "\"original\""]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let prepared = try preparedArchive()
+        let reference = try GalleryReference(key: GalleryKey(site: scope.storage.site, galleryID: prepared.address.gallery),
+                                             token: SensitiveText("synthetic"))
+        let job = try DownloadJob(id: XCTUnwrap(UUID(uuidString: directory.lastPathComponent)), scope: scope.storage,
+            reference: reference, state: .downloading, totalPages: NonnegativeCount(1), completedPages: NonnegativeCount(0),
+            generation: 1, sourceKind: .archive, variant: .original)
+        let context = ArchiveResumeContext(job: job, operationID: UUID())
+        func download(_ threads: Int) async throws -> URL {
+            try await ArchiveFileTransport(maximumBytes: 128, configuration: config)
+                .download(prepared, in: directory, threads: threads, submit: nil, resume: context)
+        }
+        func reply(_ lo: Int, _ hi: Int, _ etag: String = "\"original\"") -> WireState.Reply {
+            (206, ["Content-Length": "\(hi-lo+1)", "ETag": etag, "Content-Range": "bytes \(lo)-\(hi)/64"],
+             body.subdata(in: lo..<(hi+1)))
+        }
+        for scenario in ["suffix", "replacement", "etag", "range", "416", "html", "damaged", "weak"] {
+            StubProtocol.state.reset([(200, scenario == "weak" ? ["Content-Length": "64", "ETag": "W/\"weak\""] : headers, body.prefix(16))])
+            do { _ = try await download(1); XCTFail("short body") } catch {}
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            XCTAssertFalse(files.contains { $0.pathExtension == "zip" })
+            for file in files where file.pathExtension == "json" {
+                let manifest = try String(contentsOf: file, encoding: .utf8)
+                XCTAssertFalse(manifest.contains("https") || manifest.contains("synthetic") || manifest.contains("hath.network"))
+            }
+            if scenario == "damaged", let part = files.first(where: { $0.pathExtension == "partial" }) {
+                try Data(repeating: 7, count: 16).write(to: part)
+            }
+            let response: WireState.Reply
+            switch scenario {
+            case "suffix": response = reply(16, 63)
+            case "etag": response = reply(16, 63, "\"other\"")
+            case "range": response = reply(15, 63)
+            case "416": response = (416, [:], Data())
+            case "html": response = (200, ["Content-Type":"text/html"], Data("broken".utf8))
+            default: response = (200, headers, body)
+            }
+            StubProtocol.state.reset([response])
+            if ["etag", "range", "416", "html"].contains(scenario) {
+                do { _ = try await download(1); XCTFail("bad response") } catch {}
+            } else {
+                let file = try await download(1)
+                XCTAssertEqual(try Data(contentsOf: file), body)
+                try FileManager.default.removeItem(at: file)
+            }
+            let sent = StubProtocol.state.captured()
+            XCTAssertEqual(sent.count, 1)
+            let fresh = ["weak", "damaged"].contains(scenario)
+            XCTAssertEqual(sent.first?.value(forHTTPHeaderField: "Range"), fresh ? nil : "bytes=16-63", scenario)
+            XCTAssertEqual(sent.first?.value(forHTTPHeaderField: "If-Range"), fresh ? nil : "\"original\"")
+            for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    func testArchiveSparseRestartChangesThreadsAndLocksOneWriter() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let body = Data([0x50, 0x4b, 0x03, 0x04] + Array(4...63))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let prepared = try preparedArchive()
+        let reference = try GalleryReference(key: GalleryKey(site: scope.storage.site, galleryID: prepared.address.gallery),
+                                             token: SensitiveText("synthetic"))
+        let job = try DownloadJob(id: XCTUnwrap(UUID(uuidString: directory.lastPathComponent)), scope: scope.storage,
+            reference: reference, state: .downloading, totalPages: NonnegativeCount(1), completedPages: NonnegativeCount(0),
+            generation: 1, sourceKind: .archive, variant: .display)
+        let context = ArchiveResumeContext(job: job, operationID: UUID())
+        let etag = "\"v1\""
+        do {
+            let saved = try ArchiveResumeFile(directory: directory, prepared: prepared, context: context, maximum: 128)
+            XCTAssertThrowsError(try ArchiveResumeFile(directory: directory, prepared: prepared, context: context, maximum: 128))
+            for range in [0..<8, 16..<24, 40..<64] {
+                let data = body.subdata(in: range)
+                var hash = ArchiveChunkHash()
+                hash.update(data)
+                try saved.write(data, at: Int64(range.lowerBound))
+                try saved.commit(.init(start: Int64(range.lowerBound), end: Int64(range.upperBound), digest: hash.digest()),
+                                 total: 64, etag: etag)
+            }
+            XCTAssertEqual(saved.record?.received, 40)
+            XCTAssertThrowsError(try saved.commit(.init(start: 3, end: 9, digest: "invalid"), total: 64, etag: etag))
+        }
+        let ranges = [8...8, 9...15, 24...35, 36...39]
+        var replies: [String: WireState.Reply] = [:]
+        for range in ranges {
+            let lo = range.lowerBound, hi = range.upperBound
+            replies["bytes=\(lo)-\(hi)"] = (206, ["Content-Length":"\(range.count)", "ETag":etag,
+                "Content-Range":"bytes \(lo)-\(hi)/64"], body.subdata(in: lo..<(hi+1)))
+        }
+        StubProtocol.state.reset([], ranges: replies)
+        let progress = ArchiveProgressCapture()
+        let file = try await ArchiveFileTransport(maximumBytes: 128, configuration: config)
+            .download(prepared, in: directory, threads: 2, submit: nil, resume: context) { progress.record($0) }
+        XCTAssertEqual(try Data(contentsOf: file), body)
+        let sent = StubProtocol.state.captured()
+        XCTAssertEqual(sent.count, 4)
+        XCTAssertEqual(Set(sent.compactMap { $0.value(forHTTPHeaderField: "Range") }), Set(replies.keys))
+        XCTAssertTrue(sent.allSatisfy { $0.value(forHTTPHeaderField: "If-Range") == etag })
+        XCTAssertEqual(progress.latest()?.received, 64)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["downloaded.zip"])
+    }
+
+    func testArchiveCancellationJoinsWriterAndKeepsOnlyVerifiedPrefix() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let body = Data([0x50, 0x4b, 0x03, 0x04] + Array(4...63))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let prepared = try preparedArchive()
+        let reference = try GalleryReference(key: GalleryKey(site: scope.storage.site, galleryID: prepared.address.gallery),
+                                             token: SensitiveText("synthetic"))
+        let job = try DownloadJob(id: XCTUnwrap(UUID(uuidString: directory.lastPathComponent)), scope: scope.storage,
+            reference: reference, state: .downloading, totalPages: NonnegativeCount(1), completedPages: NonnegativeCount(0),
+            generation: 1, sourceKind: .archive, variant: .display)
+        let context = ArchiveResumeContext(job: job, operationID: UUID())
+        config.protocolClasses = [OpenArchiveResponse.self]
+        let (received, signal) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            try await ArchiveFileTransport(maximumBytes: 128, configuration: config)
+                .download(prepared, in: directory, threads: 1, submit: nil, resume: context) { sample in
+                    if sample.received == 16 { signal.yield() }
+                }
+        }
+        let timeout = Task { try await Task.sleep(for: .seconds(5)); signal.finish() }
+        for await _ in received { break }
+        timeout.cancel()
+        task.cancel()
+        do { _ = try await task.value; XCTFail("cancelled writer") } catch is CancellationError {}
+        let reopened = try ArchiveResumeFile(directory: directory, prepared: prepared, context: context, maximum: 128)
+        XCTAssertEqual(reopened.record?.received, 16)
+        XCTAssertEqual(reopened.record?.gaps, [16..<64])
+        XCTAssertEqual(try Data(contentsOf: reopened.url), body.prefix(16))
+    }
+
     func testArchiveSubmissionDenialMakesNoRequest() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubProtocol.self]
@@ -937,4 +1082,16 @@ extension NetworkingTests {
             XCTAssertEqual(count, expected)
         }
     }
+}
+
+private final class OpenArchiveResponse: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Length":"64", "ETag":"\"v\""])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data([0x50, 0x4b, 0x03, 0x04] + Array(4...15)))
+    }
+    override func stopLoading() {}
 }

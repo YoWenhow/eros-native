@@ -47,12 +47,20 @@ struct GalleryCategoryBadge: View {
 
 struct GalleryStars: View {
     let rating: Double?
+    var personal = false
+
+    private var fill: Color {
+        // The site's "ir irb" personal-rating palette. Gallery lists keep their average color.
+        personal ? Color(red: 126.0/255, green: 120.0/255, blue: 1)
+                 : Color(red: 1, green: 150.0/255, blue: 46.0/255)
+    }
+
     var body: some View {
         HStack(spacing: 1) {
             ForEach(0..<5) { index in
                 Image(systemName: "star.fill").foregroundStyle(Color(uiColor: .systemGray3))
                     .overlay(alignment: .leading) {
-                        Image(systemName: "star.fill").foregroundStyle(Color(red: 1, green: 150.0/255, blue: 46.0/255))
+                        Image(systemName: "star.fill").foregroundStyle(fill)
                             .mask(alignment: .leading) {
                                 Rectangle().frame(width: 12 * min(1, max(0, (rating ?? 0) - Double(index))))
                             }

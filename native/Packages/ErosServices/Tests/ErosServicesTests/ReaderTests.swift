@@ -39,7 +39,8 @@ private actor ReaderResolver: ImagePageResolver {
         reasons.append(request.reason)
         pages.append(request.page)
         if denied { throw AppError.accessDenied }
-        return try ResolvedImage(page: request.page, scope: request.scope, url: URL(string: "https://ehgt.org/synthetic-\(request.page.index.value).png")!, resolvedAt: Date())
+        let peer = request.reason == .retryDownloadSource ? "replacement" : "synthetic"
+        return try ResolvedImage(page: request.page, scope: request.scope, url: URL(string: "https://ehgt.org/\(peer)-\(request.page.index.value).png")!, resolvedAt: Date())
     }
 }
 private actor ReaderTransport: HTTPTransport {
@@ -465,6 +466,32 @@ private actor ProgressSessionGate: SessionProvider {
             XCTAssertEqual(requests.count,2); XCTAssertEqual(reasons,[.initial,.expiredURL])
         }
     }
+    func testMediaHandshakeRetriesOneFreshCandidateButTrustFailureStops() async throws {
+        for (code, failures) in [(URLError.secureConnectionFailed, 1), (.secureConnectionFailed, 2),
+                                 (.serverCertificateUntrusted, 1), (.serverCertificateHasBadDate, 1)] {
+            let root = try root()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let transport = ReaderTransport(), resolver = ReaderResolver()
+            await transport.failTransport(failures, code: code.rawValue)
+            let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+            let pipeline = ImagePipeline(resolver: resolver, sessions: sessions, cacheRoot: root, transport: transport)
+            let document = ReaderDocument(reference: try reference(), scope: scope, repository: ReaderRepository())
+            let retry = code == .secureConnectionFailed
+            do {
+                let image = try await pipeline.load(document: document, index: PageIndex(17))
+                XCTAssertTrue(retry && failures == 1)
+                XCTAssertEqual(image, Data("PNGsyntheticreplacement-17.png".utf8))
+            } catch {
+                XCTAssertFalse(retry && failures == 1)
+                XCTAssertEqual(error as? AppError, .transport(code: code.rawValue))
+            }
+            let requests = await transport.requests, reasons = await resolver.reasons
+            XCTAssertEqual(requests.map { $0.url.lastPathComponent },
+                retry ? ["synthetic-17.png", "replacement-17.png"] : ["synthetic-17.png"])
+            XCTAssertEqual(reasons, retry ? [.initial, .retryDownloadSource] : [.initial])
+        }
+    }
+
     func testOfflineTransportDoesNotTriggerPeerReresolution() async throws {
         let root=try root(); defer { try? FileManager.default.removeItem(at:root) }
         let transport=ReaderTransport(), resolver=ReaderResolver(); await transport.failTransport(3,code:-1009)

@@ -41,7 +41,12 @@ extension SiteReadSession {
     @Published private var downloadSelectionRoute: OnlineRoute?
     @Published private(set) var reader: ReaderPresentation?
     private let gate=NavigationIntentGate()
-    private let nativeReturns = (0..<4).map { _ in BoundNavigationReturn<OnlineRoute>() }
+    private let nativeReturns = (0..<4).map { _ in
+        BoundNavigationReturn<OnlineRoute> { route in
+            if case .searchResults = route { return true }
+            return false
+        }
+    }
     private(set) var contexts:[SessionScope:LinkBrowseContext]=[:]
     func selection() -> Binding<Int> {
         Binding(get:{self.selectedTab},set:{self.gate.select($0);self.selectedTab=$0})

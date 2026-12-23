@@ -10,7 +10,10 @@ import Foundation
     }
     private var observations: [UUID: Pending] = [:]
     private var acknowledgement: Pending?
-    public init() {}
+    private let isSingleUse: (Route) -> Bool
+    public init(isSingleUse: @escaping (Route) -> Bool = { _ in false }) {
+        self.isSingleUse = isSingleUse
+    }
     public func begin(from original: [Route], to target: [Route]) -> UUID? {
         guard target.count < original.count, original.starts(with: target) else { return nil }
         let id = UUID()
@@ -28,11 +31,11 @@ import Foundation
         if acknowledgement?.id == id { acknowledgement = nil }
     }
     public func acceptsBinding(_ value: [Route], current: [Route]) -> Bool {
-        guard let pending = acknowledgement, value == pending.target else { return true }
-        // UIKit may send more than one acknowledgement for the old transition.
-        // The next actual return replaces this token at commit, not at observe.
-        if current == value { return true }
-        return false
+        guard let pending = acknowledgement, current != value else { return true }
+        // After a second pop, the first pop's acknowledgement can restore the
+        // page we just left. Only reject a route that cannot be pushed again.
+        if value == pending.original, let leaf = value.last, isSingleUse(leaf) { return false }
+        return value != pending.target
     }
     public func invalidate() { observations = [:]; acknowledgement = nil }
 }

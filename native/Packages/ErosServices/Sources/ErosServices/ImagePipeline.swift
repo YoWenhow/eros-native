@@ -335,6 +335,13 @@ public actor ImagePipeline {
                 guard attempt == 0 else { throw failure }
                 reason = .expiredURL
             }
+            catch AppError.transport(let code) where attempt == 0 && code == URLError.secureConnectionFailed.rawValue {
+                // Only a failed media handshake can ask the resolver for a new source.
+                // Certificate trust failures and catalogue reads never reach this branch.
+                await ReaderLog.record(.mediaRetry, request: request.id, attempt: attempt,
+                    transportCode: code, phase: "retryImageSource", failureKind: "transport")
+                reason = .retryDownloadSource
+            }
             catch AppError.transport(let code) where attempt == 0 && [-1001, -1004, -1005].contains(code) {
                 // A dead peer must not consume three same-URL attempts below this retry.
                 await ReaderLog.record(.mediaRetry, request: request.id, attempt: attempt, transportCode: code, phase: "transportReResolve", failureKind: "transport")

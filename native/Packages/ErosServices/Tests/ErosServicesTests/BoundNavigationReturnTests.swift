@@ -2,6 +2,31 @@ import XCTest
 @testable import ErosServices
 
 @MainActor final class BoundNavigationReturnTests: XCTestCase {
+    func testLateChildAcknowledgementCannotRestoreAnAlreadyPoppedSearch() throws {
+        let gate = BoundNavigationReturn<Int>(isSingleUse: { $0 == 2 })
+        // The leaf's target is itself a unique search page. Before the leaf
+        // binding arrives, the user has also returned from that search.
+        let child = try XCTUnwrap(gate.begin(from: [1, 2, 3], to: [1, 2]))
+        XCTAssertEqual(gate.commit(child, current: [1, 2, 3]), [1, 2])
+        let search = try XCTUnwrap(gate.begin(from: [1, 2], to: [1]))
+        XCTAssertEqual(gate.commit(search, current: [1, 2]), [1])
+        XCTAssertFalse(gate.acceptsBinding([1, 2], current: [1]))
+        XCTAssertFalse(gate.acceptsBinding([1, 2], current: [1, 4]))
+        XCTAssertTrue(gate.acceptsBinding([1, 5], current: [1]))
+        let cancelled = try XCTUnwrap(gate.begin(from: [1, 5], to: [1]))
+        gate.cancel(cancelled)
+        let retry = try XCTUnwrap(gate.begin(from: [1, 5], to: [1]))
+        XCTAssertEqual(gate.commit(retry, current: [1, 5]), [1])
+        XCTAssertNil(gate.commit(retry, current: [1]))
+    }
+
+    func testReusableRouteCanBePushedAfterReturn() throws {
+        let gate = BoundNavigationReturn<Int>(isSingleUse: { $0 == 2 })
+        let pop = try XCTUnwrap(gate.begin(from: [1, 3], to: [1]))
+        XCTAssertEqual(gate.commit(pop, current: [1, 3]), [1])
+        XCTAssertTrue(gate.acceptsBinding([1, 3], current: [1]))
+    }
+
     func testCancelledGesturePreservesPathAndAllowsLaterReturn() throws {
         let gate = BoundNavigationReturn<Int>()
         let token = try XCTUnwrap(gate.begin(from: [1, 2], to: [1]))

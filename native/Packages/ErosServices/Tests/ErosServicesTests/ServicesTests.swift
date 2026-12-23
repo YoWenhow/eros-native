@@ -158,6 +158,37 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(apiCalls, 1)
     }
 
+    func testInterleavedPagesRetainOnlyTheirOwnMediaRetryKeys() async throws {
+        let transport = IncompatibleShowPageTransport(), sessions = session(), repo = repository(transport, sessions)
+        let request = try listRequest()
+        let first = try await repo.list(request: request).items[0]
+        let pages = try await repo.readerPages(request: ReaderPagesRequest(reference: first.reference, context: request.context)).items
+        let resolver = LiveImagePageResolver(client: HTTPClient(transport: transport, policy: FixtureTransport.policy),
+            sessions: sessions, policy: FixtureTransport.policy, retriesSiteReads: false)
+        for page in pages.prefix(2) {
+            _ = try await resolver.resolve(request: ImageResolutionRequest(page: page, scope: scope, reason: .initial))
+        }
+        let page = pages[0], pageCalls = await transport.pageCalls
+        let same = try await resolver.resolve(request: ImageResolutionRequest(page: page, scope: scope, reason: .retryDownloadAddress))
+        XCTAssertEqual(same.url.path, "/page1.png")
+        let pageCallsAfterReuse = await transport.pageCalls
+        XCTAssertEqual(pageCallsAfterReuse, pageCalls)
+
+        let candidate = try ImageResolutionRequest(page: page, scope: scope, reason: .retryDownloadSource)
+        do {
+            _ = try await resolver.resolve(request: candidate)
+            XCTFail("candidate timeout must reach the download retry loop")
+        } catch {
+            XCTAssertEqual(error as? AppError, .transport(code: -1001))
+        }
+        let retried = try await resolver.resolve(request: candidate)
+        XCTAssertEqual(retried.page.id, page.id)
+        let reloadKeys = await transport.reloadKeys
+        XCTAssertEqual(reloadKeys, ["demosource1", "demosource1"])
+        let apiCalls = await transport.apiCalls
+        XCTAssertEqual(apiCalls, 1)
+    }
+
     func testResolverKeyMismatchFallsBackAndContextIsScopeBound() async throws {
         let transport = FixtureTransport(), sessions = session(), repo = repository(transport,sessions)
         let request = try listRequest(), first = try await repo.list(request: request).items[0]

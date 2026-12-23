@@ -57,6 +57,10 @@ public struct ArchiveFileInstaller: Sendable {
     /// A retry starts with a fresh private staging directory. The published
     /// directory is checked separately and is never removed here.
     public func prepare(jobID: UUID) throws -> URL {
+        try prepare(jobID: jobID, preservingTransfer: false)
+    }
+
+    func prepare(jobID: UUID, preservingTransfer: Bool) throws -> URL {
         try createRoot(stagingRoot)
         try StorageBackupPolicy.excluded.apply(toDirectory: stagingRoot)
         if let publicRoot { try publicRoot.check() } else { try createRoot(downloadsRoot) }
@@ -64,6 +68,10 @@ public struct ArchiveFileInstaller: Sendable {
         if FileManager.default.fileExists(atPath: destination.path) {
             let values = try destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard values.isDirectory == true, values.isSymbolicLink != true else { throw AppError.accessDenied }
+            if preservingTransfer {
+                let names = try FileManager.default.contentsOfDirectory(atPath: destination.path)
+                if names.contains("payload.partial") || names.contains("resume.json") { return destination }
+            }
             try FileManager.default.removeItem(at: destination)
         }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
@@ -83,6 +91,7 @@ public struct ArchiveFileInstaller: Sendable {
     /// staged ZIP is recoverable only when it is the directory's sole entry.
     public func retainedArchive(jobID: UUID) throws -> URL? {
         let directory = stage(jobID)
+        if FileManager.default.fileExists(atPath: stagingRoot.path) { try createRoot(stagingRoot) }
         guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
         let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard values.isDirectory == true, values.isSymbolicLink != true else { throw AppError.accessDenied }
@@ -194,12 +203,24 @@ public struct ArchiveFileInstaller: Sendable {
               archiveURL.deletingLastPathComponent().standardizedFileURL == stage(jobID).standardizedFileURL else {
             throw AppError.invalidInput
         }
+        var step: StaticString = "extract"
+        do {
+            return try importPages(archiveURL, jobID: jobID, expectedPages: expectedPages, step: &step)
+        } catch {
+            AppLog.shared.scheduleOperation(area: "archive", phase: step, outcome: .ended(with: error), request: jobID)
+            throw error
+        }
+    }
+
+    private func importPages(_ archiveURL: URL, jobID: UUID, expectedPages: Int,
+                             step: inout StaticString) throws -> [DownloadPage] {
         let source: ArchiveExtractionManifest
         do {
             source = try extractor.extract(archiveURL: archiveURL, stagingParent: stage(jobID),
                                            includingFile: ArchivePagePlanner.isPagePath)
         }
         catch ArchiveExtractionError.insufficientSpace { throw AppError.storageFull }
+        step = "pageOrder"
         let files: [ExtractedArchiveFile]
         do {
             files = try planner.orderedFiles(source)
@@ -210,6 +231,7 @@ public struct ArchiveFileInstaller: Sendable {
             try? FileManager.default.removeItem(at: source.root)
             throw error
         }
+        step = "validateImages"
         let ready = stage(jobID).appendingPathComponent("ready", isDirectory: true)
         try FileManager.default.createDirectory(at: ready, withIntermediateDirectories: false)
         var sizes: [Int] = []
@@ -226,6 +248,7 @@ public struct ArchiveFileInstaller: Sendable {
             digests.append(Self.digest(data))
             try FileManager.default.moveItem(at: input, to: ready.appendingPathComponent("\(index).img"))
         }
+        step = "publishDirectory"
         let receipt = Receipt(version: 1, jobID: jobID, sizes: sizes, digests: digests)
         let receiptData = try JSONEncoder().encode(receipt)
         try StorageDocuments.write(receiptData, to: ready.appendingPathComponent("receipt.json"), atomic: true)
@@ -238,6 +261,7 @@ public struct ArchiveFileInstaller: Sendable {
         } else {
             try FileManager.default.moveItem(at: ready, to: final)
         }
+        step = "verifyPublication"
         // Verify the published location before discarding the staged archive.
         guard let pages = try recover(jobID: jobID, expectedPages: expectedPages) else {
             throw AppError.unsupportedContent

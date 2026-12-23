@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import ErosCore
 
+public struct GalleryHeaderRating: Equatable, Sendable {
+    public let count: Int?
+    public let value: Double?
+    public let hasPersonalRating: Bool?
+}
+
 @MainActor @Observable public final class GalleryDetailViewModel {
     public private(set) var detail: GalleryDetail?
     public private(set) var unavailableSummary: GallerySummary?
@@ -22,8 +28,16 @@ import ErosCore
     public private(set) var next: PageCursor?
     public private(set) var context: RequestContext?
     public private(set) var detailSite: Site?
-    private var activeRating: (snapshot: GalleryInteractionSnapshot, preparation: GalleryRatingPreparation?)?
+    private var activeRating: (snapshot: GalleryInteractionSnapshot, preparation: GalleryRatingPreparation?, count: Int?)?
     public var ratingSnapshot: GalleryInteractionSnapshot? { activeRating?.snapshot ?? detail?.interaction }
+    public var headerRating: GalleryHeaderRating {
+        let snapshot = ratingSnapshot
+        let personal = snapshot?.hasPersonalRating
+        return GalleryHeaderRating(
+            count: activeRating?.count ?? detail?.infoMetadata?.ratingCount?.value,
+            value: personal == true ? snapshot?.personalRating : snapshot?.averageRating ?? detail?.summary.rating,
+            hasPersonalRating: personal)
+    }
     public var ratingPreparation: GalleryRatingPreparation? { activeRating?.preparation ?? detail?.ratingPreparation }
     private let repository: any GalleryRepository
     private let router: GalleryDetailRouter?
@@ -227,7 +241,7 @@ import ErosCore
         guard context?.scope == request.scope, detail?.summary.reference == request.reference,
               value.detail.summary.reference == request.reference,
               acceptsRead(startedAt: value.startedAt) else { return }
-        activeRating = (value.snapshot, value.detail.ratingPreparation)
+        activeRating = (value.snapshot, value.detail.ratingPreparation, value.detail.infoMetadata?.ratingCount?.value)
     }
 
     public func acceptRating(_ update: GalleryRatingUpdate) {
@@ -235,7 +249,7 @@ import ErosCore
               detail.summary.reference == update.request.reference, acceptsRead(startedAt: update.receivedAt),
               let rated = try? detail.applyingRating(update.receipt, baseline: update.baseline) else { return }
         lastRatingReceipt = update.receivedAt
-        activeRating = ((activeRating?.snapshot ?? update.baseline).applyingRating(update.receipt), update.preparation)
+        activeRating = ((activeRating?.snapshot ?? update.baseline).applyingRating(update.receipt), update.preparation, update.receipt.ratingCount.value)
         self.detail = rated
     }
     public func readerPage(index: PageIndex) throws -> ReaderPage {

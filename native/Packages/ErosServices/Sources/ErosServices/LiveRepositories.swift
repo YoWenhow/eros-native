@@ -504,6 +504,15 @@ public actor LiveImagePageResolver: ImagePageResolver {
     private let retriesSiteReads: Bool
     private let pageCache: PageCache?
     private var coldCachedPages: [PageCache.Key: SessionScope] = [:]
+    // The showpage key belongs to the gallery. A peer address and its reload
+    // selector belong to exactly one page, even with several pages in flight.
+    private struct SourceKey: Hashable {
+        let gallery: Key
+        let index: PageIndex
+    }
+    private var pageSources: [SourceKey: ImageResolutionContext] = [:]
+    private var sourceOrder: [SourceKey] = []
+    private var pendingSources: [SourceKey: UUID] = [:]
     private var contexts: [Key: ImageResolutionContext] = [:]
     private var latest: [Key:UUID] = [:]
     private var htmlOnly: Set<Key> = []
@@ -547,13 +556,19 @@ public actor LiveImagePageResolver: ImagePageResolver {
         contexts = contexts.filter { $0.key.scope == request.scope }
         htmlOnly = htmlOnly.filter { $0.scope == request.scope }
         let key = Key(scope: request.scope, reference: request.page.reference)
+        let source = SourceKey(gallery: key, index: request.page.index)
+        if pageSources.keys.contains(where: { $0.gallery.scope != request.scope }) {
+            sourceOrder.removeAll { $0.gallery.scope != request.scope }
+            pageSources = pageSources.filter { $0.key.gallery.scope == request.scope }
+            pendingSources = pendingSources.filter { $0.key.gallery.scope == request.scope }
+        }
         if request.reason == .changeSource, let pageKey, coldCachedPages.removeValue(forKey: pageKey) == request.scope,
-           contexts[key]?.resolvedImage(for: request) == nil {
+           pageSources[source]?.resolvedImage(for: request) == nil {
             let fresh = try ImageResolutionRequest(page: request.page, scope: request.scope, reason: .initial)
             _ = try await resolvePage(fresh, usePageCache: false)
             try await sessions.checkNetwork(request.scope)
         }
-        let previous = contexts[key]
+        let previous = request.reason == .initial ? contexts[key] : pageSources[source]
         let context = request.reason == .initial && htmlOnly.contains(key) ? nil : previous
         var flow = try ImageResolutionPolicy(request: request, context: context, parsing: policy.parsing)
         if request.reason == .retryDownloadAddress, let image = previous?.resolvedImage(for: request) {
@@ -562,6 +577,7 @@ public actor LiveImagePageResolver: ImagePageResolver {
         }
         let ticket = UUID()
         latest[key] = ticket
+        pendingSources[source] = ticket
         let pageTicket: PageCache.Ticket? = if request.reason == .initial, let pageKey {
             await pageCache?.begin(pageKey)
         } else { nil }
@@ -593,6 +609,17 @@ public actor LiveImagePageResolver: ImagePageResolver {
                     try await sessions.checkNetwork(request.scope)
                     let result = try flow.accept(response,resolvedAt: await clock.now(), diagnostics: true)
                     let current = try await sessions.checkNetwork(request.scope)
+                    try Task.checkCancellation()
+                    if pendingSources[source] == ticket {
+                        pendingSources.removeValue(forKey: source)
+                        if pageSources.count >= 128, pageSources[source] == nil, let oldest = sourceOrder.first {
+                            sourceOrder.removeFirst()
+                            pageSources.removeValue(forKey: oldest)
+                        }
+                        sourceOrder.removeAll { $0 == source }
+                        sourceOrder.append(source)
+                        pageSources[source] = flow.context
+                    }
                     if latest[key] == ticket {
                         if contexts.count >= 16 { contexts.removeAll() }
                         contexts[key] = flow.context
@@ -628,6 +655,13 @@ public actor LiveImagePageResolver: ImagePageResolver {
             }
         } catch {
             if let pageTicket { _ = await pageCache?.finish(pageTicket) }
+            if pendingSources[source] == ticket {
+                pendingSources.removeValue(forKey: source)
+                if request.reason != .retryDownloadSource || !PageDownloadRetry.isTransient(error) {
+                    pageSources.removeValue(forKey: source)
+                    sourceOrder.removeAll { $0 == source }
+                }
+            }
             if latest[key] == ticket {
                 // A transient error while asking for a new node must not lose the
                 // last valid key for this exact page. A successful replacement

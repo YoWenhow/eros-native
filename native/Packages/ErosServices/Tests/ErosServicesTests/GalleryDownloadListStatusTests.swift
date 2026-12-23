@@ -120,6 +120,68 @@ struct GalleryDownloadListStatusTests {
         await fixture.database.close()
     }
 
+    @MainActor @Test func invalidatedFilesCannotPublishAnOlderHealthyResult() async throws {
+        let fixture = try await ListDownloadFixture()
+        defer { fixture.remove() }
+        _ = try await fixture.seed(state: .completed)
+        let first = HeldFileCheck(), second = HeldFileCheck()
+        let calls = CheckCount()
+        let repository = DownloadLibraryRepository(database: fixture.database, sessions: ListSessions(fixture.scope),
+            verifyFileHealth: { _ in
+                if calls.count.withLock({ $0 += 1; return $0 }) == 1 { return await first.check() }
+                _ = await second.check()
+                return .missing
+            })
+        let list = GalleryDownloadListState()
+        let watch = Task { await list.observe(galleryIDs: [fixture.gallery], scope: fixture.scope, repository: repository) }
+        defer { watch.cancel(); Task { await first.release(); await second.release() } }
+        try #require(await waitUntil { await first.waiting })
+        await fixture.database.invalidateObservedDownloadFiles()
+        await first.release()
+        let deadline = ContinuousClock.now + .seconds(3)
+        var stale = false
+        while !(await second.waiting), ContinuousClock.now < deadline {
+            if list.rowStatuses(scope: fixture.scope)[fixture.gallery]?.isComplete == true { stale = true }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(!stale)
+        #expect(await second.waiting)
+        #expect(list.rowStatuses(scope: fixture.scope)[fixture.gallery]?.completedCount == 0)
+        await second.release()
+        #expect(await waitUntil {
+            list.rowStatuses(scope: fixture.scope)[fixture.gallery]?.incomplete.first?.reason == .missingFiles
+        })
+        watch.cancel()
+        await watch.value
+        await fixture.database.close()
+    }
+
+    @MainActor @Test func idleObserverTracksRepeatedInsertAndRemoval() async throws {
+        let fixture = try await ListDownloadFixture()
+        defer { fixture.remove() }
+        let repository = DownloadLibraryRepository(database: fixture.database, sessions: ListSessions(fixture.scope),
+            verifyFileHealth: { _ in .readable })
+        let list = GalleryDownloadListState()
+        let watch = Task { await list.observe(galleryIDs: [fixture.gallery], scope: fixture.scope, repository: repository) }
+        defer { watch.cancel() }
+        var samples: [Int64] = []
+        for _ in 0..<3 {
+            try await Task.sleep(for: .milliseconds(170))
+            let job = try await fixture.seed(state: .paused).job
+            let start = ContinuousClock.now
+            try #require(await waitUntil {
+                list.rowStatuses(scope: fixture.scope)[fixture.gallery]?.incomplete.first?.reason == .paused
+            })
+            samples.append(start.duration(to: .now).components.attoseconds / 1_000_000_000_000_000)
+            try await fixture.database.removeDownload(jobID: job.id, scope: job.scope, expectedGeneration: job.generation)
+            try #require(await waitUntil { list.rowStatuses(scope: fixture.scope).isEmpty })
+        }
+        print("P11-05 committed to observed paused state (ms, 10 ms sampling)", samples)
+        watch.cancel()
+        await watch.value
+        await fixture.database.close()
+    }
+
     @MainActor @Test func heldFileCheckCannotRecreateDeletedGalleryStatus() async throws {
         let fixture = try await ListDownloadFixture()
         defer { fixture.remove() }

@@ -145,7 +145,7 @@ struct OnlineDetailView: View {
     @State private var previewEntrancePlayer = PageEntrancePlayer()
 
     private enum DetailEntrancePart: Hashable, Sendable {
-        case uploader, subtitle, rating, reading, information, actions, tag(Int), accessNote, previews, footer
+        case uploader, subtitle, dateCategory, reading, information, actions, tag(Int), accessNote, previews, footer
     }
     @ScaledMetric(relativeTo: .footnote) private var footerMessageHeight: CGFloat = 36
     @ScaledMetric(relativeTo: .caption) private var tagFontSize = DetailTagMetrics.fontSize
@@ -321,7 +321,7 @@ struct OnlineDetailView: View {
         }
         .onChange(of: canPresentSummary, initial: true) { _, ready in
             guard ready, !hasPresentedSummary else { return }
-            firstSummaryEntrance = PageEntranceBatch([.uploader, .subtitle, .rating])
+            firstSummaryEntrance = PageEntranceBatch([.uploader, .subtitle, .dateCategory])
             hasPresentedSummary = true
         }
         .onChange(of: canPresentContent, initial: true) { _, ready in
@@ -519,6 +519,11 @@ struct OnlineDetailView: View {
                             .detailSectionEntrance(firstSummaryEntrance?.cue(for: .uploader), player: summaryEntrancePlayer)
                     }
                     Spacer(minLength: 8)
+                    if hasPresentedSummary, summary.postedAt != nil || summary.category != nil {
+                        dateAndCategory(summary)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .detailSectionEntrance(firstSummaryEntrance?.cue(for: .dateCategory), player: summaryEntrancePlayer)
+                    }
                     if let detail {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 6) { favoriteButtons(detail); readButton }
@@ -536,39 +541,16 @@ struct OnlineDetailView: View {
             }
             if let detail {
                 let information = GalleryInformation(detail: detail, url: galleryURL)
-                GalleryInfoBar(information: information) { selectedInformation = information }
+                GalleryInfoBar(information: information, rating: model.headerRating) {
+                    selectedInformation = information
+                }
                     .detailSectionEntrance(firstContentEntrance?.cue(for: .information), player: bodyEntrancePlayer)
-            }
-            if hasPresentedSummary {
-                ratingRow(summary)
-                    .detailSectionEntrance(firstSummaryEntrance?.cue(for: .rating), player: summaryEntrancePlayer)
             }
         }.padding(10)
     }
 
-    private func ratingRow(_ summary: GallerySummary) -> some View {
-        let snapshot = model.ratingSnapshot
-        let average = snapshot?.averageRating ?? summary.rating
-        let rating = VStack(alignment: .leading, spacing: 3) {
-            if let personal = snapshot?.personalRating {
-                HStack {
-                    GalleryStars(rating: personal)
-                    Text(String(format: "我的评分 %.1f", personal))
-                }.accessibilityElement(children: .combine)
-                if let average { Text(String(format: "网站平均分 %.2f", average)).foregroundStyle(.secondary) }
-            } else {
-                if snapshot?.hasPersonalRating == true { Text("已评分") }
-                if let average {
-                    HStack {
-                        GalleryStars(rating: average)
-                        Text(String(format: "%.1f", average)).foregroundStyle(.secondary)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(String(format: "网站平均分 %.1f", average)))
-                }
-            }
-        }
-        let dateAndCategory = HStack {
+    private func dateAndCategory(_ summary: GallerySummary) -> some View {
+        let fields = Group {
             if let postedAt = summary.postedAt {
                 let date = postedAt.formatted(.iso8601.year().month().day())
                 Text(date).monospacedDigit()
@@ -579,15 +561,8 @@ struct OnlineDetailView: View {
             }
         }
         return ViewThatFits(in: .horizontal) {
-            HStack {
-                rating
-                Spacer(minLength: 8)
-                dateAndCategory
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                rating
-                dateAndCategory
-            }
+            HStack { fields }
+            VStack(alignment: .trailing, spacing: 4) { fields }
         }
         .font(.system(size: tagFontSize))
     }

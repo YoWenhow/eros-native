@@ -21,6 +21,26 @@ private actor D10Enqueuer: DownloadEnqueuing {
         return try await coordinator.enqueue(summary,scope:scope,destinationFolderID:destinationFolderID,metadata:metadata)
     }
 }
+private actor FolderSessionGate: SessionProvider {
+    var state: SessionState
+    var hold = false
+    var waiting: CheckedContinuation<Void, Never>?
+    init(_ scope: SessionScope) { state = SessionState(scope: scope, authentication: .authenticated) }
+    func arm() { hold = true }
+    func blocked() -> Bool { waiting != nil }
+    func release(_ scope: SessionScope) {
+        state = SessionState(scope: scope, authentication: .authenticated)
+        waiting?.resume()
+        waiting = nil
+    }
+    func current() async throws -> SessionState {
+        if hold {
+            hold = false
+            await withCheckedContinuation { waiting = $0 }
+        }
+        return state
+    }
+}
 @MainActor final class DownloadDestinationTests: XCTestCase {
     var root: URL!
     var db: SQLiteDatabase!
@@ -59,6 +79,37 @@ private actor D10Enqueuer: DownloadEnqueuing {
         return folder
     }
     func items() async throws -> [DownloadLibraryItem] { try await db.listItems(target:.all,account:scope.storage.accountID) }
+    func testArchiveFolderRefreshAndCreationAreExclusiveAndScopeBound() async throws {
+        let session = FolderSessionGate(scope)
+        let picker = DownloadDestinationModel(store: db, sessions: session, scope: scope)
+        await picker.load()
+        let first = await picker.createFolder(name: "first")
+        XCTAssertTrue(first)
+        let selected = try XCTUnwrap(picker.selectedFolderID)
+        for name in ["   ", "first"] {
+            let invalid = await picker.createFolder(name: name)
+            XCTAssertFalse(invalid)
+            XCTAssertEqual(picker.selectedFolderID, selected)
+        }
+        for cancel in [true, false] {
+            await session.arm()
+            let pending = Task { await picker.createFolder(name: "pending") }
+            while !(await session.blocked()) { await Task.yield() }
+            let repeated = await picker.createFolder(name: "other")
+            XCTAssertFalse(repeated)
+            await picker.load()
+            picker.select(nil)
+            if cancel { pending.cancel() }
+            await session.release(cancel ? scope : try scope.advanced())
+            let succeeded = await pending.value
+            XCTAssertFalse(succeeded)
+            XCTAssertEqual(picker.selectedFolderID, selected)
+            XCTAssertFalse(picker.busy)
+        }
+        let remaining = try await db.listFolders(account: scope.storage.accountID)
+        XCTAssertEqual(remaining.map(\.id), [selected])
+    }
+
     func testCreateThenCancelLeavesOnlyEmptyFolderAndStartUsesSelection() async throws {
         let first=try model(); await first.load()
         let created=await first.createFolder(name:"中文📚"); XCTAssertTrue(created)

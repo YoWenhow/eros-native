@@ -27,13 +27,13 @@ struct DownloadDestinationSheet: View {
     var body: some View {
         NavigationStack(path: $details) {
             Form {
-                DownloadDestinationFields(model:model,expanded:true)
                 Section("图片版本") {
                     Picker("下载版本",selection:Binding(get:{model.variant},set:{value in Task {await model.selectVariant(value)}})) {
                         Label("普通图", systemImage: "photo").tag(DownloadVariant.display)
                         Label("原图", systemImage: "photo.badge.arrow.down").tag(DownloadVariant.original)
                     }.disabled(model.busy).background(NativeMainScrollAnchor())
                 }
+                DownloadDestinationFields(model: model, downloadSheet: true)
                 if let existing=model.existing {
                     Section("已在下载库") {
                         if let message = model.existingDownloadMessage { Text(message) }
@@ -110,7 +110,7 @@ struct DownloadDestinationSheet: View {
             }
         }
         .downloadReaderCover($reader, coordinator: coordinator, database: database, sessions: sessions, scope: scope)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
     }
     private func showDownloadDetail(_ id: UUID, item: DownloadLibraryItem?) {
@@ -188,43 +188,47 @@ struct DownloadSettingsView: View {
 struct DownloadDestinationFields: View {
     @Bindable var model: DownloadDestinationModel
     var moving=false
-    var expanded=false
+    var downloadSheet = false
+    var archive = false
     var folderSectionTitle: LocalizedStringKey = "目标文件夹"
     @State private var name=""
     @FocusState private var editingName:Bool
     private var validName: Bool { (try? DownloadFolderName(name)) != nil }
     var body: some View {
-        if expanded { newFolderSection }
         Section(folderSectionTitle) {
             if model.loaded {
-                if expanded {
-                    DownloadFolderChoices(folders: model.folders, selection: model.selectedFolderID, select: model.select)
-                        .disabled(model.busy)
+                if downloadSheet {
+                    folderPicker.pickerStyle(.menu)
                     if model.selectedFolderMissing { Text("所选文件夹已删除，请重新选择").foregroundStyle(.red) }
                 } else {
-                Picker("选择文件夹",selection:Binding(get:{model.selectedFolderID},set:{model.select($0)})) {
-                    Label("未分组", systemImage: "tray").tag(Optional<DownloadFolderID>.none)
-                    ForEach(model.folders, id: \.id) { folder in
-                        Label(folder.displayName.value, systemImage: "folder").tag(Optional(folder.id))
-                    }
-                    if model.selectedFolderMissing, let id = model.selectedFolderID {
-                        Label("所选文件夹已删除", systemImage: "exclamationmark.triangle").tag(Optional(id))
-                    }
-                }.disabled(model.busy)
+                    folderPicker
                 }
             }
-            Button {
-                Task { await model.load() }
-            } label: {
-                Text("刷新文件夹与归属").appAccentForeground()
+            if !archive {
+                Button {
+                    Task { await model.load() }
+                } label: {
+                    Text("刷新文件夹与归属").appAccentForeground()
+                }
+                .disabled(model.busy)
+                .background(NativeMainScrollAnchor())
             }
-            .disabled(model.busy)
-            .background(NativeMainScrollAnchor())
         }
-        if !expanded { newFolderSection }
+        newFolderSection
         if model.busy { ProgressView("正在处理…") }
         if let error=model.error { Text(error).foregroundStyle(.red) }
-        if let message=model.message, !expanded || !message.hasPrefix("已创建并选中") { Text(message).foregroundStyle(.secondary) }
+        if let message=model.message, !downloadSheet || !message.hasPrefix("已创建并选中") { Text(message).foregroundStyle(.secondary) }
+    }
+    private var folderPicker: some View {
+        Picker("选择文件夹",selection:Binding(get:{model.selectedFolderID},set:{model.select($0)})) {
+            Label("未分组", systemImage: "tray").tag(Optional<DownloadFolderID>.none)
+            ForEach(model.folders, id: \.id) { folder in
+                Label(folder.displayName.value, systemImage: "folder").tag(Optional(folder.id))
+            }
+            if model.selectedFolderMissing, let id = model.selectedFolderID {
+                Label("所选文件夹已删除", systemImage: "exclamationmark.triangle").tag(Optional(id))
+            }
+        }.disabled(model.busy)
     }
     private var newFolderSection: some View {
         Section("新建文件夹") {
@@ -241,7 +245,7 @@ struct DownloadDestinationFields: View {
                 Text("创建并选中").appAccentForeground()
             }
             .disabled(!model.loaded || model.busy || !validName)
-            if !expanded { Text(moving ? "创建立即保存文件夹；取消移动会保留新建的空文件夹，下载归属不变。" : "创建立即保存文件夹；随后取消不会创建下载任务，但会保留你新建的空文件夹。").font(.footnote).foregroundStyle(.secondary) }
+            if !downloadSheet { Text(moving ? "创建立即保存文件夹；取消移动会保留新建的空文件夹，下载归属不变。" : "创建立即保存文件夹；随后取消不会创建下载任务，但会保留你新建的空文件夹。").font(.footnote).foregroundStyle(.secondary) }
         }
     }
 

@@ -1,3 +1,4 @@
+import Synchronization
 import Foundation
 import Testing
 import ErosCore
@@ -90,10 +91,13 @@ private actor F20CreateWire: HTTPTransport {
 private actor F20Peer {
     let ready: Bool
     let status: Int
+    private var nextFailure: AppError?
+    func failOnce(_ error: AppError) { nextFailure = error }
     private var requests = 0
     init(ready: Bool, status: Int = 200) { self.ready = ready; self.status = status }
     func send(_ request: HTTPRequest) throws -> HTTPResponse {
         requests += 1
+        if let error = nextFailure { nextFailure = nil; throw error }
         let body = ready
             ? "<html><body><div id='db'><p>The file was successfully prepared, and is ready for download. <a href='?start=1'>Click Here To Start Downloading</a></p></div></body></html>"
             : "<html><body><div id='db'><p>Still preparing</p></div></body></html>"
@@ -616,6 +620,106 @@ struct ArchiveOperationServiceTests {
         #expect(await wire.counts().1 == 1)
     }
 
+    @Test(arguments: [AppError.transport(code: -1001), .transport(code: -1005), .httpStatus(504)])
+    func interruptedPreparationSurfacesOnceWithoutReposting(_ failure: AppError) async throws {
+        let url = storeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try ArchiveOperationStore(url: url), wire = F20CreateWire(), peer = F20Peer(ready: true)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let req = try request()
+        let offer = try #require(await reader.read(req).first)
+        let worker = service(store: store, wire: wire, peer: peer, sessions: sessions)
+        await peer.failOnce(failure)
+        await #expect(throws: failure) { _ = try await worker.create(confirmed: offer, request: req) }
+        let pending = try #require(await worker.status(request: req, variant: offer.variant))
+        #expect(pending.state == .waiting && pending.purchaseAttempted && pending.downloadJobID == nil)
+        #expect(pending.pollCount == 0)
+        #expect(await peer.count() == 1)
+        #expect(await wire.counts().1 == 1)
+        await #expect(throws: ArchiveContractError.pollNotDue) {
+            _ = try await worker.poll(request: req, variant: offer.variant, expectedOperationID: pending.id)
+        }
+        #expect(await peer.count() == 1)
+        #expect(await wire.counts().1 == 1)
+    }
+
+    @Test func timedOutPreparationNeedsTheSameOperationAndExplicitRefresh() async throws {
+        let url = storeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try ArchiveOperationStore(url: url), wire = F20CreateWire(), peer = F20Peer(ready: true)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let req = try request()
+        let offer = try #require(await reader.read(req).first)
+        var cards = ArchiveQuoteCards()
+        cards.receive([offer], manual: false, operations: [:])
+        let worker = service(store: store, wire: wire, peer: peer, sessions: sessions)
+        await peer.failOnce(.transport(code: -1001))
+        do {
+            _ = try await worker.create(confirmed: offer, request: req)
+            Issue.record("Preparation timeout was treated as success")
+        } catch { cards.invalidate(offer.variant, error: error) }
+        let pending = try #require(await worker.status(request: req, variant: .original))
+        #expect(cards.offers.isEmpty && cards.interrupted == [.original])
+        #expect(!cards.isPrepared(pending) && cards.sizeLabel(.original) == "1 MiB")
+        cards.beginRefresh()
+        cards.receive(try await reader.read(req), manual: true, operations: [.original: pending])
+        #expect(cards.offers.isEmpty && cards.interrupted == [.original])
+        // Advance only this fixture's recorded wait, without sleeping or changing production delays.
+        var due = pending
+        try due.receiveStatus(ready: false, scope: scope, now: Date().addingTimeInterval(-60), retryAfter: nil)
+        try await store.replace(due, expected: pending)
+        await #expect(throws: ArchiveContractError.invalidTransition) {
+            _ = try await worker.poll(request: req, variant: .original, expectedOperationID: UUID())
+        }
+        #expect(await peer.count() == 1)
+        let ready = try await worker.poll(request: req, variant: .original, expectedOperationID: pending.id)
+        cards.record(ready)
+        #expect(cards.isPrepared(ready) && ready.id == pending.id && !cards.isPrepared(pending))
+        #expect(cards.sizeLabel(.original) == offer.quote.sizeLabel && cards.interrupted.isEmpty)
+        #expect(cards.offers.isEmpty && ready.downloadJobID == nil)
+        #expect(await wire.counts().1 == 1)
+        #expect(await peer.count() == 2)
+        cards.beginRefresh()
+        #expect(!cards.isPrepared(ready))
+    }
+
+    @Test func interruptedPostKeepsOnlySizeUntilFreshQuoteAndNeverRetriesOnRefresh() async throws {
+        let url = storeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = try ArchiveOperationStore(url: url), wire = F20CreateWire(result: .transportFailure)
+        let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
+        let reader = ArchiveQuoteService(client: HTTPClient(transport: wire, policy: policy), sessions: sessions)
+        let req = try request()
+        let original = try #require(await reader.read(req).first)
+        await wire.selectDisplay()
+        let offer = try #require(await reader.read(req).first)
+        var cards = ArchiveQuoteCards()
+        cards.receive([original, offer], manual: false, operations: [:])
+        let peer = F20Peer(ready: true)
+        let worker = service(store: store, wire: wire, peer: peer, sessions: sessions)
+        do {
+            _ = try await worker.create(confirmed: offer, request: req)
+            Issue.record("Expected an interrupted POST")
+        } catch { cards.invalidate(.display, error: error) }
+        let unknown = try #require(await worker.status(request: req, variant: .display))
+        #expect(unknown.state == .creationUnknown && !cards.isPrepared(unknown))
+        #expect(cards.offers.map(\.variant) == [.original] && cards.interrupted == [.display])
+        #expect(cards.sizeLabel(.display) == offer.quote.sizeLabel)
+        cards.beginRefresh()
+        cards.receive([offer], manual: false, operations: [.display: unknown])
+        #expect(cards.offers.isEmpty && cards.interrupted == [.display])
+        cards.beginRefresh()
+        #expect(cards.sizeLabel(.display) == "1 MiB" && cards.interrupted == [.display])
+        await wire.show("Free!")
+        cards.receive(try await reader.read(req), manual: true, operations: [.display: unknown])
+        #expect(cards.offers.first?.quote.price.isFree == true && cards.interrupted.isEmpty)
+        #expect(try await worker.status(request: req, variant: .display) == unknown)
+        #expect(await wire.counts().1 == 1)
+        #expect(await peer.count() == 0)
+    }
+
     @Test func unknownPeerStatusDoesNotClaimServerDenialOrRepost() async throws {
         let url = storeURL(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try ArchiveOperationStore(url: url), wire = F20CreateWire(), peer = F20Peer(ready: false, status: 404)
@@ -961,9 +1065,17 @@ struct ArchiveOperationServiceTests {
         #expect(try await worker.create(confirmed:offer,request:request()).state == .ready)
         let summary=try GallerySummary(reference:request().reference,title:"Synthetic archive",pageCount:NonnegativeCount(1))
         let account = scope.storage.accountID
-        let folder = try await database.createFolder(name: DownloadFolderName("archive destination"), account: account)
+        let picker = await DownloadDestinationModel(store: database, sessions: sessions, scope: scope)
+        await picker.load()
+        #expect(await picker.createFolder(name: "archive destination"))
+        let folder = try #require(await picker.folders.first)
+        await picker.load()
+        let selected = await picker.selectedFolderID
+        #expect(selected == folder.id)
+        #expect(try await database.loadDefaultFolder(account: account) == nil)
+        #expect(try await database.listItems(target: .all, account: account).isEmpty)
         let result = try await worker.enqueueDownloadResult(request: request(), summary: summary, variant: .original,
-                                                           destinationFolderID: folder.id)
+                                                           destinationFolderID: selected)
         guard case .inserted(let id) = result else {
             Issue.record("A new archive should report that it inserted a download")
             return
@@ -1273,6 +1385,56 @@ struct ArchiveOperationServiceTests {
         #expect(journal.transferIssue == ArchiveTransferIssue(phase:.file,reason:.redirect,code:302))
         #expect(try await database.download(jobID:id,scope:scope.storage)?.job.state == .failed)
         #expect(!String(decoding:try JSONEncoder().encode(journal),as:UTF8.self).contains("hath.network"))
+        #expect(await wire.counts().1 == 1)
+        await database.close()
+    }
+
+    @Test(arguments: [1, 2])
+    func storageFailureBeforeOrAfterRenameRecoversWithoutAnotherGET(_ failAt: Int) async throws {
+        let url=storeURL(),root=url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store=try ArchiveOperationStore(url:url),wire=F20CreateWire(),peer=F20Peer(ready:true)
+        let sessions=MutableSessionProvider(SessionState(scope:scope,authentication:.authenticated))
+        let database=try await SQLiteDatabase.open(url:root.appendingPathComponent("library.sqlite"))
+        let capabilities=MemoryArchivePreparationCapabilityStore()
+        let validations = Mutex(0)
+        let installer = ArchiveFileInstaller(libraryRoot: root) { _ in
+            let attempt = validations.withLock { n in n += 1; return n }
+            if attempt == failAt { throw AppError.storageFull }
+        }
+        let fixture=try #require(Bundle.module.url(forResource:"one-page",withExtension:"zip",subdirectory:"Fixtures"))
+        let first=service(store:store,wire:wire,peer:peer,sessions:sessions,capabilities:capabilities,
+            database:database,installer:installer,archiveFileHop:{ _,stage in
+                let target=stage.appendingPathComponent("received.zip")
+                try FileManager.default.copyItem(at:fixture,to:target)
+                return target
+            })
+        let reader=ArchiveQuoteService(client:HTTPClient(transport:wire,policy:policy),sessions:sessions)
+        let offer=try #require(await reader.read(request()).first)
+        #expect(try await first.create(confirmed:offer,request:request()).state == .ready)
+        let summary=try GallerySummary(reference:request().reference,title:"Synthetic archive",pageCount:NonnegativeCount(1))
+        await #expect(throws: AppError.storageFull) {
+            _ = try await first.download(request: request(), summary: summary, variant: .original)
+        }
+        let paused = try #require(await first.status(request: request(), variant: .original))
+        let id = try #require(paused.downloadJobID)
+        #expect(paused.transferIssue?.reason == .storageFull)
+        #expect(try await database.download(jobID: id, scope: scope.storage)?.job.state == .failed)
+        if failAt == 1 {
+            #expect(try installer.retainedArchive(jobID: id) != nil)
+        } else {
+            #expect(try installer.recover(jobID: id, expectedPages: 1)?.count == 1)
+        }
+        let before = await peer.count()
+        let second = service(store: store, wire: wire, peer: peer, sessions: sessions,
+            capabilities: capabilities, database: database, installer: installer,
+            archiveFileHop: { _, _ in throw AppError.invalidInput })
+        let result = try await second.download(request: request(), summary: summary, variant: .original)
+        #expect(result.id == paused.id && result.downloadJobID == id)
+        #expect(result.state == .completed && result.transferIssue == nil)
+        #expect(try await database.download(jobID: id, scope: scope.storage)?.job.state == .completed)
+        #expect(try installer.retainedArchive(jobID: id) == nil)
+        #expect(await peer.count() == before)
         #expect(await wire.counts().1 == 1)
         await database.close()
     }

@@ -192,6 +192,11 @@ public actor ArchiveOperationService {
                     guard snapshot.job.contentKey == content else { throw AppError.scopeMismatch }
                     if snapshot.job.state == .completed,
                        [.ready, .paused, .transferring, .verifying, .extracting].contains(current.state) {
+                        // A completed row alone cannot attest to a publication after a crash.
+                        guard let installer,
+                              try installer.recover(jobID: jobID, expectedPages: snapshot.job.totalPages.value) == snapshot.pages
+                        else { throw AppError.unsupportedContent }
+                        try await checkScope(request.scope)
                         var completed = current
                         try completed.completeTransfer(jobID: jobID, scope: request.scope)
                         try await store.replace(completed, expected: current)
@@ -284,6 +289,8 @@ public actor ArchiveOperationService {
         } else {
             try await store.replace(creating,expected:initial)
         }
+        let waiting: ArchiveOperation
+        let address: ArchivePreparationAddress
         var lastConfirmed: ArchiveCreationStep = .attemptRecorded
         do {
             try await check(request.scope)
@@ -301,11 +308,12 @@ public actor ArchiveOperationService {
             lastConfirmed = .addressStored
             try await check(request.scope)
             preparation[creating.id]=receipt.address
-            var waiting=creating
-            try waiting.receiveStatus(ready:false,scope:request.scope,now:Date(),retryAfter:nil)
-            try await store.replace(waiting,expected:creating)
+            var recorded=creating
+            try recorded.receiveStatus(ready:false,scope:request.scope,now:Date(),retryAfter:nil)
+            try await store.replace(recorded,expected:creating)
+            waiting = recorded
+            address = receipt.address
             AppLog.shared.scheduleOperation(area: "archive", phase: "create", outcome: .succeeded, request: creating.id)
-            return try await inspect(waiting,address:receipt.address,scope:request.scope)
         } catch {
             // After creating is durable, a POST may already have charged quota.
             // In particular, cancellation, timeout, 302 or an unrecognized body are not permission to re-POST.
@@ -318,6 +326,8 @@ public actor ArchiveOperationService {
                 phase: lastConfirmed == .addressStored ? "status" : "create", outcome: outcome, request: creating.id)
             throw error
         }
+        // A failure in the status GET cannot invalidate a durable create receipt.
+        return try await inspect(waiting, address: address, scope: request.scope)
     }
     private func makeSubmission(_ offer: ArchiveOffer, scope: SessionScope) throws -> HTTPRequest {
         guard offer.quote.scope==scope,offer.fields.count==2,
@@ -333,7 +343,8 @@ public actor ArchiveOperationService {
         return request
     }
     /// Only a capability from a matched creation response may be polled.
-    public func poll(request: GalleryRequest, variant: DownloadVariant) async throws -> ArchiveOperation {
+    public func poll(request: GalleryRequest, variant: DownloadVariant,
+                     expectedOperationID: UUID? = nil) async throws -> ArchiveOperation {
         try storageLease?.admit()
         defer { storageLease?.finish() }
         try await check(request.scope)
@@ -341,6 +352,7 @@ public actor ArchiveOperationService {
         guard pending.insert(content).inserted else { throw ArchiveContractError.invalidTransition }
         defer { pending.remove(content) }
         guard let current=try await store.operation(key:content),
+              expectedOperationID == nil || current.id == expectedOperationID,
               [.waiting,.creationUnknown].contains(current.state) else {
             throw ArchiveContractError.invalidTransition
         }
@@ -381,6 +393,10 @@ public actor ArchiveOperationService {
             try? waiting.receiveStatus(ready:false,scope:scope,now:Date(),retryAfter:retryAfter)
             try? await store.replace(waiting,expected:operation)
             return waiting
+        } catch let error as AppError where error.interruptsArchiveResponse {
+            AppLog.shared.scheduleOperation(area: "archive", phase: "status",
+                outcome: .ended(with: error), request: operation.id)
+            throw error
         } catch {
             // Without a captured denial contract, peer HTTP status and unknown HTML
             // are not proof that the server operation failed or can be purchased again.
@@ -803,6 +819,7 @@ public actor ArchiveOperationService {
         // A rename can have succeeded just before a crash or DB error. Verify
         // every image before completing the existing job without another GET.
         if let pages=try installer.recover(jobID:snapshot.job.id,expectedPages:count.value) {
+            AppLog.shared.scheduleOperation(area: "archive", phase: "recoverReceipt", outcome: .succeeded, request: snapshot.job.id)
             let completed = try await complete(snapshot:snapshot,pages:pages,operation:operation,
                                                scope:request.scope,database:database, executionScoped: executionScoped)
             return (completed, result, snapshot.job)
@@ -832,6 +849,7 @@ public actor ArchiveOperationService {
             try await checkExecution(request.scope, job: job, executionScoped: executionScoped)
             let zip:URL
             if let retained=try installer.retainedArchive(jobID:snapshot.job.id) {
+                AppLog.shared.scheduleOperation(area: "archive", phase: "reuseZip", outcome: .succeeded, request: job.id)
                 zip=retained
             } else {
                 try await check(request.scope, executionScoped: executionScoped)
@@ -843,7 +861,7 @@ public actor ArchiveOperationService {
                 try await check(request.scope, executionScoped: executionScoped)
                 try await checkExecution(request.scope, job: job, executionScoped: executionScoped)
                 let prepared=try ArchivePreparationParser().parse(statusResponse,request:statusRequest,address:address)
-                let stage=try installer.prepare(jobID:snapshot.job.id)
+                let stage=try installer.prepare(jobID:snapshot.job.id, preservingTransfer: archiveFileHop == nil)
                 phase = .file
                 await binding?.advanced(job, phase)
                 try await checkExecution(request.scope, job: job, executionScoped: executionScoped)
@@ -858,16 +876,21 @@ public actor ArchiveOperationService {
                             try await binding.gate.submit(scope: request.scope, job: job, operation: start)
                         }
                     } else { submit = nil }
+                    let resume = ArchiveResumeContext(job: active.job, operationID: operation.id) { [storageLease] in
+                        try storageLease?.check()
+                    }
                     zip=try await fileTransfer.download(prepared,in:stage,
-                        estimatedBytes: operation.estimatedSizeBytes, threads: threads, submit: submit) { sample in
+                        estimatedBytes: operation.estimatedSizeBytes, threads: threads, submit: submit, resume: resume) { sample in
                         TransferProgress.shared.update(id:progressID,received:sample.received,
                             expected:sample.expected ?? -1,delta:sample.delta,
                             estimated:sample.isEstimated)
                     }
                 }
             }
+            try await checkExecution(request.scope, job: job, executionScoped: executionScoped)
             let checkpoint = try installer.checkpointArchive(zip, jobID: job.id)
             downloadedArchive = checkpoint
+            AppLog.shared.scheduleOperation(area: "archive", phase: "checkpointZip", outcome: .succeeded, request: job.id)
             try await checkExecution(request.scope, job: job, executionScoped: executionScoped)
             var verifying=operation
             try verifying.advanceTransfer(to:.verifying,scope:request.scope)
@@ -895,12 +918,16 @@ public actor ArchiveOperationService {
             if storageLease?.isActive == false { throw error }
             let interrupted = Task.isCancelled || error is CancellationError || (error as? AppError) == .staleSession
             var retained=false
-            if (interrupted || error is ArchivePagePlanError), let downloadedArchive {
+            let outOfSpace = Self.transferIssue(error, phase: phase).reason == .storageFull
+            if (interrupted || outOfSpace || error is ArchivePagePlanError), let downloadedArchive {
                 do {
                     try installer.keepDownloadedArchive(downloadedArchive,jobID:active.job.id)
                     retained=true
                 } catch { try? installer.removeStaging(jobID:active.job.id) }
-            } else { try? installer.removeStaging(jobID:active.job.id) }
+            } else if downloadedArchive != nil || (archiveFileHop != nil && phase == .file) {
+                // A preparation failure must never destroy the previous transfer.
+                try? installer.removeStaging(jobID:active.job.id)
+            }
             if [.transferring,.verifying,.extracting].contains(operation.state) {
                 var paused=operation
                 let issue:ArchiveTransferIssue?
@@ -967,6 +994,10 @@ public actor ArchiveOperationService {
             }
         }
         let nsError=error as NSError
+        if (nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileWriteOutOfSpaceError) ||
+            (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOSPC)) {
+            return ArchiveTransferIssue(phase: phase, reason: .storageFull)
+        }
         if nsError.domain == "ErosDownloadImageValidation" {
             return ArchiveTransferIssue(phase:phase,reason:.imageDecode,code:nsError.code)
         }
@@ -979,9 +1010,14 @@ public actor ArchiveOperationService {
         try await checkScope(scope, executionScoped: executionScoped)
         if snapshot.job.state != .completed {
             let complete=try DownloadStateMachine.replacing(snapshot,state:.completed,pages:pages)
-            try await database.updateDownload(job: snapshot.job, expectedGeneration: snapshot.job.generation) { [installer] _ in
-                try installer?.checkPublishedRoot()
-                return complete
+            do {
+                _ = try await database.updateDownload(job: snapshot.job, expectedGeneration: snapshot.job.generation) { [installer] _ in
+                    try installer?.checkPublishedRoot()
+                    return complete
+                }
+            } catch {
+                AppLog.shared.scheduleOperation(area: "archive", phase: "commitPages", outcome: .ended(with: error), request: snapshot.job.id)
+                throw error
             }
         } else {
             try installer?.checkPublishedRoot()
@@ -998,7 +1034,12 @@ public actor ArchiveOperationService {
         let store = self.store
         // The pages are already committed in their original scope. Finish the
         // local journal without issuing work for the new scope or cancelling it.
-        try await Task { try await store.replace(completed, expected: operation) }.value
+        do {
+            try await Task { try await store.replace(completed, expected: operation) }.value
+        } catch {
+            AppLog.shared.scheduleOperation(area: "archive", phase: "commitJournal", outcome: .ended(with: error), request: snapshot.job.id)
+            throw error
+        }
         try? installer?.removeStaging(jobID: snapshot.job.id)
         AppLog.shared.scheduleOperation(area: "archive", phase: "publish", outcome: .succeeded, request: snapshot.job.id)
         return completed

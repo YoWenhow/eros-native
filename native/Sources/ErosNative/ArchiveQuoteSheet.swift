@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ErosCore
 import ErosServices
 
@@ -9,21 +10,29 @@ struct ArchiveQuoteSheet: View {
     let metadata: DownloadLibraryMetadata
     let galleryInfo: DownloadGalleryInfo?
     @Environment(\.dismiss) private var dismiss
-    @State private var offers:[ArchiveOffer]=[]
+    @State private var cards = ArchiveQuoteCards()
+    private var offers: [ArchiveOffer] { cards.offers }
     @State private var operations:[DownloadVariant:ArchiveOperation]=[:]
     @State private var local = ArchiveDownloadStatus()
-    @State private var verifiedHere: Set<UUID> = []
     @State private var loading=true
     @State private var busy=false
     @State private var message:String?
-    @State private var reload=UUID()
+    @State private var reload: UUID?
+    @State private var handledRefresh: UUID?
     @State private var confirmation: Confirmation?
-    @State private var folders:[DownloadFolder]=[]
-    @State private var destinationFolderID:DownloadFolderID?
-    @State private var destinationLoaded = false
+    @State private var destination: DownloadDestinationModel
+    private var blocked: Bool { busy || destination.busy }
 
-    private var selectedFolderMissing: Bool {
-        destinationFolderID.map { id in !folders.contains { $0.id == id } } ?? false
+    init(services: AppContainer, request: GalleryRequest, summary: GallerySummary,
+         metadata: DownloadLibraryMetadata, galleryInfo: DownloadGalleryInfo?) {
+        self.services = services
+        self.request = request
+        self.summary = summary
+        self.metadata = metadata
+        self.galleryInfo = galleryInfo
+        // Folder-only mode. Archive identity and offers remain owned by this sheet.
+        _destination = State(initialValue: DownloadDestinationModel(store: services.database,
+            sessions: services.sessions, scope: request.scope, folderPreferences: .shared))
     }
 
     private enum Confirmation {
@@ -45,42 +54,45 @@ struct ArchiveQuoteSheet: View {
             List {
                 if loading { ProgressView().frame(maxWidth:.infinity).listRowBackground(Color.clear) }
                 if let message { Text(message).foregroundStyle(.secondary) }
-                ForEach(offers,id:\.variant) { offer in offerRow(offer) }
-                ForEach([DownloadVariant.display,.original],id:\.self) { variant in
-                    if !offers.contains(where:{$0.variant == variant}),let operation=operations[variant] {
-                        VStack(alignment:.leading,spacing:8) {
-                            Text(variant == .original ? "原始档案" : "重采样档案")
-                            operationRow(operation)
-                        }.padding(.vertical,4)
+                let variants = [DownloadVariant.original, .display].filter { variant in
+                    offers.contains { $0.variant == variant } || operations[variant] != nil ||
+                        cards.interrupted.contains(variant)
+                }
+                if !variants.isEmpty {
+                    HStack(spacing: ArchiveQuoteRowMask.gap) {
+                        ForEach(variants, id: \.self) { variant in
+                            archiveCard(variant, offer: offers.first { $0.variant == variant })
+                        }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .buttonStyle(.borderless)
+                    .background { ArchiveQuoteRowMask(split: variants.count == 2) }
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 }
                 if services.archiveOperations == nil && !offers.isEmpty {
                     Text("本机档案操作记录不可用，请稍后重试。").font(.footnote).foregroundStyle(.secondary)
                 }
-                if !offers.isEmpty {
-                    Text("提交前会重新核对网站报价。免费档案准备好后直接加入下载页，收费档案需先确认价格。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
                 if offers.contains(where: { $0.quote.price.isFree && canRequest($0.variant) }) ||
                     operations.values.contains(where: { $0.state == .ready || $0.downloadJobID != nil }) {
-                    Section("保存到文件夹") {
-                        DownloadFolderChoices(folders: folders, selection: destinationFolderID) {
-                            destinationFolderID = $0
-                        }
-                        .disabled(busy || loading)
-                        if selectedFolderMissing {
-                            Text("所选文件夹已失效，请重新选择").foregroundStyle(.red)
-                        }
-                    }
+                    DownloadDestinationFields(model: destination, downloadSheet: true, archive: true,
+                                              folderSectionTitle: "保存到文件夹")
+                        .disabled(blocked || loading)
                 }
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("归档下载").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() }.disabled(busy) }
-                ToolbarItem(placement:.confirmationAction) { Button("刷新") { reload=UUID() }.disabled(loading || busy) }
+                ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() }.disabled(blocked) }
+                ToolbarItem(placement:.confirmationAction) { Button("刷新") { loading = true; reload = UUID() }.disabled(loading || blocked) }
             }
-            .task(id:reload) { await load() }
+            .task(id: reload) {
+                // Reappearing with the same task ID isn't another tap on Refresh.
+                guard !Task.isCancelled else { return }
+                let manual = reload != handledRefresh
+                handledRefresh = reload
+                await load(manual: manual)
+            }
             .alert(confirmation?.title ?? "", item: $confirmation) { action in
                 switch action {
                 case .create(let offer, let previous):
@@ -101,51 +113,76 @@ struct ArchiveQuoteSheet: View {
                     Text("这会清除本机保存的准备地址，之后无法在应用内继续核对。网站任务与可能产生的费用不会撤销。")
                 }
             }
-            .interactiveDismissDisabled(busy)
-        }.presentationDetents([.medium,.large])
+            .interactiveDismissDisabled(blocked)
+        }.presentationDetents([.medium])
     }
     private func localState(_ variant: DownloadVariant) -> DownloadJobState? {
         variant == .original ? local.original : local.display
     }
     private func canRequest(_ variant: DownloadVariant) -> Bool {
-        localState(variant) == nil && (operations[variant]?.acceptsNewOffer ?? true)
+        !cards.interrupted.contains(variant) && localState(variant) == nil &&
+            (operations[variant]?.acceptsNewOffer ?? true)
     }
-    @ViewBuilder private func offerRow(_ offer: ArchiveOffer) -> some View {
-        let variant = offer.variant
-        let previous = operations[variant]
-        let price = offer.quote.price
-        VStack(alignment: .leading, spacing: 9) {
+    private func archiveCard(_ variant: DownloadVariant, offer: ArchiveOffer?) -> some View {
+        let operation = operations[variant]
+        let interrupted = cards.interrupted.contains(variant)
+        let prepared = operation.map { cards.isPrepared($0) } ?? false
+        return VStack(spacing: 9) {
             Text(variant == .original ? "原始档案" : "重采样档案")
-            HStack {
-                Text(price.isFree ? "免费" : price.isKnown ? offer.priceLabel : "价格未知")
-                    .foregroundStyle(price.isKnown ? Color.primary : Color.secondary)
-                Spacer()
-                Text(offer.quote.sizeLabel).foregroundStyle(.secondary)
-            }.font(.subheadline)
-            if canRequest(variant) {
-                if price.isKnown {
-                    Button {
-                        if price.isFree {
-                            Task { await create(offer, replacing: previous) }
-                        } else {
-                            confirmation = .create(offer, previous)
-                        }
-                    } label: {
-                        Text(price.isFree ? "下载" : "创建档案").appAccentForeground()
-                    }
-                    .disabled(busy || loading || services.archiveOperations == nil ||
-                              (price.isFree && (!destinationLoaded || selectedFolderMissing)))
+            VStack(spacing: 2) {
+                if interrupted {
+                    Text("待刷新").foregroundStyle(.secondary)
+                } else if prepared || offer?.quote.price.isFree == true {
+                    Text("免费")
+                } else if let offer {
+                    Text(offer.quote.price.isKnown ? offer.priceLabel : "价格未知")
+                        .foregroundStyle(offer.quote.price.isKnown ? Color.primary : Color.secondary)
                 } else {
-                    Text("无法识别报价，请刷新后重试。").font(.footnote).foregroundStyle(.secondary)
+                    Text(operation?.state == .waiting ? "准备中" : "待刷新").foregroundStyle(.secondary)
                 }
-            } else if let previous {
-                operationRow(previous)
-            } else {
-                Text("下载页已有此档案。").font(.footnote).foregroundStyle(.secondary)
+                Text(cards.sizeLabel(variant) ?? "—").foregroundStyle(.secondary)
             }
-        }.padding(.vertical, 4)
+            .font(.subheadline)
+            Group {
+                if interrupted {
+                    Text("返回超时").foregroundStyle(.secondary)
+                        .accessibilityHint("请点右上角刷新，不会自动再次提交")
+                } else if let offer, canRequest(variant) {
+                    offerAction(offer, replacing: operation)
+                } else if let operation {
+                    operationAction(operation)
+                } else {
+                    Text("下载页已有此档案。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .font(.body)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 14)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
-    @ViewBuilder private func operationRow(_ operation: ArchiveOperation) -> some View {
+
+    @ViewBuilder private func offerAction(_ offer: ArchiveOffer, replacing previous: ArchiveOperation?) -> some View {
+        let price = offer.quote.price
+        if price.isKnown {
+            Button {
+                if price.isFree {
+                    Task { await create(offer, replacing: previous) }
+                } else {
+                    confirmation = .create(offer, previous)
+                }
+            } label: {
+                Text(price.isFree ? "下载" : "创建档案").appAccentForeground()
+            }
+            .disabled(blocked || loading || services.archiveOperations == nil ||
+                      (price.isFree && (!destination.loaded || destination.selectedFolderMissing)))
+        } else {
+            Text("无法识别报价，请刷新后重试。").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func operationAction(_ operation: ArchiveOperation) -> some View {
         let variant = operation.variant
         if let state = localState(variant) {
             if state == .completed {
@@ -155,26 +192,22 @@ struct ArchiveQuoteSheet: View {
                 if operation.state == .paused { downloadAction(operation) }
             }
         } else if operation.state == .waiting {
-            Text(statusText(operation)).font(.footnote).foregroundStyle(.secondary)
             waitingActions(variant)
-        } else if operation.state == .ready && !verifiedHere.contains(operation.id) {
-            Text("请刷新获取当前报价。").font(.footnote).foregroundStyle(.secondary)
-        } else if operation.state == .ready && operation.downloadJobID == nil {
-            Text(statusText(operation)).font(.footnote).foregroundStyle(.secondary)
+        } else if cards.isPrepared(operation) {
             downloadAction(operation)
         } else {
             Text(statusText(operation)).font(.footnote).foregroundStyle(.secondary)
         }
     }
+
     private func waitingActions(_ variant:DownloadVariant)->some View {
-        HStack {
+        VStack(spacing: 8) {
             Button {
                 Task { await poll(variant) }
             } label: {
                 Text("核对准备状态").appAccentForeground()
-            }.disabled(busy || loading)
-            Spacer()
-            Button("停止本地等待") { confirmation = .stopWaiting(variant) }.disabled(busy || loading)
+            }.disabled(blocked || loading)
+            Button("停止本地等待") { confirmation = .stopWaiting(variant) }.disabled(blocked || loading)
         }.font(.footnote)
     }
     @ViewBuilder private func downloadAction(_ operation: ArchiveOperation) -> some View {
@@ -185,15 +218,12 @@ struct ArchiveQuoteSheet: View {
                 Text(operation.state == .paused ? "继续下载" : "下载")
                     .appAccentForeground()
             }
-            .disabled(busy || loading || !destinationLoaded || services.archiveOperations == nil ||
-                (operation.downloadJobID == nil && selectedFolderMissing))
-                .font(.footnote)
+            .disabled(blocked || loading || !destination.loaded || services.archiveOperations == nil ||
+                (operation.downloadJobID == nil && destination.selectedFolderMissing))
         }
     }
     private func statusText(_ operation:ArchiveOperation)->String {
         switch operation.state {
-        case .waiting: "服务器正在准备档案，请稍后核对。"
-        case .ready: "服务器已准备好档案；尚未保存在本机。"
         case .transferring: "下载页正在获取归档文件；尚不能离线阅读。"
         case .verifying,.extracting: "下载页正在校验并导入图片；尚不能离线阅读。"
         case .creating: "正在提交，请稍候。"
@@ -203,9 +233,12 @@ struct ArchiveQuoteSheet: View {
         default: "请刷新获取当前报价。"
         }
     }
-    private func load() async {
-        loading=true; message=nil; offers=[]; operations=[:]; local=ArchiveDownloadStatus()
-        verifiedHere.removeAll()
+    private func load(manual: Bool = false) async {
+        // Only a user refresh may recheck a timed-out preparation address, never the POST.
+        let pending = operations.filter { manual && cards.interrupted.contains($0.key) && $0.value.state == .waiting }
+        loading=true; message=nil; local=ArchiveDownloadStatus()
+        operations = pending
+        cards.beginRefresh()
         defer { if !Task.isCancelled { loading=false } }
         do {
             var found:[DownloadVariant:ArchiveOperation]=[:]
@@ -218,27 +251,29 @@ struct ArchiveQuoteSheet: View {
             let account = request.scope.storage.accountID
             let states = try await services.database.galleryDetailDownloadStates(
                 galleryID: request.reference.key.galleryID, account: account)
-            let latestFolders = try await services.database.listFolders(account: account)
-            let initialDefault = destinationLoaded ? nil : try await services.database.loadDefaultFolder(account: account)
+            try Task.checkCancellation()
+            await destination.load()
             try Task.checkCancellation()
             guard try await services.sessions.current().scope == request.scope else { throw AppError.staleSession }
             try Task.checkCancellation()
             operations = found
             local = states.archives
-            folders = latestFolders
-            if !destinationLoaded {
-                destinationFolderID = DownloadFolderPreferences.shared.initialFolderID(
-                    defaultFolderID: initialDefault, folders: latestFolders, account: account)
-                destinationLoaded = true
-            }
-            // D10: never silently redirect an already-open destination after
-            // deletion. Keep its invalid selection visible until the user chooses.
             let fresh=try await ArchiveQuoteService(client:services.client,sessions:services.sessions).read(request)
             try Task.checkCancellation()
             guard try await services.sessions.current().scope == request.scope else { throw AppError.staleSession }
             try Task.checkCancellation()
-            offers = fresh
-            if fresh.isEmpty { message = "当前没有可用的归档档位。" }
+            cards.receive(fresh, manual: manual, operations: found)
+            if let service = services.archiveOperations {
+                for (variant, previous) in pending {
+                    try Task.checkCancellation()
+                    guard let current = found[variant], current.id == previous.id,
+                          current.state == .waiting else { continue }
+                    await checkPreparation(current, service: service)
+                }
+            }
+            if fresh.isEmpty && operations.isEmpty && cards.interrupted.isEmpty {
+                message = "当前没有可用的归档档位。"
+            }
         } catch is CancellationError {}
         catch AppError.cancelled {}
         catch AppError.staleSession { message="会话已变化，请关闭后重新打开。" }
@@ -250,19 +285,23 @@ struct ArchiveQuoteSheet: View {
     }
     private func create(_ offer: ArchiveOffer, replacing previous: ArchiveOperation?) async {
         let variant = offer.variant
-        guard !busy, !loading, let service = services.archiveOperations, canRequest(variant),
+        guard !blocked, !loading, let service = services.archiveOperations, canRequest(variant),
               operations[variant] == previous, offers.contains(where: { $0.quote == offer.quote }),
-              !offer.quote.price.isFree || destinationLoaded && !selectedFolderMissing else { return }
+              !offer.quote.price.isFree || destination.loaded && !destination.selectedFolderMissing else { return }
         busy = true
         message = nil
         defer { busy = false }
         do {
+            if offer.quote.price.isFree {
+                await destination.load()
+                try Task.checkCancellation()
+                guard destination.error == nil, !destination.selectedFolderMissing else { return }
+            }
             let operation = try await service.create(confirmed: offer, request: request, replacing: previous)
             guard try await services.sessions.current().scope == request.scope else { throw AppError.staleSession }
             try Task.checkCancellation()
             operations[variant] = operation
-            offers.removeAll { $0.variant == variant }
-            if operation.state == .ready { verifiedHere.insert(operation.id) }
+            cards.record(operation)
             if operation.state == .ready && offer.quote.price.isFree {
                 await enqueue(operation, service: service)
             }
@@ -276,31 +315,45 @@ struct ArchiveQuoteSheet: View {
         catch AppError.authenticationRequired { message="请先登录并启用在线访问。" }
         catch is CancellationError {}
         catch {
-            // Invalidate the displayed offer. A fresh GET and a new user action
-            // are required even if the previous POST never returned a receipt.
-            offers.removeAll { $0.variant == variant }
-            operations[variant] = try? await service.status(request: request, variant: variant)
-            if operations[variant]?.state != .waiting && operations[variant]?.state != .creationUnknown {
+            cards.invalidate(variant, error: error)
+            let stored = try? await service.status(request: request, variant: variant)
+            guard (try? await services.sessions.current().scope) == request.scope, !Task.isCancelled else { return }
+            operations[variant] = stored
+            if !cards.interrupted.contains(variant) && stored?.state != .waiting && stored?.state != .creationUnknown {
                 message = "未能完成请求，请刷新报价。不会自动再次提交。"
             }
         }
     }
-    private func poll(_ variant:DownloadVariant) async {
-        guard !busy,let service=services.archiveOperations else {return}
-        busy=true;message=nil;defer {busy=false}
+    private func poll(_ variant: DownloadVariant) async {
+        guard !blocked, !loading, let service = services.archiveOperations,
+              let operation = operations[variant], operation.state == .waiting else { return }
+        busy = true
+        message = nil
+        defer { busy = false }
+        await checkPreparation(operation, service: service)
+    }
+    private func checkPreparation(_ previous: ArchiveOperation, service: ArchiveOperationService) async {
+        let variant = previous.variant
         do {
-            let operation=try await service.poll(request:request,variant:variant)
-            operations[variant]=operation
-            if operation.state == .ready {
-                verifiedHere.insert(operation.id)
-                offers.removeAll { $0.variant == variant }
-            }
-            if operation.state == .waiting { message="尚未确认准备完成，请稍后再核对。" }
-        } catch ArchiveContractError.pollNotDue { message="请等待服务器准备，稍后再试。" }
-        catch { message="暂时无法核对准备状态，请稍后刷新。" }
+            let operation = try await service.poll(request: request, variant: variant, expectedOperationID: previous.id)
+            guard try await services.sessions.current().scope == request.scope, !Task.isCancelled,
+                  operations[variant]?.id == previous.id else { return }
+            operations[variant] = operation
+            cards.record(operation)
+            if operation.state == .waiting { message = "尚未确认准备完成，请稍后再核对。" }
+        } catch ArchiveContractError.pollNotDue { message = "请稍后再刷新。" }
+        catch is CancellationError {}
+        catch AppError.cancelled {}
+        catch AppError.staleSession { message = "会话已变化，请重新打开。" }
+        catch {
+            guard (try? await services.sessions.current().scope) == request.scope, !Task.isCancelled,
+                  operations[variant]?.id == previous.id else { return }
+            cards.invalidate(variant, error: error)
+            if !cards.interrupted.contains(variant) { message = "暂时无法核对准备状态，请稍后刷新。" }
+        }
     }
     private func cancel(_ variant:DownloadVariant) async {
-        guard !busy,let service=services.archiveOperations else {return}
+        guard !blocked, !loading, let service=services.archiveOperations else {return}
         busy=true;defer {busy=false}
         do {
             _ = try await service.cancelLocalWait(request: request, variant: variant)
@@ -309,8 +362,9 @@ struct ArchiveQuoteSheet: View {
         catch { message="暂时无法停止本地等待，请稍后重试。" }
     }
     private func startDownload(_ operation: ArchiveOperation) async {
-        guard !busy, !loading, operations[operation.variant] == operation,
-              operation.state == .paused || verifiedHere.contains(operation.id),
+        guard !blocked, !loading, operations[operation.variant] == operation,
+              !cards.interrupted.contains(operation.variant),
+              operation.state == .paused || cards.isPrepared(operation),
               let service = services.archiveOperations else { return }
         busy = true
         message = nil
@@ -318,9 +372,9 @@ struct ArchiveQuoteSheet: View {
         await enqueue(operation, service: service)
     }
     private func enqueue(_ operation: ArchiveOperation, service: ArchiveOperationService) async {
-        guard destinationLoaded, operation.downloadJobID != nil || !selectedFolderMissing else { return }
+        guard destination.loaded, operation.downloadJobID != nil || !destination.selectedFolderMissing else { return }
         let variant = operation.variant
-        let folder = destinationFolderID
+        let folder = destination.selectedFolderID
         do {
             let result = try await service.enqueueDownloadResult(request: request, summary: summary, variant: variant,
                 destinationFolderID: folder, metadata: metadata, galleryInfo: galleryInfo,
@@ -342,6 +396,73 @@ struct ArchiveQuoteSheet: View {
         }
         catch {
             message="归档任务未能建立，请核对下载页；不会再次创建网站档案。"
+        }
+    }
+}
+
+// List draws its own background behind the HStack. Clip that row, not just its contents.
+private struct ArchiveQuoteRowMask: UIViewRepresentable {
+    static let gap: CGFloat = 12
+    let split: Bool
+
+    func makeUIView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityElementsHidden = true
+        return marker
+    }
+
+    func updateUIView(_ marker: Marker, context: Context) { marker.split = split }
+    static func dismantleUIView(_ marker: Marker, coordinator: ()) { marker.split = false }
+
+    final class Marker: UIView {
+        private weak var maskedRow: UIView?
+        private let outline = CAShapeLayer()
+        var split = false { didSet { updateMask() } }
+
+        override func didMoveToWindow() { super.didMoveToWindow(); updateMask() }
+        override func layoutSubviews() { super.layoutSubviews(); updateMask() }
+
+        private var enclosingRow: UIView? {
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) {
+                if view is UICollectionViewCell || view is UITableViewCell { return view }
+                ancestor = view.superview
+            }
+            return nil
+        }
+
+        private func detach() {
+            if let row = maskedRow, row.layer.mask === outline { row.layer.mask = nil }
+            maskedRow = nil
+        }
+
+        private func updateMask() {
+            guard split, window != nil, let row = enclosingRow,
+                  row.bounds.width > ArchiveQuoteRowMask.gap, !row.bounds.isEmpty else {
+                detach()
+                return
+            }
+            if maskedRow !== row { detach() }
+            // Never replace a mask owned by the list or clear one on a reused cell.
+            guard row.layer.mask == nil || row.layer.mask === outline else { return }
+            guard row.layer.mask !== outline || outline.frame != row.bounds else { return }
+
+            let size = row.bounds.size
+            let width = (size.width - ArchiveQuoteRowMask.gap) / 2
+            let card = RoundedRectangle(cornerRadius: 20, style: .continuous)
+            var path = Path()
+            for x in [CGFloat.zero, size.width - width] {
+                path.addPath(card.path(in: CGRect(x: x, y: 0, width: width, height: size.height)))
+            }
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outline.frame = row.bounds
+            outline.path = path.cgPath
+            row.layer.mask = outline
+            CATransaction.commit()
+            maskedRow = row
         }
     }
 }

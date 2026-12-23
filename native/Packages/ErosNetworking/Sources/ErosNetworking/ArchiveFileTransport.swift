@@ -71,44 +71,93 @@ public struct ArchiveFileTransport: Sendable {
     }
 
     public func download(_ prepared: PreparedArchive, in directory: URL, estimatedBytes: Int64? = nil,
-                         threads: Int = 1, submit: Submit?,
+                         threads: Int = 1, submit: Submit?, resume: ArchiveResumeContext? = nil,
                          onProgress: (@Sendable (ArchiveByteProgress) -> Void)? = nil) async throws -> URL {
         guard maximumBytes > 0, AppPreferences.archiveDownloadThreadRange.contains(threads), directory.isFileURL,
               let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
               values.isDirectory == true, values.isSymbolicLink != true else { throw AppError.invalidInput }
         try Self.checkLink(prepared)
         try Task.checkCancellation()
-        let destination = directory.appendingPathComponent(UUID().uuidString + ".zip")
-        let partial = destination.appendingPathExtension("partial")
-        guard FileManager.default.createFile(atPath: partial.path, contents: nil) else { throw AppError.storageFull }
-        defer { try? FileManager.default.removeItem(at: partial) }
+        let saved = try resume.map {
+            try ArchiveResumeFile(directory: directory, prepared: prepared, context: $0,
+                                  maximum: min(maximumBytes, Self.maximumBytes))
+        }
+        let destination = directory.appendingPathComponent(saved == nil ? UUID().uuidString + ".zip" : "downloaded.zip")
+        let partial = saved?.url ?? destination.appendingPathExtension("partial")
+        if saved == nil, !FileManager.default.createFile(atPath: partial.path, contents: nil) { throw AppError.storageFull }
+        defer { if saved == nil { try? FileManager.default.removeItem(at: partial) } }
 
         let progress = ArchiveFileProgress(callback: onProgress)
         let url = prepared.downloadURL
         @Sendable func fetch(_ request: ArchiveFileRequest) async throws -> ArchiveFilePayload {
             let receiver = ArchiveFileReceiver(url: url, destination: partial, request: request,
                                                maximumBytes: maximumBytes, estimatedBytes: estimatedBytes,
-                                               progress: progress, configuration: configuration)
+                                               progress: progress, configuration: configuration, saved: saved)
             return try await receiver.run(submit: submit)
         }
-
-        // A range probe that returns 200 already contains the whole file.
-        let first = try await fetch(threads == 1 ? .whole : .probe)
-        let size: Int64
-        if let part = first.range {
-            size = part.total
-            let chunkSize = (size - 2) / Int64(threads) + 1
+        func fill(_ gaps: [Range<Int64>], total: Int64, tag: String?) async throws {
+            let missing = gaps.reduce(Int64(0)) { $0 + ($1.upperBound - $1.lowerBound) }
+            guard missing > 0 else { return }
+            let chunk = (missing - 1) / Int64(threads) + 1
             try await withThrowingTaskGroup(of: Void.self) { group in
-                for index in 0..<threads {
-                    let start = 1 + Int64(index) * chunkSize
-                    guard start < size else { break }
-                    let range = ArchiveContentRange(bytes: start...(start + min(chunkSize, size - start) - 1), total: size)
-                    group.addTask { _ = try await fetch(.part(range, etag: first.etag)) }
+                var active = 0
+                for gap in gaps {
+                    var start = gap.lowerBound
+                    while start < gap.upperBound {
+                        if active == threads { try await group.next(); active -= 1 }
+                        let end = start + min(chunk, gap.upperBound - start)
+                        let range = ArchiveContentRange(bytes: start...(end - 1), total: total)
+                        group.addTask { _ = try await fetch(.part(range, etag: tag)) }
+                        active += 1
+                        start = end
+                    }
                 }
                 while try await group.next() != nil {}
             }
+        }
+
+        let size: Int64
+        if let record = saved?.record {
+            if let gap = record.gaps.first {
+                // Negotiate one missing range before allowing other writers. A 200
+                // can safely replace the entire old representation at this point.
+                let end = threads == 1 ? gap.upperBound : gap.lowerBound + 1
+                let part = ArchiveContentRange(bytes: gap.lowerBound...(end - 1), total: record.total)
+                let first: ArchiveFilePayload
+                do {
+                    first = try await fetch(.resume(part, etag: record.etag, received: record.received))
+                } catch ArchiveFileTransportError.unexpectedStatus(416) {
+                    // No valid byte remains at the requested offset on the server.
+                    // Do not loop, let the next explicit attempt negotiate afresh.
+                    try saved?.reset()
+                    throw ArchiveFileTransportError.unexpectedStatus(416)
+                }
+                if first.range == nil {
+                    size = first.received
+                } else {
+                    guard let remaining = saved?.record else { throw ArchiveFileTransportError.invalidResponse }
+                    try await fill(remaining.gaps, total: record.total, tag: record.etag)
+                    size = record.total
+                }
+            } else {
+                size = record.total
+                progress.restore(record.received)
+                progress.report(delta: 0, total: .init(bytes: size, isEstimated: false))
+            }
         } else {
-            size = first.received
+            let first = try await fetch(threads == 1 ? .whole : .probe)
+            if let part = first.range {
+                if saved != nil && first.etag == nil {
+                    try saved?.reset()
+                    progress.restore(0)
+                    size = try await fetch(.whole).received
+                } else {
+                    size = part.total
+                    try await fill([1..<size], total: size, tag: first.etag)
+                }
+            } else {
+                size = first.received
+            }
         }
 
         try Task.checkCancellation()
@@ -117,9 +166,11 @@ public struct ArchiveFileTransport: Sendable {
         let input = try FileHandle(forReadingFrom: partial)
         defer { try? input.close() }
         guard try input.read(upToCount: 4) == Data([0x50, 0x4b, 0x03, 0x04]) else {
+            try saved?.reset()
             throw ArchiveFileTransportError.invalidZip
         }
-        try FileManager.default.moveItem(at: partial, to: destination)
+        if let saved { try saved.finish(size: size, destination: destination) }
+        else { try FileManager.default.moveItem(at: partial, to: destination) }
         return destination
     }
 
@@ -160,11 +211,13 @@ private struct ArchiveContentRange: Equatable, Sendable {
 private enum ArchiveFileRequest: Sendable {
     case whole, probe, part(ArchiveContentRange, etag: String?)
 
+    case resume(ArchiveContentRange, etag: String, received: Int64)
+
     var range: ClosedRange<Int64>? {
         switch self {
         case .whole: nil
         case .probe: 0...0
-        case .part(let value, _): value.bytes
+        case .part(let value, _), .resume(let value, _, _): value.bytes
         }
     }
 }
@@ -180,6 +233,8 @@ private final class ArchiveFileProgress: Sendable {
     private let callback: (@Sendable (ArchiveByteProgress) -> Void)?
 
     init(callback: (@Sendable (ArchiveByteProgress) -> Void)?) { self.callback = callback }
+
+    func restore(_ count: Int64) { received.withLock { $0 = count } }
 
     func report(delta: Int64, total: ArchiveTransferTotal) {
         guard let callback else { return }
@@ -205,6 +260,10 @@ private final class ArchiveFileReceiver: NSObject, URLSessionDataDelegate, @unch
     private var task: URLSessionDataTask?
     private var failure: (any Error)?
     // Initialized before resume and then owned by the serial session delegate.
+    private let saved: ArchiveResumeFile?
+    private var segmentStart: Int64 = 0
+    private var segmentHash = ArchiveChunkHash()
+    private var writeOffset: Int64 = 0
     private var file: FileHandle?
     private var received: Int64 = 0
     private var total: ArchiveTransferTotal?
@@ -212,7 +271,8 @@ private final class ArchiveFileReceiver: NSObject, URLSessionDataDelegate, @unch
     private var etag: String?
 
     init(url: URL, destination: URL, request: ArchiveFileRequest, maximumBytes: UInt64,
-         estimatedBytes: Int64?, progress: ArchiveFileProgress, configuration: URLSessionConfiguration) {
+         estimatedBytes: Int64?, progress: ArchiveFileProgress, configuration: URLSessionConfiguration, saved: ArchiveResumeFile?) {
+        self.saved = saved
         self.url = url
         self.destination = destination
         self.request = request
@@ -229,10 +289,13 @@ private final class ArchiveFileReceiver: NSObject, URLSessionDataDelegate, @unch
                 do {
                     let task = try lock.withLock {
                         if let failure { throw failure }
-                        let output = try FileHandle(forWritingTo: destination)
-                        do { try output.seek(toOffset: UInt64(request.range?.lowerBound ?? 0)) }
-                        catch { try? output.close(); throw error }
-                        file = output
+                        writeOffset = request.range?.lowerBound ?? 0
+                        if saved == nil {
+                            let output = try FileHandle(forWritingTo: destination)
+                            do { try output.seek(toOffset: UInt64(writeOffset)) }
+                            catch { try? output.close(); throw error }
+                            file = output
+                        }
                         self.continuation = continuation
                         let config = configuration.copy() as! URLSessionConfiguration
                         config.httpCookieStorage = nil
@@ -272,6 +335,7 @@ private final class ArchiveFileReceiver: NSObject, URLSessionDataDelegate, @unch
             result.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
         }
         if case .part(_, let etag) = request, let etag { result.setValue(etag, forHTTPHeaderField: "If-Range") }
+        if case .resume(_, let tag, _) = request { result.setValue(tag, forHTTPHeaderField: "If-Range") }
         return result
     }
 
@@ -334,16 +398,24 @@ private final class ArchiveFileReceiver: NSObject, URLSessionDataDelegate, @unch
                 throw ArchiveFileTransportError.invalidResponse
             }
             guard UInt64(part.total) <= maximumBytes else { throw ArchiveFileTransportError.tooLarge }
-            let receivedETag = http.value(forHTTPHeaderField: "ETag")
-            if case .part(let required, let validator) = request {
-                guard part == required, validator == nil || receivedETag == nil || receivedETag == validator else {
+            let tag = ArchiveResumeFile.strongTag(http.value(forHTTPHeaderField: "ETag"))
+            switch request {
+            case .part(let required, let validator):
+                guard part == required, validator == nil || validator == tag else {
                     throw ArchiveFileTransportError.invalidResponse
                 }
-            } else {
+            case .resume(let required, let validator, let received):
+                guard part == required, validator == tag else {
+                    try saved?.reset()
+                    throw ArchiveFileTransportError.invalidResponse
+                }
+                try checkCapacity(part.total - received)
+                progress.restore(received)
+            default:
                 try checkCapacity(part.total)
             }
             contentRange = part
-            if let receivedETag, receivedETag.first == "\"", receivedETag.last == "\"" { etag = receivedETag }
+            etag = tag
             return ArchiveTransferTotal(bytes: part.total, isEstimated: false)
         }
 
@@ -354,7 +426,14 @@ private final class ArchiveFileReceiver: NSObject, URLSessionDataDelegate, @unch
         let total = try ArchiveTransferTotal.choose(responseLength: response.expectedContentLength,
             contentLength: http.value(forHTTPHeaderField: "Content-Length"),
             estimate: estimatedBytes, maximumBytes: maximumBytes)
-        if let expected = total.bytes, !total.isEstimated { try checkCapacity(expected) }
+        if case .resume = request {
+            try saved?.reset()
+            writeOffset = 0
+        }
+        if let expected = total.bytes, !total.isEstimated {
+            try checkCapacity(expected)
+            etag = ArchiveResumeFile.strongTag(http.value(forHTTPHeaderField: "ETag"))
+        }
         return total
     }
 
@@ -378,10 +457,24 @@ private final class ArchiveFileReceiver: NSObject, URLSessionDataDelegate, @unch
             if let length = contentRange?.length ?? (total.isEstimated ? nil : total.bytes), count > length {
                 throw ArchiveFileTransportError.invalidResponse
             }
-            try file?.write(contentsOf: data)
+            if let saved {
+                try saved.write(data, at: writeOffset + received)
+                if etag != nil { segmentHash.update(data) }
+            } else {
+                try file?.write(contentsOf: data)
+            }
             received = count
+            if received - segmentStart >= 4 * 1024 * 1024 { try checkpoint() }
             progress.report(delta: Int64(data.count), total: total)
         } catch { fail(error) }
+    }
+
+    private func checkpoint() throws {
+        guard let saved, let etag, let length = total?.bytes, received > segmentStart else { return }
+        try saved.commit(.init(start: writeOffset + segmentStart, end: writeOffset + received,
+                               digest: segmentHash.digest()), total: length, etag: etag)
+        segmentStart = received
+        segmentHash = ArchiveChunkHash()
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
@@ -394,6 +487,7 @@ private final class ArchiveFileReceiver: NSObject, URLSessionDataDelegate, @unch
         session.finishTasksAndInvalidate()
         guard let waiting else { return }
         do {
+            try checkpoint()
             try file?.close()
             file = nil
             if let failure { throw failure }
