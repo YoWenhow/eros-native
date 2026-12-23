@@ -12,6 +12,16 @@
       "iconURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Resources/AppIcon.png",
       "versions": [
         {
+          "version": "1.10",
+          "buildVersion": "397",
+          "date": "2026-12-23T08:46:29Z",
+          "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build397/ErosNative-1.10-Build397-unsigned.ipa",
+          "size": 41780871,
+          "minOSVersion": "27.0",
+          "sha256": "b79b7426aaf27033e79f2eb7f9654bf91c9b547ea8994e9ec8ddfd87a87e77d1",
+          "localizedDescription": "## 更新内容\n\n- 逐页下载和归档下载都可以在半屏弹窗中选择或新建文件夹，新建后自动选中。逐页下载先选图片版本，再选保存位置。\n- 原始档案和重采样档案并排显示。付费档案准备好后可直接下载。请求超时时保留大小，点右上角刷新即可重新核对，应用不会自动重复购买。\n- 归档传输中断后，若服务器支持分段请求且能确认文件未变，继续下载时只补缺失部分。导入时若空间不足，会保留已下载的完整压缩包供重试。\n- 调整列表下载状态的更新时机。在线阅读和逐页下载遇到部分临时网络故障时，可尝试其他可用的图片来源。\n- 改进多层搜索编辑后的返回处理，减少列表入场动画的重复计算。\n- 画廊评分移到信息栏，优先显示个人评分，未评分时显示网站均分。日期和分类移到阅读按钮上方。"
+        },
+        {
           "version": "1.00",
           "buildVersion": "393",
           "date": "2026-12-17T02:58:04Z",
@@ -100,11 +110,11 @@
       },
       "subtitle": "Eros FE 的 iPhone 原生客户端",
       "category": "entertainment",
-      "version": "1.00",
-      "versionDate": "2026-12-17T02:58:04Z",
-      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build393/ErosNative-1.00-Build393-unsigned.ipa",
-      "size": 41570559,
-      "versionDescription": "## 更新内容\n\n- 精简内部模块，清理不再使用的代码，归档旧演示和验收文件。\n- 归档下载按网站当前报价操作。免费档案可直接下载，收费档案会在提交前再次核价。上次创建没有收到回执时，重新打开可查看新报价，应用不会自动重复提交。\n- 修复退出阅读后历史列表仍显示旧页码的问题。长图加载时，进度条尽量留在可见区域。\n- 修复首次打开阅读菜单时图像屏蔽操作不可用的问题。横屏双页中，窄图被屏蔽后可以直接在对应页解除。\n- 修复导入标签词库时部分插图链接被重复转义的问题。已有词库可通过重新下载更新。"
+      "version": "1.10",
+      "versionDate": "2026-12-23T08:46:29Z",
+      "downloadURL": "https://github.com/YoWenhow/eros-native/releases/download/build397/ErosNative-1.10-Build397-unsigned.ipa",
+      "size": 41780871,
+      "versionDescription": "## 更新内容\n\n- 逐页下载和归档下载都可以在半屏弹窗中选择或新建文件夹，新建后自动选中。逐页下载先选图片版本，再选保存位置。\n- 原始档案和重采样档案并排显示。付费档案准备好后可直接下载。请求超时时保留大小，点右上角刷新即可重新核对，应用不会自动重复购买。\n- 归档传输中断后，若服务器支持分段请求且能确认文件未变，继续下载时只补缺失部分。导入时若空间不足，会保留已下载的完整压缩包供重试。\n- 调整列表下载状态的更新时机。在线阅读和逐页下载遇到部分临时网络故障时，可尝试其他可用的图片来源。\n- 改进多层搜索编辑后的返回处理，减少列表入场动画的重复计算。\n- 画廊评分移到信息栏，优先显示个人评分，未评分时显示网站均分。日期和分类移到阅读按钮上方。"
     }
   ],
   "sourceURL": "https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json",
