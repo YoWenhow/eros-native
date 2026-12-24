@@ -31,48 +31,6 @@ Eros Native 是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UI
 
 [下载 Build392 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build392)
 
-## 0.80 (Build391)
-
-- 在「设置」中新增「阅读分析」，可查看每日阅读活动、连续阅读天数，以及每月的阅读本数、页数、作者数和时长。统计从本版开始保存在本机，清空阅读历史会保留分析数据。
-- 下载列表支持暂停或继续当前列表中的所有适用任务。多选后可批量继续、暂停或取消任务，长按菜单也重新排列了常用操作。
-- 画廊没有评论时居中显示「暂无评论」。长按标签打开说明后，可从半屏上拉至全屏。
-- 设置中的屏蔽规则入口改名为「本地屏蔽」。在查看 Cookie、存储空间、管理本地词库等页面再次轻点「设置」，会返回上一级。
-
-[下载 Build391 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build391)
-
-## 0.70 (Build390)
-
-- 已完成的下载可导出 EPUB，含画廊资料页。新下载随目录保存画廊详情和原文标签，已有下载可从「更新下载信息」补齐。
-- 从画廊详情点按上传者可直接搜索。支持本地屏蔽上传者和评论作者，可在本地屏蔽规则中停用。
-- 标签说明提供独立的「显示 R18 图片」和「显示 R18G 图片」开关，默认都关闭。
-- 页面缓存可单独查看用量、设定限额和清理。近期已缓存的详情可在断网时重新打开。下拉可真实刷新详情，并恢复失败的缩略图。
-
-[下载 Build390 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build390)
-
-## 0.60 (Build384)
-
-- 修复画廊详情缩略图加载失败后下拉无法重试的问题。下拉会重试失败的缩略图，已加载的图片继续显示。
-
-[下载 Build384 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build384)
-
-## 0.60 (Build383)
-
-- 在「应用设置 → 高级」的「读取剪贴板」下方新增「清理剪贴板」，默认关闭。开启后，从剪贴板提示打开的画廊详情加载成功时清空剪贴板，保留等待期间新复制的内容。
-
-[下载 Build383 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build383)
-
-## 0.60 (Build382)
-
-- 搜索可按日期或偏移定位，也可从系统相册选图发起图片搜索。
-- 快速搜索支持保存当前关键词与筛选条件、输入候选提示，以及在当前结果页切换预设。
-- 优化搜索菜单、历史分隔线和详情返回时的搜索框状态。
-- 详情和阅读器支持屏蔽相似图片，详情长按缩略图时只预览图片，更新屏蔽规则时只替换命中的缩略图。
-- 我的标签保存成功后自动关闭编辑面板，右上菜单提供选择和批量操作，标签集和标签行菜单使用应用强调色。
-- 画廊信息改用可向下关闭的大弹窗，字段值使用应用强调色。
-- 改善资料库从画廊详情返回后标题叠在首项封面上的问题，并移除列表中重新显示本地屏蔽命中项的入口。
-
-[下载 Build382 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build382)
-
 ## 签名与侧载
 
 从 [GitHub Releases](https://github.com/YoWenhow/eros-native/releases) 下载未签名 IPA。此包适用于运行 iOS 27.0 或更新版本的 ARM64 iPhone。用自己的签名证书及描述文件签名后侧载，后续覆盖升级沿用相同的签名身份和 Bundle ID。公开版的 Bundle ID 为 `org.erosnative.app`。可用同一 Release 中提供的 SHA256SUMS 核对下载。
