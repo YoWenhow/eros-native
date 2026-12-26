@@ -18,11 +18,30 @@
       "localizedDescription": "Ehako（えはこ）源自 Eros FE，支持画廊浏览、搜索、阅读、收藏及下载。",
       "iconURL": "https://raw.githubusercontent.com/YoWenhow/Ehako/main/native/Resources/AppIcon.png",
       "category": "entertainment",
-      "versions": [],
+      "versions": [
+        {
+          "version": "1.20",
+          "buildVersion": "421",
+          "date": "2026-12-26T16:28:54Z",
+          "downloadURL": "https://github.com/YoWenhow/Ehako/releases/download/build421/Ehako-1.20-Build421-unsigned.ipa",
+          "size": 43187810,
+          "minOSVersion": "27.0",
+          "sha256": "cc1a7915e090d17f216a44de3f95f5759999f50edfe60b30fe93a8de49e65d5a",
+          "localizedDescription": "## 更新内容\n\n- 项目更名为 Ehako（えはこ），保留 EH 图标。因技术架构调整，旧版无法直接更新，请重新安装。\n- 支持本地历史搜索和下载筛选。在列表查看阅读进度，使用快速搜索接续浏览。\n- 登录后自动同步账号资料，需要手动验证时使用「论坛验证」。改进请求错误处理，阅读器支持多帧 GIF 与 WebP。\n- 新任务默认仍保存独立图片。可为新下载选择 CBZ，也可在本机将已有下载转为 CBZ 或还原为独立图片。"
+        }
+      ],
       "appPermissions": {
         "entitlements": [],
-        "privacy": {}
-      }
+        "privacy": {
+          "NSFaceIDUsageDescription": "启用应用锁后，用于解锁本机的 Ehako。",
+          "NSPhotoLibraryAddUsageDescription": "仅在你点击保存当前页时，将该图片添加到相册。"
+        }
+      },
+      "version": "1.20",
+      "versionDate": "2026-12-26T16:28:54Z",
+      "downloadURL": "https://github.com/YoWenhow/Ehako/releases/download/build421/Ehako-1.20-Build421-unsigned.ipa",
+      "size": 43187810,
+      "versionDescription": "## 更新内容\n\n- 项目更名为 Ehako（えはこ），保留 EH 图标。因技术架构调整，旧版无法直接更新，请重新安装。\n- 支持本地历史搜索和下载筛选。在列表查看阅读进度，使用快速搜索接续浏览。\n- 登录后自动同步账号资料，需要手动验证时使用「论坛验证」。改进请求错误处理，阅读器支持多帧 GIF 与 WebP。\n- 新任务默认仍保存独立图片。可为新下载选择 CBZ，也可在本机将已有下载转为 CBZ 或还原为独立图片。"
     }
   ]
 }
