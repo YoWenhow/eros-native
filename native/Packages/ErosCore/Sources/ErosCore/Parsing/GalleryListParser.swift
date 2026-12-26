@@ -16,6 +16,22 @@ public struct GalleryListParser: Sendable {
                 let value = try option.attr("value")
                 if ["m", "p", "e"].contains(value) { throw AppError.unsupportedContent }
             }
+            if !sharedFavoriteLinks, try doc.select("#nb").first() != nil,
+               try doc.select(".itg .glink, .itg .gl1t, .itg td.glname").isEmpty() {
+                let notices = try doc.select("body > div.ido > div > p, .ido .searchwarn, #searchbox .searchwarn").array()
+                for node in notices {
+                    let message = try HTMLParsing.text(node)?.lowercased() ?? ""
+                    if message.contains("watched tags") &&
+                        ["do not have any", "don't have any", "have not set", "no watched tags", "haven't set"].contains(where: message.contains) {
+                        throw AppError.gallerySite(.noWatchedTags)
+                    }
+                    if !message.isEmpty && (node.hasClass("searchwarn") ||
+                        ["your search is too broad", "the following terms were excluded", "your search did not contain",
+                         "you must enter a search term", "your search terms were too short"].contains(where: message.hasPrefix)) {
+                        throw AppError.gallerySite(.searchWarning)
+                    }
+                }
+            }
             // Observed in the user's EX capture. Require the surrounding list/search structure,
             // not merely a phrase anywhere in an arbitrary/error page.
             let emptyMarker = try doc.select("body > div.ido > div > p").array().contains {

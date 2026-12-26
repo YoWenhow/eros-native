@@ -55,6 +55,7 @@ struct ZoomReaderAdapter: UIViewRepresentable {
         return container
     }
     static func dismantleUIView(_ container: ReaderPagingView<ReaderZoomScrollView>, coordinator: Coordinator) {
+        container.reader.picture.playbackEnabled = false
         container.pager.stop()
     }
     func updateUIView(_ container: ReaderPagingView<ReaderZoomScrollView>, context: Context) {
@@ -67,6 +68,7 @@ struct ZoomReaderAdapter: UIViewRepresentable {
         context.coordinator.parent = self
         let settled = pager.present(pageID, track: pagingTrack, active: active, invalidated: discardPreview || directionChanged)
         if discardPreview || directionChanged { view.cancelPagingAnimations() }
+        view.picture.playbackEnabled = active && blockedLoader == nil
         let pageChanged = view.pageID != pageID
         if pageChanged || view.picture.image !== image {
             view.display(image, pageID: pageID, rightToLeft: rightToLeft, animate: !settled && !discardPreview)
@@ -134,7 +136,7 @@ struct ZoomReaderAdapter: UIViewRepresentable {
 }
 
 final class ReaderZoomScrollView: UIScrollView {
-    let picture = UIImageView()
+    let picture = ReaderAnimatedImageView()
     var blockedOverlay: ReaderImageBlockOverlay?
     var recoveryView: ReaderPageRecoveryView?
     var blockedDigest: String?

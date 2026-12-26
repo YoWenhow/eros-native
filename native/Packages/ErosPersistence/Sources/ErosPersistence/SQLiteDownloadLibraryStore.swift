@@ -246,7 +246,7 @@ extension SQLiteDatabase: DownloadLibraryStore {
     private func projectItems(filter: String, bindings: [SQLValue], account: AccountID) throws -> [DownloadLibraryItem] {
         try Task.checkCancellation()
         // Count page states using scalar columns; never decode page or job payloads.
-        let rows = try connection.rows("SELECT i.jobID,i.folderID,i.addedAtMs,i.firstCompletedAtMs,i.completionTimePolicy,i.completionTimeOrigin,i.membershipRevision,i.metadataRevision,i.metadataState,i.artistsPayload,i.groupsPayload,i.metadataSite,i.metadataFetchedAtMs,j.state,j.totalPages,j.site,j.gid,g.payload,(SELECT COUNT(*) FROM download_pages p WHERE p.jobID=j.id AND p.state='completed'),(SELECT COUNT(*) FROM download_pages sp WHERE sp.jobID=j.id AND sp.state='skipped'),j.sourceKind,j.variant,(SELECT COALESCE(SUM(p.byteCount),0) FROM download_pages p WHERE p.jobID=j.id) FROM download_library_items i JOIN download_jobs j ON j.account=i.account AND j.id=i.jobID LEFT JOIN galleries g ON g.account=j.account AND g.site=j.site AND g.gid=j.gid WHERE i.account=?" + filter + " ORDER BY i.jobID", bindings)
+        let rows = try connection.rows("SELECT i.jobID,i.folderID,i.addedAtMs,i.firstCompletedAtMs,i.completionTimePolicy,i.completionTimeOrigin,i.membershipRevision,i.metadataRevision,i.metadataState,i.artistsPayload,i.groupsPayload,i.metadataSite,i.metadataFetchedAtMs,j.state,j.totalPages,j.site,j.gid,g.payload,(SELECT COUNT(*) FROM download_pages p WHERE p.jobID=j.id AND p.state='completed'),(SELECT COUNT(*) FROM download_pages sp WHERE sp.jobID=j.id AND sp.state='skipped'),j.sourceKind,j.variant,(SELECT COALESCE(SUM(p.byteCount),0) FROM download_pages p WHERE p.jobID=j.id),m.archive FROM download_library_items i JOIN download_jobs j ON j.account=i.account AND j.id=i.jobID LEFT JOIN galleries g ON g.account=j.account AND g.site=j.site AND g.gid=j.gid LEFT JOIN download_media m ON m.jobID=j.id WHERE i.account=?" + filter + " ORDER BY i.jobID", bindings)
         return try rows.map { row in
             try Task.checkCancellation()
             do {
@@ -258,7 +258,10 @@ extension SQLiteDatabase: DownloadLibraryStore {
                     guard let parsed = Site(rawValue: try text(row[11])) else { throw PersistenceError.corruptRecord }; site = parsed
                 }
                 let metadata = try DownloadLibraryMetadata(artists: tags(row[9]), groups: tags(row[10]), state: metadataState, sourceSite: site, fetchedAt: optionalTime(row[12]))
-                return try DownloadLibraryItem(jobID: uuid(row[0]), owner: account, folderID: optionalFolder(row[1]), summary: summary, state: state, completedPages: NonnegativeCount(Int(number(row[18]))), totalPages: NonnegativeCount(Int(number(row[14]))), addedAt: optionalTime(row[2]), firstCompletedAt: optionalTime(row[3]), completionTimePolicy: policy, completionTimeOrigin: origin, membershipRevision: DownloadLibraryRevision(number(row[6])), metadataRevision: DownloadLibraryRevision(number(row[7])), metadata: metadata, skippedPages: NonnegativeCount(Int(number(row[19]))), sourceKind: sourceKind, variant: variant, storedBytes: NonnegativeCount(Int(number(row[22]))))
+                let bytes: Int
+                if case .blob(let seal) = row[23] { bytes = try JSONDecoder().decode(DownloadArchiveSeal.self, from: seal).bytes }
+                else { bytes = try Int(number(row[22])) }
+                return try DownloadLibraryItem(jobID: uuid(row[0]), owner: account, folderID: optionalFolder(row[1]), summary: summary, state: state, completedPages: NonnegativeCount(Int(number(row[18]))), totalPages: NonnegativeCount(Int(number(row[14]))), addedAt: optionalTime(row[2]), firstCompletedAt: optionalTime(row[3]), completionTimePolicy: policy, completionTimeOrigin: origin, membershipRevision: DownloadLibraryRevision(number(row[6])), metadataRevision: DownloadLibraryRevision(number(row[7])), metadata: metadata, skippedPages: NonnegativeCount(Int(number(row[19]))), sourceKind: sourceKind, variant: variant, storedBytes: NonnegativeCount(bytes))
             } catch { throw PersistenceError.corruptRecord }
         }
     }

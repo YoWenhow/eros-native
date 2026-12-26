@@ -1,10 +1,46 @@
 import Foundation
 import ErosCore
 
+/// Only the public id and UTC posting day survive a session. A cursor never does.
+public struct QuickSearchBookmark: Codable, Equatable, Sendable {
+    public let site: Site
+    public let gid: GalleryID
+    private let day: GallerySearchPosition.Target
+
+    public init?(summary: GallerySummary) {
+        guard let date = summary.postedAt else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
+        self.site = summary.reference.key.site
+        self.gid = summary.reference.key.galleryID
+        self.day = .date(year: year, month: month, day: day)
+        guard position != nil else { return nil }
+    }
+
+    public var position: GallerySearchPosition? {
+        guard case .date = day else { return nil }
+        let value = GallerySearchPosition(target: day, direction: .older)
+        return (try? value.parameter()) == nil ? nil : value
+    }
+}
+
 public struct QuickSearchPreset: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public let terms: String
     public let filters: SearchFilterSelection
+    private var bookmarks: [String: QuickSearchBookmark]?
+    public func bookmark(for site: Site) -> QuickSearchBookmark? {
+        guard let entry = bookmarks?[site.rawValue], entry.site == site, entry.position != nil else { return nil }
+        return entry
+    }
+    public var fromLatest: Self { var result = self; result.bookmarks = nil; return result }
+    fileprivate mutating func set(_ entry: QuickSearchBookmark) {
+        var locations = bookmarks ?? [:]
+        locations[entry.site.rawValue] = entry
+        bookmarks = locations
+    }
 
     public init(id: UUID = UUID(), terms: String, filters: SearchFilterSelection) throws {
         let terms = filters.query(terms: terms).terms
@@ -14,13 +50,14 @@ public struct QuickSearchPreset: Codable, Equatable, Identifiable, Sendable {
         self.filters = filters
     }
 
-    private enum CodingKeys: String, CodingKey { case id, terms, filters }
+    private enum CodingKeys: String, CodingKey { case id, terms, filters, bookmarks }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(id: container.decode(UUID.self, forKey: .id),
             terms: container.decode(String.self, forKey: .terms),
             filters: container.decode(SearchFilterSelection.self, forKey: .filters))
+        bookmarks = try? container.decode([String: QuickSearchBookmark].self, forKey: .bookmarks)
     }
 }
 
@@ -53,10 +90,17 @@ public struct QuickSearchPreset: Codable, Equatable, Identifiable, Sendable {
     }
 
     @discardableResult public func save(terms: String, filters: SearchFilterSelection,
-                                        account: AccountID) throws -> QuickSearchPreset {
-        let candidate = try QuickSearchPreset(terms: terms, filters: filters)
+                                        account: AccountID, bookmark: QuickSearchBookmark? = nil) throws -> QuickSearchPreset {
+        var candidate = try QuickSearchPreset(terms: terms, filters: filters)
+        if let bookmark { candidate.set(bookmark) }
         let current = try read(account)
-        if let existing = current.record.snapshot.presets.first(where: { $0.terms == candidate.terms && $0.filters == candidate.filters }) {
+        if var existing = current.record.snapshot.presets.first(where: { $0.terms == candidate.terms && $0.filters == candidate.filters }) {
+            if let bookmark {
+                let hits = current.record.rows.indices.filter { current.record.rows[$0].id == existing.id }
+                guard hits.count == 1, let index = hits.first else { throw EditError.conflictingID }
+                existing.set(bookmark)
+                try write(current, keeping: Array(current.record.rows.indices), replacing: (index, existing), account: account)
+            }
             return existing
         }
         try write(current, keeping: Array(current.record.rows.indices), prepending: candidate, account: account)
@@ -106,7 +150,7 @@ public struct QuickSearchPreset: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    private func write(_ current: (data: Data, record: Record), keeping: [Int], prepending: QuickSearchPreset? = nil,
+    private func write(_ current: (data: Data, record: Record), keeping: [Int], prepending: QuickSearchPreset? = nil, replacing: (Int, QuickSearchPreset)? = nil,
                        account: AccountID) throws {
         let array = try PresetArraySource(current.data, count: current.record.rows.count)
         var output = Data(array.bytes[..<array.contents.lowerBound])
@@ -117,7 +161,8 @@ public struct QuickSearchPreset: Codable, Equatable, Identifiable, Sendable {
         }
         for index in keeping {
             if needsComma { output.append(0x2C) }
-            output.append(contentsOf: array.bytes[array.rows[index]])
+            if let replacing, replacing.0 == index { output.append(try JSONEncoder().encode(replacing.1)) }
+            else { output.append(contentsOf: array.bytes[array.rows[index]]) }
             needsComma = true
         }
         output.append(contentsOf: array.bytes[array.contents.upperBound...])

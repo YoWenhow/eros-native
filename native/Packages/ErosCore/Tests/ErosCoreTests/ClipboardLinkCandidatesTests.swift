@@ -9,7 +9,7 @@ final class ClipboardLinkCandidatesTests:XCTestCase {
         let values=try ClipboardLinkCandidates.parse(url+" https://exhentai.org/s/abcdef0123/43-2")
         XCTAssertEqual(values.count,2)
         guard case .image=values[1].target else{return XCTFail()}
-        let wrapper="erosnative://open?url="+url.addingPercentEncoding(withAllowedCharacters:.alphanumerics)!
+        let wrapper="ehako://open?url="+url.addingPercentEncoding(withAllowedCharacters:.alphanumerics)!
         XCTAssertEqual(try ClipboardLinkCandidates.parse(wrapper).first?.target,try ExternalLinkParser.parse(url))
     }
     func testEmptyUnsupportedForgedAndActionURLsNeverBecomeCandidates() {

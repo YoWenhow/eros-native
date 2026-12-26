@@ -54,7 +54,7 @@ struct StorageSettingsView: View {
             }
             if let refreshDownloadFiles {
                 Section {
-                    Text("文件 → 我的 iPhone → Eros Native → ErosLibrary → Downloads")
+                    Text("文件 → 我的 iPhone → Ehako → ErosLibrary → Downloads")
                     if let missingPagesAtRegistration, missingPagesAtRegistration > 0 {
                         Text("最近一次迁移或修复时有 \(missingPagesAtRegistration) 页未找到可校验的原件。")
                             .foregroundStyle(.secondary)

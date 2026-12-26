@@ -22,8 +22,10 @@ public enum ApplicationReleaseCheckError: Error, Equatable, Sendable {
 }
 
 public struct ApplicationReleaseClient: Sendable {
-    public static let repository = URL(string: "https://github.com/YoWenhow/eros-native")!
-    static let endpoint = URL(string: "https://api.github.com/repos/YoWenhow/eros-native/releases/latest")!
+    public static let repository = URL(string: "https://github.com/YoWenhow/Ehako")!
+    // Query the verified repository ID directly. A renamed or reused slug cannot redirect the request.
+    static let endpoint = URL(string: "https://api.github.com/repositories/1450887509/releases/latest")!
+    static let releasePages = [repository.absoluteString, "https://github.com/YoWenhow/eros-native"]
     private static let maximumBytes = 1_048_576
     private let configuration: URLSessionConfiguration
 
@@ -38,7 +40,7 @@ public struct ApplicationReleaseClient: Sendable {
         do {
             response = try await PublicDataReceiver.get(request: Self.endpoint, maximumBytes: Self.maximumBytes,
                 configuration: configuration,
-                headers: ["Accept": "application/vnd.github+json", "User-Agent": "ErosNative-UpdateCheck"])
+                headers: ["Accept": "application/vnd.github+json", "User-Agent": "Ehako-UpdateCheck"])
         } catch AppError.unsupportedContent {
             throw ApplicationReleaseCheckError.invalidRelease
         } catch AppError.transport(let code) {
@@ -64,7 +66,8 @@ public struct ApplicationReleaseClient: Sendable {
         else { throw ApplicationReleaseCheckError.invalidRelease }
         guard !release.draft, !release.prerelease else { throw ApplicationReleaseCheckError.noOfficialRelease }
         guard release.tag.hasPrefix("build"), let build = decimalBuild(String(release.tag.dropFirst("build".count))),
-              release.page == repository.absoluteString + "/releases/tag/" + release.tag,
+              release.tag == "build" + String(build),
+              releasePages.contains(where: { release.page == $0 + "/releases/tag/" + release.tag }),
               let page = URL(string: release.page)
         else { throw ApplicationReleaseCheckError.invalidRelease }
 

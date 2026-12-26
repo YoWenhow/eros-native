@@ -13,15 +13,17 @@ public struct DownloadFileFinding: Identifiable, Sendable {
     public let galleryID: GalleryID
     public let site: Site
     public let index: Int?
+    public let isCBZ: Bool
     public let issue: Issue
     public let renamedFile: URL?
     public let ambiguous: Bool
     let generation: UInt64
 
     public var id: String { jobID.uuidString + "/" + filename }
-    var filename: String { index.map { "\($0).img" } ?? "receipt.json" }
+    var filename: String { isCBZ ? DownloadCBZ.filename : index.map { "\($0).img" } ?? "receipt.json" }
 
-    init(job: DownloadStorageSnapshot.Job, index: Int?, issue: Issue, matches: [URL] = []) {
+    init(job: DownloadStorageSnapshot.Job, index: Int?, issue: Issue, matches: [URL] = [], cbz: Bool = false) {
+        self.isCBZ = cbz
         jobID = job.id; galleryID = job.galleryID; site = job.site; generation = job.generation
         self.index = index; self.issue = issue
         renamedFile = matches.count == 1 ? matches[0] : nil
@@ -51,7 +53,23 @@ public struct DownloadFileReconciliation: Sendable {
                 try Task.checkCancellation()
                 let directory = root.directory.appendingPathComponent(job.id.uuidString)
                 let regularDirectory = (try? DownloadStorageFiles.DirectoryIdentity.inspect(directory)) != nil
-                let pages = job.publishedPages.values.sorted { $0.index.value < $1.index.value }
+                let pages = job.archive == nil ? job.publishedPages.values.sorted { $0.index.value < $1.index.value } : []
+                if let seal = job.archive {
+                    let file = directory.appendingPathComponent(DownloadCBZ.filename)
+                    func matches(_ file: URL) -> Bool {
+                        (try? DownloadStorageFiles.verifyArchive(file, size: seal.bytes, digest: seal.digest)) != nil
+                    }
+                    if try !regularDirectory && present(directory) {
+                        findings.append(.init(job: job, index: nil, issue: .changed, cbz: true))
+                    } else if try !present(file) {
+                        let names = regularDirectory ? try FileManager.default.contentsOfDirectory(atPath: directory.path) : []
+                        let found = names.filter { !$0.hasPrefix(".") }.map { directory.appendingPathComponent($0) }.filter(matches)
+                        findings.append(.init(job: job, index: nil, issue: .missing, matches: found, cbz: true))
+                    } else if !matches(file) {
+                        findings.append(.init(job: job, index: nil, issue: .changed, cbz: true))
+                    }
+                    try Task.checkCancellation()
+                }
                 if try !regularDirectory && present(directory) {
                     findings += pages.map { DownloadFileFinding(job: job, index: $0.index.value, issue: .changed) }
                     if job.sourceKind == .archive {
@@ -97,7 +115,7 @@ public struct DownloadFileReconciliation: Sendable {
 
     @concurrent
     public func restore(_ finding: DownloadFileFinding, from picked: URL?, owner: AccountID) async throws {
-        let selected = try picked.map { try readStorageSelection($0, maximumBytes: ImagePipeline.maximumBytes) }
+        let selected = finding.isCBZ ? nil : try picked.map { try readStorageSelection($0, maximumBytes: ImagePipeline.maximumBytes) }
         try withSnapshot { root, snapshot in
             guard let job = snapshot.jobs.first(where: { $0.id == finding.jobID && $0.owner == owner && $0.generation == finding.generation }) else {
                 throw AppError.staleSession
@@ -105,19 +123,50 @@ public struct DownloadFileReconciliation: Sendable {
             let directory = root.directory.appendingPathComponent(job.id.uuidString)
             if try present(directory) { try StorageLayout.requireDirectory(directory) }
             let file = directory.appendingPathComponent(finding.filename)
+            guard !job.converting else { throw DownloadStorageMigrationError.mediaChanged }
+            if finding.isCBZ {
+                guard let picked, let seal = job.archive, try !present(file) else { throw StorageDocumentError.invalidFile }
+                let temporary = try root.temporaryPage()
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                func copy(_ url: URL) throws {
+                    try DownloadStorageFiles.verifyArchive(url, size: seal.bytes, digest: seal.digest)
+                    try FileManager.default.copyItem(at: url, to: temporary)
+                    try DownloadStorageFiles.verifyArchive(temporary, size: seal.bytes, digest: seal.digest)
+                }
+                #if os(iOS)
+                let access = picked.startAccessingSecurityScopedResource()
+                defer { if access { picked.stopAccessingSecurityScopedResource() } }
+                var error: NSError?
+                var result: Result<Void, any Error>?
+                NSFileCoordinator().coordinate(readingItemAt: picked, options: .withoutChanges, error: &error) { url in
+                    result = Result { try copy(url) }
+                }
+                if let error { throw error }
+                guard let result else { throw StorageDocumentError.invalidFile }
+                try result.get()
+                #else
+                try copy(picked)
+                #endif
+                try Task.checkCancellation()
+                try root.publishFile(temporary, to: file)
+                return
+            }
             let bytes: Data
             if let index = finding.index {
-                guard let page = job.publishedPages[index], let selected,
+                guard job.archive == nil, let page = job.publishedPages[index], let selected,
                       page.relativePath?.value == finding.id, root.matches(selected, page: page) else {
                     throw StorageDocumentError.invalidFile
                 }
                 try validate(selected)
                 bytes = selected
             } else {
-                guard picked == nil, let expected = expectedReceipt(job, root: root),
-                      job.publishedPages.values.allSatisfy({ page in
-                          verified(directory.appendingPathComponent("\(page.index.value).img"), page: page, root: root)
-                      }) else { throw StorageDocumentError.invalidFile }
+                guard picked == nil, let expected = expectedReceipt(job, root: root) else { throw StorageDocumentError.invalidFile }
+                if let seal = job.archive {
+                    try DownloadStorageFiles.verifyArchive(directory.appendingPathComponent(DownloadCBZ.filename),
+                                                           size: seal.bytes, digest: seal.digest)
+                } else if !job.publishedPages.values.allSatisfy({ page in
+                    verified(directory.appendingPathComponent("\(page.index.value).img"), page: page, root: root)
+                }) { throw StorageDocumentError.invalidFile }
                 if receipt(at: file) == expected { return }
                 bytes = try StorageDocuments.encode(expected)
             }

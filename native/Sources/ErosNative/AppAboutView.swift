@@ -61,7 +61,7 @@ struct AppAboutView: View {
                 }
             }
         }
-        .navigationTitle("关于应用").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("关于 Ehako（えはこ）").navigationBarTitleDisplayMode(.inline)
         .background {
             UpdateAlertPresenter(prompt: prompt) { update, opensRelease in
                 guard prompt?.id == update.id else { return }
@@ -171,13 +171,13 @@ struct AppAboutView: View {
     private func message(for error: any Error) -> String {
         switch error as? ApplicationReleaseCheckError {
         case .invalidInstalledBuild: "无法读取本机 Build 编号。"
-        case .noOfficialRelease: "目前没有可用的正式发布版本。"
+        case .noOfficialRelease: "暂未找到正式版。可从关于页的 GitHub 进入原项目的 Releases，核对作者 YoWenhow 和 Build。"
         case .rateLimited: "GitHub 请求次数已达上限，请稍后重试。"
         case .offline: "当前没有网络连接，联网后可以重试。"
-        case .unexpectedRedirect: "GitHub 返回了意外的跳转地址，请稍后重试。"
+        case .unexpectedRedirect: "已停止意外跳转。请从关于页的 GitHub 进入 Releases，核对作者 YoWenhow 和 Build 后手动更新。"
         case .invalidRelease: "无法识别公开发行信息，请稍后重试。"
         case let .httpStatus(status): "GitHub 返回 HTTP \(status)，请稍后重试。"
-        case .networkUnavailable, nil: "暂时无法连接 GitHub，请检查网络后重试。"
+        case .networkUnavailable, nil: "暂时无法连接 GitHub。联网后可重试或从关于页的 GitHub 查看 Releases。"
         }
     }
 }

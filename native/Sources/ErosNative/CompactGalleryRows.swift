@@ -20,7 +20,7 @@ struct CompactGalleryRow: View {
             GalleryCoverSource(source: detailSource) {
                 CompactGalleryCover(summary: summary, previews: previews, scope: scope, source: detailSource)
             }.frame(width: GalleryListRowStyle.coverWidth, height: 144)
-            CompactGalleryInfo(summary: summary, title: title, downloadStatus: downloadStatus)
+            CompactGalleryInfo(summary: summary, title: title, downloadStatus: downloadStatus, readingScope: scope)
                 .pageEntranceDrawing()
         }.accessibilityElement(children: .combine).contentShape(Rectangle())
     }
@@ -73,12 +73,14 @@ private struct CompactGalleryCover: View {
 }
 
 private struct CompactGalleryInfo: View {
+    @Environment(\.readingList) private var reading
     let summary: GallerySummary
     let title: String
     let downloadStatus: GalleryDownloadStatus?
+    var readingScope: SessionScope? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        let metadata = languageAndPages
+        let metadata = languageAndPages(showReading: true)
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim:title).font(.subheadline)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -102,7 +104,14 @@ private struct CompactGalleryInfo: View {
                                     }
                                 }.accessibilityHidden(true)
                             }
-                            if !metadata.isEmpty { Text(metadata) }
+                            if !metadata.isEmpty {
+                                if readingScope != nil, metadata != languageAndPages(showReading: false) {
+                                    ViewThatFits(in: .horizontal) {
+                                        Text(metadata).fixedSize(horizontal: true, vertical: false)
+                                        Text(languageAndPages(showReading: false))
+                                    }
+                                } else { Text(metadata) }
+                            }
                         }.font(.caption2)
                     }
                     if let uploadTime { Text(uploadTime).font(.caption2).monospacedDigit() }
@@ -112,13 +121,20 @@ private struct CompactGalleryInfo: View {
             .frame(height: typeSize.isAccessibilitySize ? nil : 144, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
-    private var languageAndPages: String {
+    private func languageAndPages(showReading: Bool) -> String {
         let names = ["japanese":"日语", "english":"英语", "chinese":"汉语", "korean":"韩语", "french":"法语", "german":"德语", "spanish":"西班牙语", "russian":"俄语", "italian":"意大利语", "portuguese":"葡萄牙语", "thai":"泰语", "vietnamese":"越南语", "polish":"波兰语"]
         let languages = (summary.listTags ?? []).flatMap { group in
             group.tags.filter { group.namespace == "language" || (group.namespace == nil && names[$0] != nil) }
         }.filter { !["translated", "rewrite", "speechless"].contains($0) }
         let language = languages.first.map { names[$0] ?? $0 }
-        return [language, summary.pageCount.map { "\($0.value) 页" }].compactMap { $0 }.joined(separator: " · ")
+        let label = summary.pageCount.map { count in
+            if showReading, let readingScope,
+               let page = reading?.page(summary.reference.key.galleryID, scope: readingScope, total: count.value) {
+                return "\(page) / \(count.value) 页"
+            }
+            return "\(count.value) 页"
+        }
+        return [language, label].compactMap { $0 }.joined(separator: " · ")
     }
     private var uploadTime: String? {
         guard let date = summary.postedAt else { return nil }
@@ -131,6 +147,11 @@ private struct CompactGalleryInfo: View {
 }
 
 struct CompactDownloadRow: View {
+    @Environment(\.readingList) private var reading
+    private var readingLabel: String {
+        guard let page = reading?.page(item.summary.reference.key.galleryID, scope: scope, total: item.totalPages.value) else { return "" }
+        return " · 阅读 \(page)/\(item.totalPages.value) 页"
+    }
     let item: DownloadLibraryItem
     let coordinator: DownloadCoordinator
     let scope: SessionScope
@@ -165,8 +186,11 @@ struct CompactDownloadRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: title).font(.subheadline)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                Text((item.sourceKind == .pages ? "逐页" : "归档") + " · " + ByteCountFormatter.string(fromByteCount:Int64(item.storedBytes.value),countStyle:.file))
-                    .font(.caption2).foregroundStyle(.secondary)
+                let storage = (item.sourceKind == .pages ? "逐页" : "归档") + " · " + ByteCountFormatter.string(fromByteCount:Int64(item.storedBytes.value),countStyle:.file)
+                ViewThatFits(in: .horizontal) {
+                    Text(storage + readingLabel).fixedSize(horizontal: true, vertical: false)
+                    Text(storage)
+                }.font(.caption2).foregroundStyle(.secondary)
                 Group {
                     if !item.metadata.artists.isEmpty { TranslatedDownloadValues(title: "作者", namespace: "artist", values: item.metadata.artists, state: item.metadata.state) }
                     if !item.metadata.groups.isEmpty { TranslatedDownloadValues(title: "社团", namespace: "group", values: item.metadata.groups, state: item.metadata.state) }
@@ -221,7 +245,7 @@ struct CompactDownloadRow: View {
             .buttonStyle(.plain)
             .allowsHitTesting(!selecting)
             .accessibilityHidden(selecting)
-            .accessibilityLabel((item.sourceKind == .archive && item.state == .failed ? "查看归档失败原因：" : "继续离线阅读：") + (item.sourceKind == .archive ? "归档，" : (item.variant == .original ? "原图，" : "")) + title)
+            .accessibilityLabel((item.sourceKind == .archive && item.state == .failed ? "查看归档失败原因：" : "继续离线阅读：") + (item.sourceKind == .archive ? "归档，" : (item.variant == .original ? "原图，" : "")) + title + readingLabel)
             if !selecting {
                 VStack {
                     Spacer(minLength:0)

@@ -743,7 +743,7 @@ struct OnlineReaderView: View {
 actor ReaderImageDecoder {
     private static let worker = ReaderImageDecoder()
     static func decode(_ data: Data, continuous: Bool) async throws -> UIImage {
-        try await worker.decodeImage(data, pixels: continuous ? 2_000_000 : 6_000_000)
+        try await worker.decodeImage(data, pixels: continuous ? 2_000_000 : 6_000_000, readerPage: true)
     }
     static func thumbnail(_ data: Data) async throws -> UIImage {
         try await worker.decodeImage(data, pixels: 30_000, maximumEdge: 256)
@@ -797,7 +797,7 @@ actor ReaderImageDecoder {
         }
         throw AppError.unsupportedContent
     }
-    private func decodeImage(_ data: Data, pixels: Double, maximumEdge: Int = 8192) throws -> UIImage {
+    private func decodeImage(_ data: Data, pixels: Double, maximumEdge: Int = 8192, readerPage: Bool = false) throws -> UIImage {
             try Task.checkCancellation()
             guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw ReaderDecodeFailure.source }
             guard CGImageSourceGetStatus(source) == .statusComplete else { throw ReaderDecodeFailure.incomplete }
@@ -811,7 +811,11 @@ actor ReaderImageDecoder {
                 kCGImageSourceThumbnailMaxPixelSize: edge, kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { throw ReaderDecodeFailure.pixels }
             try Task.checkCancellation()
-            return UIImage(cgImage: decoded)
+            let poster = UIImage(cgImage: decoded)
+            if readerPage, let format = ReaderAnimation(data: data, count: CGImageSourceGetCount(source), width: width, height: height) {
+                ReaderAnimationData(data, format: format, count: CGImageSourceGetCount(source), pixels: width * height).attach(to: poster)
+            }
+            return poster
     }
 }
 

@@ -63,7 +63,7 @@ struct AppLogSettingsView: View {
             } header: {
                 Text("日志文件")
             } footer: {
-                Text("文件 App/我的 iPhone/Eros Native/ErosLibrary/Logs")
+                Text("文件 App/我的 iPhone/Ehako/ErosLibrary/Logs")
             }
         }
         .navigationTitle("应用日志").navigationBarTitleDisplayMode(.inline)

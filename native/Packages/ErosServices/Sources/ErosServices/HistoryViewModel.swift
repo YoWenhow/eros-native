@@ -14,6 +14,49 @@ public struct HistoryEntry: Identifiable, Sendable {
 
 @MainActor @Observable public final class HistoryViewModel {
     public private(set) var items: [HistoryEntry] = []
+    public private(set) var dataRevision = UUID()
+    public private(set) var searching = false
+    private var matches: [HistoryEntry]?
+    private var searchID = UUID()
+    public var results: [HistoryEntry] { matches ?? items }
+
+    public func search(_ query: String) async {
+        guard !Task.isCancelled else { return }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = UUID(), version = dataRevision
+        searchID = id
+        searching = !term.isEmpty
+        guard !term.isEmpty else { matches = nil; return }
+        defer { if id == searchID { searching = false } }
+        do {
+            let filtered = try await Self.match(items, term: term)
+            try await sessions.check(scope)
+            guard !Task.isCancelled, id == searchID, version == dataRevision else { return }
+            matches = filtered
+        } catch {
+            if id == searchID && !Task.isCancelled { matches = [] }
+        }
+    }
+
+    @concurrent private static func match(_ entries: [HistoryEntry], term: String) async throws -> [HistoryEntry] {
+        try entries.filter { entry in
+            try Task.checkCancellation()
+            let value = entry.summary
+            if value.titleContains(term) || value.uploader?.localizedStandardContains(term) == true { return true }
+            return ((value.completeRuleTags ?? []) + (value.listTags ?? [])).contains { group in
+                group.tags.contains { tag in
+                    tag.localizedStandardContains(term) ||
+                    (group.namespace.map { "\($0):\(tag)".localizedStandardContains(term) } ?? false)
+                }
+            }
+        }
+    }
+
+    private func invalidateSearch() {
+        dataRevision = UUID()
+        if matches != nil { matches = [] }
+    }
+
     public private(set) var loading = false
     public private(set) var changing = false
     public private(set) var error: AppError?
@@ -60,17 +103,22 @@ public struct HistoryEntry: Identifiable, Sendable {
             let records = try await database.accountProgressList(account: scope.storage.accountID)
             var result: [HistoryEntry] = []
             var unreadableSummary = false
-            for progress in records {
+            result.reserveCapacity(records.count)
+            for start in stride(from: 0, to: records.count, by: 256) {
+                guard ticket == revision else { return }
+                let batch = Array(records[start...].prefix(256))
+                let summaries = try await database.historySummaries(account: scope.storage.accountID, records: batch)
                 try Task.checkCancellation()
-                do {
-                    guard let summary = try await database.gallery(galleryID: progress.galleryID, scope: progress.scope),
-                          let count = summary.pageCount, progress.index.value < count.value else {
-                        unreadableSummary = true
-                        continue
-                    }
+                for progress in batch {
+                    guard let summary = summaries[progress.galleryID], let count = summary.pageCount,
+                          progress.index.value < count.value else { unreadableSummary = true; continue }
                     result.append(HistoryEntry(summary: try summary.onSite(scope.storage.site), progress: progress))
-                } catch PersistenceError.corruptRecord {
-                    unreadableSummary = true
+                }
+                if items.isEmpty, !result.isEmpty, records.count > start + batch.count {
+                    try await sessions.check(scope)
+                    guard ticket == revision, !Task.isCancelled else { return }
+                    items = result
+                    invalidateSearch()
                 }
             }
             let session = try await sessions.provider.current()
@@ -83,6 +131,7 @@ public struct HistoryEntry: Identifiable, Sendable {
                 completedMetadata.removeAll()
                 metadataFailures.removeAll()
                 items = result
+                invalidateSearch()
                 error = unreadableSummary ? .parseMismatch : nil
                 AppLog.shared.scheduleOperation(area: "history", phase: "load",
                     outcome: unreadableSummary ? .recovered(AppDiagnosticCode("HISTORY_SUMMARY_PARTIAL")) : .succeeded,
@@ -95,7 +144,7 @@ public struct HistoryEntry: Identifiable, Sendable {
             if ticket == revision {
                 mayResolveTitles = false
                 self.error = error as? AppError ?? .unsupportedContent
-                if self.error == .staleSession { items = [] }
+                if self.error == .staleSession { items = []; invalidateSearch() }
             }
         }
     }
@@ -158,6 +207,7 @@ public struct HistoryEntry: Identifiable, Sendable {
             try await sessions.check(scope)
             guard pass == metadataPass, let index = items.firstIndex(where: { $0.id == id }) else { return }
             items[index] = HistoryEntry(summary: summary, progress: items[index].progress)
+            invalidateSearch()
             completedMetadata.insert(id)
         } catch {
             guard pass == metadataPass, !Task.isCancelled else { return }
@@ -177,7 +227,7 @@ public struct HistoryEntry: Identifiable, Sendable {
     /// UI must obtain explicit confirmation before invoking the scoped clear.
     public func clear() async { await mutate(id: nil) }
     private func mutate(id: GalleryID?) async {
-        guard !changing else { return }; stopMetadata(); changing = true; error = nil
+        guard !changing else { return }; stopMetadata(); revision = UUID(); loading = false; changing = true; error = nil
         defer { changing = false }
         do {
             try await sessions.check(scope)
@@ -189,7 +239,7 @@ public struct HistoryEntry: Identifiable, Sendable {
         } catch {
             AppLog.shared.scheduleOperation(area: "history", phase: id == nil ? "clear" : "remove", outcome: .ended(with: error))
             self.error = error as? AppError ?? .unsupportedContent
-            if self.error == .staleSession { items = [] }
+            if self.error == .staleSession { items = []; invalidateSearch() }
         }
     }
 }

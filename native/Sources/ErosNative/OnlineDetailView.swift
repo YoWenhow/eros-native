@@ -1142,6 +1142,8 @@ private func detailError(_ error: AppError) -> String {
         case .ipRestricted: "网站限制了当前网络的访问，请稍后重试。"
         case .browserChallenge: "网站要求在浏览器中完成访问验证。"
         case .serverError: "网站处理详情时发生错误，请稍后重试。"
+        case .searchWarning: "请检查搜索条件后重试。"
+        case .noWatchedTags: "请先设置关注标签。"
         }
     default: "网络请求未完成，请检查连接后重试。"
     }

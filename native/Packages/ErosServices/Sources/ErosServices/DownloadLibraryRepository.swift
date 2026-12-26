@@ -36,6 +36,10 @@ public actor DownloadLibraryRepository: DownloadLibraryReading {
     private nonisolated let database: SQLiteDatabase
     private let sessions: any SessionProvider
 
+    public nonisolated func observeReading(_ state: ReadingListState, ids: Set<GalleryID>, scope: SessionScope) async {
+        await state.observe(ids, scope: scope, database: database, sessions: sessions)
+    }
+
     private struct CacheKey: Hashable {
         let scope: SessionScope
         let target: DownloadLibraryTarget

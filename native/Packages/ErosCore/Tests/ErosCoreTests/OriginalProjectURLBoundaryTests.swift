@@ -47,10 +47,10 @@ struct OriginalProjectURLBoundaryTests {
 
     @Test
     func imageResponseResolvesAPaginatedGalleryBackLink() throws {
-        let imageURL = try #require(URL(string: "https://e-hentai.org/s/abcdef0123/1234-49"))
+        let imageURL = try #require(URL(string: "https://e-hentai.org/s/abcdef0123/4273337-49"))
         let imageTarget = try ExternalLinkParser.parse(imageURL.absoluteString)
         let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
-        let galleryPath = "/g/1234/012345abcd/"
+        let galleryPath = "/g/4273337/012345abcd/"
         let bare = try #require(URL(string: galleryPath, relativeTo: imageURL)?.absoluteURL)
         let paginated = try #require(URL(string: galleryPath + "?p=1", relativeTo: imageURL)?.absoluteURL)
         guard case .gallery(let expected) = try ExternalLinkParser.parse(bare.absoluteString) else {

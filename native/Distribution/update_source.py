@@ -14,18 +14,21 @@ import struct
 import tempfile
 import zipfile
 
-REPOSITORY = "https://github.com/YoWenhow/eros-native"
-RAW_ROOT = "https://raw.githubusercontent.com/YoWenhow/eros-native/main"
+REPO = "YoWenhow/Ehako"
+REPO_ID = "1450887509"
+REPOSITORY = f"https://github.com/{REPO}"
+RAW_ROOT = f"https://raw.githubusercontent.com/{REPO}/main"
 SOURCE_URL = RAW_ROOT + "/native/Distribution/source.json"
 APP_ICON_URL = RAW_ROOT + "/native/Resources/AppIcon.png"
-SOURCE_IDENTIFIER = "org.erosnative.source"
-APP_IDENTIFIER = "org.erosnative.app"
+SOURCE_IDENTIFIER = "org.ehako.source"
+APP_IDENTIFIER = "org.ehako.app"
+FIRST_EHAKO_BUILD = 421
 APP_PATH = "Payload/ErosNative.app/"
 VERSION_PATTERN = r"[0-9]+(?:\.[0-9]+){0,2}"
 BUILD_PATTERN = r"[1-9][0-9]*"
 DIGEST_PATTERN = r"[0-9a-f]{64}"
 SUBTITLE = "Eros FE 的 iPhone 原生客户端"
-DESCRIPTION = "面向 iPhone 的 Eros FE 原生客户端，支持画廊浏览、搜索、阅读、收藏及下载。"
+DESCRIPTION = "Ehako（えはこ）源自 Eros FE，支持画廊浏览、搜索、阅读、收藏及下载。"
 LEGACY_VERSION_KEYS = {"version", "versionDate", "versionDescription", "downloadURL", "size"}
 
 
@@ -44,7 +47,7 @@ def digest(path):
 
 
 def filename_for(version, build):
-    return f"ErosNative-{version}-Build{build}-unsigned.ipa"
+    return f"Ehako-{version}-Build{build}-unsigned.ipa"
 
 
 def asset_url(build, name):
@@ -124,8 +127,14 @@ def read_ipa(ipa, icon):
         info = plistlib.loads(archive.read(APP_PATH + "Info.plist"))
         require(isinstance(info, dict), "Invalid app Info.plist")
         require(info.get("CFBundleIdentifier") == APP_IDENTIFIER, "IPA has an unexpected Bundle ID")
+        require(info.get("CFBundleName") == info.get("CFBundleDisplayName") == "Ehako"
+                and info.get("CFBundleURLTypes") == [
+                    {"CFBundleURLName": APP_IDENTIFIER + ".links", "CFBundleURLSchemes": ["ehako"]}]
+                and info.get("BGTaskSchedulerPermittedIdentifiers") == [APP_IDENTIFIER + ".downloads.continued.*"]
+                and not any(key.startswith("Transfer") or key == "EhakoMigration" for key in info),
+                "Unexpected Ehako identity or private migration build")
         require(info.get("CFBundlePackageType") == "APPL" and info.get("CFBundleExecutable") == "ErosNative",
-                "IPA does not contain the public Eros Native application")
+                "IPA does not contain the public Ehako application")
         require(info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"], "IPA is not an iPhoneOS build")
         require(archive.read(APP_PATH + "AppIcon.png") == icon.read_bytes(), "IPA icon differs from the public source icon")
         require(is_unsigned_executable(archive.read(APP_PATH + "ErosNative")), "Signed IPAs cannot be added")
@@ -143,6 +152,7 @@ def release_entry(release_path, ipa, sums_path, icon):
     tag = release.get("tag_name", "")
     require(isinstance(tag, str) and re.fullmatch("build" + BUILD_PATTERN, tag), "Invalid public Build tag")
     build = tag[5:]
+    require(int(build) >= FIRST_EHAKO_BUILD, "Release predates the Ehako Bundle ID")
     require(release.get("html_url") == f"{REPOSITORY}/releases/tag/{tag}", "Unexpected repository or release page")
     require(release.get("draft") is False and release.get("prerelease") is False,
             "Only official published releases can enter the source")
@@ -179,7 +189,7 @@ def release_entry(release_path, ipa, sums_path, icon):
 
 def empty_source():
     return {
-        "name": "Eros Native",
+        "name": "Ehako",
         "identifier": SOURCE_IDENTIFIER,
         "sourceURL": SOURCE_URL,
         "subtitle": SUBTITLE,
@@ -188,7 +198,7 @@ def empty_source():
         "iconURL": APP_ICON_URL,
         "featuredApps": [APP_IDENTIFIER],
         "apps": [{
-            "name": "Eros Native",
+            "name": "Ehako",
             "bundleIdentifier": APP_IDENTIFIER,
             "developerName": "YoWenhow",
             "subtitle": SUBTITLE,
@@ -203,13 +213,14 @@ def empty_source():
 
 def validate(source):
     require(isinstance(source, dict) and source.get("identifier") == SOURCE_IDENTIFIER, "Unexpected source identifier")
-    require(source.get("name") == "Eros Native" and source.get("website") == REPOSITORY and
+    require(source.get("name") == "Ehako" and source.get("website") == REPOSITORY and
             source.get("iconURL") == APP_ICON_URL, "Unexpected source metadata")
     require(source.get("sourceURL", SOURCE_URL) == SOURCE_URL and
             source.get("featuredApps", [APP_IDENTIFIER]) == [APP_IDENTIFIER], "Unexpected source link or featured app")
     apps = source.get("apps")
     require(isinstance(apps, list) and len(apps) == 1 and isinstance(apps[0], dict), "Expected one app in the source")
     app = apps[0]
+    require(app.get("name") == source["name"], "App and source branding must match")
     require(app.get("bundleIdentifier") == APP_IDENTIFIER and app.get("iconURL") == APP_ICON_URL,
             "Unexpected Bundle ID or app icon link")
     require(not {"marketplaceID", "Build", "assetURLs"} & app.keys(), "Notarized marketplace fields are not used")
@@ -233,6 +244,7 @@ def validate(source):
         require(type(item.get("size")) is int and item["size"] > 0 and
                 item.get("downloadURL") == asset_url(build, filename_for(version, build)), "Invalid source asset metadata")
         number = int(build)
+        require(number >= FIRST_EHAKO_BUILD, "Build predates the Ehako Bundle ID")
         require(previous is None or number < previous, "Builds must be unique and newest first")
         previous = number
         if "localizedDescription" in item:
@@ -248,13 +260,16 @@ def validate(source):
 def merge(source, verified):
     updated = deepcopy(source)
     app = validate(updated)
+    updated["description"] = app["localizedDescription"] = DESCRIPTION
     versions = {item["buildVersion"]: item for item in app["versions"]}
     for entry, permissions in verified:
+        build = entry["buildVersion"]
+        require(isinstance(build, str) and re.fullmatch(BUILD_PATTERN, build) and
+                int(build) >= FIRST_EHAKO_BUILD, "Build predates the Ehako Bundle ID")
         if versions:
             require(app["appPermissions"] == permissions,
                     "IPA permissions changed; check compatibility of the retained versions before changing the declaration")
         app["appPermissions"] = permissions
-        build = entry["buildVersion"]
         existing = versions.get(build, {})
         current_asset = {key: value for key, value in entry.items() if key != "localizedDescription"}
         existing_asset = {key: value for key, value in existing.items() if key != "localizedDescription"}

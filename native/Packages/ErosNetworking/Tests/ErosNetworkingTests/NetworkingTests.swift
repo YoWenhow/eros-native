@@ -875,6 +875,13 @@ final class NetworkingTests: XCTestCase {
         XCTAssertNil(RetryPolicy().delay(request: request(),error: .transport(code: -1200),retries: 0))
         XCTAssertNil(RetryPolicy().delay(request: request(url: "https://eh.example.invalid/?inline_set=dm_l"),error: .httpStatus(503),retries: 0))
     }
+    func testQuotaBearingGETNeverRetriedByGenericClient() {
+        for path in ["fullimg.php", "archiver.php"] {
+            let read = request(url: "https://eh.example.invalid/" + path)
+            XCTAssertNil(RetryPolicy().delay(request: read, error: .httpStatus(503), retries: 0))
+            XCTAssertNil(RetryPolicy().delay(request: read, error: .transport(code: -1001), retries: 0))
+        }
+    }
     func testFakeRetryScheduleAndBound() async throws {
         let req = request(), clock = FakeClock()
         let transport = try FakeTransport([.success(response(req,status: 503,extra: ["Retry-After":"3"])),.failure(.transport(code: -1001)),.success(response(req))])

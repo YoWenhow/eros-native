@@ -11,7 +11,7 @@ enum NativeDownloadContinuation {
     )
 
     private static func identifier(_ id: UUID) -> String {
-        "\(Bundle.main.bundleIdentifier ?? "org.erosnative.app").downloads.continued.\(id.uuidString)"
+        "\(Bundle.main.bundleIdentifier ?? "org.ehako.app").downloads.continued.\(id.uuidString)"
     }
 
     @MainActor

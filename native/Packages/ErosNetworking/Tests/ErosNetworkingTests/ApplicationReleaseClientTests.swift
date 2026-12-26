@@ -64,6 +64,22 @@ final class ApplicationReleaseClientTests: XCTestCase, @unchecked Sendable {
             body: Data(), url: URL(string: "https://api.github.com/repos/other/other/releases/latest")!))
     }
 
+    func testVerifiedRepositoryIDAndExactReleaseURLsAcrossRename() throws {
+        XCTAssertEqual(ApplicationReleaseClient.repository.absoluteString, "https://github.com/YoWenhow/Ehako")
+        XCTAssertEqual(ApplicationReleaseClient.endpoint.absoluteString, "https://api.github.com/repositories/1450887509/releases/latest")
+        for name in ["Ehako", "eros-native"] {
+            let page = "https://github.com/YoWenhow/" + name + "/releases/tag/build398"
+            let result = try ApplicationReleaseClient.compare(response(build: "398", page: page), installedBuild: 397)
+            XCTAssertEqual(result, .updateAvailable(build: 398, page: try XCTUnwrap(URL(string: page))))
+            for invalid in [page + "?next=other", page + "#other", page.replacingOccurrences(of: "YoWenhow", with: "other"),
+                            page.replacingOccurrences(of: "/tag/build398", with: "/tag/build399")] {
+                assertError(.invalidRelease, response: try response(build: "398", page: invalid))
+            }
+        }
+        assertError(.invalidRelease, response: try response(build: "0398"))
+        assertError(.unexpectedRedirect, response: PublicDataResponse(status: 301, headers: ["Location": "https://api.github.com/repos/YoWenhow/Ehako/releases/latest"], body: Data(), url: ApplicationReleaseClient.endpoint))
+    }
+
     func testGETUsesOnlyOfficialEndpointAndNoInheritedCredentials() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ApplicationReleaseSuccessProtocol.self]
@@ -137,7 +153,7 @@ private final class ApplicationReleaseSuccessProtocol: ApplicationReleaseFixture
         let response = HTTPURLResponse(url: ApplicationReleaseClient.endpoint, statusCode: 200,
                                        httpVersion: nil, headerFields: [:])!
         let body = """
-           {"tag_name":"build303","html_url":"https://github.com/YoWenhow/eros-native/releases/tag/build303",
+           {"tag_name":"build303","html_url":"https://github.com/YoWenhow/Ehako/releases/tag/build303",
             "draft":false,"prerelease":false,"name":"0.40 (Build303)"}
            """
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

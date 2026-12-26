@@ -81,7 +81,7 @@ public actor MemoryArchivePreparationCapabilityStore: ArchivePreparationCapabili
 /// Device-bound Keychain item: no iCloud sync or migration to another device.
 /// A backup may restore it to the same device. The item is keyed by operation UUID.
 public actor KeychainArchivePreparationCapabilityStore: ArchivePreparationCapabilityStore {
-    private let service = "org.erosnative.app.archive-preparation.v1"
+    private let service = "org.ehako.app.archive-preparation.v1"
     public init() {}
 
     private func query(_ operation: ArchiveOperation) -> [String: Any] {

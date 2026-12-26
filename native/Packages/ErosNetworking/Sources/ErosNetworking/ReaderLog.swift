@@ -77,6 +77,8 @@ public enum ReaderLog {
                 case .ipRestricted: "ipRestricted"
                 case .browserChallenge: "browserChallenge"
                 case .serverError: "siteServerError"
+                case .searchWarning: "searchWarning"
+                case .noWatchedTags: "noWatchedTags"
                 }
             }
         }

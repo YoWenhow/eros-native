@@ -27,26 +27,17 @@ public struct StoredReaderFiles: LocalReaderFiles {
             try storageLease?.check()
             return page
         }
-        if let publicRoot {
-            let readVerified: @Sendable (PageIndex) async throws -> (URL, Data)? = { index in
-                guard let id, let page = try await loadPage(index) else { return nil }
-                try publicRoot.check()
-                let canonical = "\(page.jobID.uuidString)/\(page.index.value).img"
-                let url = root.appendingPathComponent(canonical)
-                guard page.relativePath?.value == canonical,
-                      let bytes = try? StorageDocuments.read(url, maximumBytes: ImagePipeline.maximumBytes),
-                      publicRoot.matches(bytes, page: page) else {
-                    try? await database.reportDownloadFileReadFailure(jobID: id, account: scope.accountID)
-                    return nil
-                }
-                try publicRoot.check()
-                return (url, bytes)
-            }
-            return LocalReaderSelection(jobID: id, verifiedBytes: { try await readVerified($0)?.1 },
-                                        file: { try await readVerified($0)?.0 })
+        let readVerified: @Sendable (PageIndex) async throws -> Data? = { index in
+            guard let id, let page = try await loadPage(index) else { return nil }
+            let bytes = try await DownloadMediaReader.bytes(page, root: root, publicRoot: publicRoot,
+                database: database, owner: scope.accountID)
+            if bytes == nil { try? await database.reportDownloadFileReadFailure(jobID: id, account: scope.accountID) }
+            try storageLease?.check()
+            return bytes
         }
-        return LocalReaderSelection(jobID: id) { index in
-            guard let page = try await loadPage(index) else { return nil }
+        return LocalReaderSelection(jobID: id, verifiedBytes: readVerified) { index in
+            guard let id, let page = try await loadPage(index), try await readVerified(index) != nil,
+                  try await database.mediaState(id, owner: scope.accountID, includingJournal: false).archive == nil else { return nil }
             return try ownedFile(page)
         }
     }

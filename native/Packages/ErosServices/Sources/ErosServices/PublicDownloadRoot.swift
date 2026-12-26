@@ -60,7 +60,7 @@ public struct PublicDownloadRoot: Sendable {
         originalPages = Dictionary(uniqueKeysWithValues: manifest.entries.filter { $0.index != nil }.map { entry in
             ("\(entry.jobID.uuidString)/\(entry.name)", entry)
         })
-        originalReceipts = Dictionary(uniqueKeysWithValues: manifest.entries.filter { $0.index == nil && $0.galleryInfo != true }.map { ($0.jobID, $0) })
+        originalReceipts = Dictionary(uniqueKeysWithValues: manifest.entries.filter { $0.index == nil && $0.galleryInfo != true && $0.cbz != true }.map { ($0.jobID, $0) })
         self.lease = lease
         missingPagesAtRegistration = manifest.missingPages
     }

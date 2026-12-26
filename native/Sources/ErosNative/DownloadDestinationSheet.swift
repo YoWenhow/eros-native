@@ -28,10 +28,14 @@ struct DownloadDestinationSheet: View {
         NavigationStack(path: $details) {
             Form {
                 Section("图片版本") {
-                    Picker("下载版本",selection:Binding(get:{model.variant},set:{value in Task {await model.selectVariant(value)}})) {
-                        Label("普通图", systemImage: "photo").tag(DownloadVariant.display)
-                        Label("原图", systemImage: "photo.badge.arrow.down").tag(DownloadVariant.original)
-                    }.disabled(model.busy).background(NativeMainScrollAnchor())
+                    DownloadSheetPicker(title: "下载版本", selection: model.variant, options: [
+                        .init(id: .display, title: "普通图", symbol: "photo"),
+                        .init(id: .original, title: "原图", symbol: "photo.badge.arrow.down")
+                    ]) { value in
+                        Task { await model.selectVariant(value) }
+                    }
+                    .disabled(model.busy)
+                    .background(NativeMainScrollAnchor())
                 }
                 DownloadDestinationFields(model: model, downloadSheet: true)
                 if let existing=model.existing {
@@ -122,6 +126,7 @@ struct DownloadDestinationSheet: View {
 }
 
 struct DownloadSettingsView: View {
+    @AppStorage(DownloadFormatPreference.key) private var storeCBZ = false
     @ObservedObject private var preferences = PreferencesStore.shared
     @State private var destinations: DownloadDestinationModel?
     @State private var reusesLastFolder: Bool
@@ -153,6 +158,14 @@ struct DownloadSettingsView: View {
                 }
             } footer: {
                 Text("逐页下载设置在换页时生效。归档设置用于后续派工，所有归档合计最多 10 个线程，线程不足时排队。")
+            }
+            Section {
+                Picker("新下载存储格式", selection: $storeCBZ) {
+                    Text("独立图片").tag(false)
+                    Text("CBZ").tag(true)
+                }
+            } footer: {
+                Text("只影响新建任务。选择 CBZ 后，图片下载完成时在本机封装。已有下载可在下载列表中转换。")
             }
             if let destinations {
                 Section {
@@ -198,7 +211,9 @@ struct DownloadDestinationFields: View {
         Section(folderSectionTitle) {
             if model.loaded {
                 if downloadSheet {
-                    folderPicker.pickerStyle(.menu)
+                    DownloadSheetPicker(title: "选择文件夹", selection: model.selectedFolderID,
+                                        options: folderOptions, select: model.select)
+                        .disabled(model.busy)
                     if model.selectedFolderMissing { Text("所选文件夹已删除，请重新选择").foregroundStyle(.red) }
                 } else {
                     folderPicker
@@ -219,14 +234,18 @@ struct DownloadDestinationFields: View {
         if let error=model.error { Text(error).foregroundStyle(.red) }
         if let message=model.message, !downloadSheet || !message.hasPrefix("已创建并选中") { Text(message).foregroundStyle(.secondary) }
     }
+    private var folderOptions: [DownloadSheetPicker<DownloadFolderID?>.Option] {
+        var options = [DownloadSheetPicker<DownloadFolderID?>.Option(id: nil, title: "未分组", symbol: "tray")]
+        options += model.folders.map { .init(id: $0.id, title: $0.displayName.value, symbol: "folder") }
+        if model.selectedFolderMissing, let id = model.selectedFolderID {
+            options.append(.init(id: id, title: "所选文件夹已删除", symbol: "exclamationmark.triangle"))
+        }
+        return options
+    }
     private var folderPicker: some View {
-        Picker("选择文件夹",selection:Binding(get:{model.selectedFolderID},set:{model.select($0)})) {
-            Label("未分组", systemImage: "tray").tag(Optional<DownloadFolderID>.none)
-            ForEach(model.folders, id: \.id) { folder in
-                Label(folder.displayName.value, systemImage: "folder").tag(Optional(folder.id))
-            }
-            if model.selectedFolderMissing, let id = model.selectedFolderID {
-                Label("所选文件夹已删除", systemImage: "exclamationmark.triangle").tag(Optional(id))
+        Picker("选择文件夹", selection: Binding(get: { model.selectedFolderID }, set: model.select)) {
+            ForEach(folderOptions) { item in
+                Label(item.title, systemImage: item.symbol).tag(item.id)
             }
         }.disabled(model.busy)
     }

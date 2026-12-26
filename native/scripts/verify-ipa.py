@@ -12,7 +12,7 @@ from app_icon_catalog import inspect_app_icon
 
 parser = argparse.ArgumentParser()
 parser.add_argument('ipa', type=Path)
-parser.add_argument('--expected-bundle-id', default='org.erosnative.app')
+parser.add_argument('--expected-bundle-id', default='org.ehako.app')
 parser.add_argument('--signed', action='store_true', help='Require a profile and Mach-O code signature; device install verifies Apple trust.')
 parser.add_argument('--expected-icon-catalog', type=Path, help='Require the known compiled app icon asset catalog.')
 parser.add_argument('--require-file-sharing', action='store_true', help='Require a Documents folder visible in Files.')
@@ -38,6 +38,14 @@ with zipfile.ZipFile(args.ipa) as archive:
         require(path.suffix.lower() not in ('.p8', '.p12', '.key', '.xip', '.swift'), 'private/source/toolchain file in IPA')
     plist = plistlib.loads(archive.read(prefix + 'Info.plist'))
     require(plist['CFBundleIdentifier'] == args.expected_bundle_id, 'unexpected bundle ID')
+    require(args.expected_bundle_id == 'org.ehako.app', 'only the exact native Ehako identifier is allowed')
+    require(plist.get('CFBundleName') == plist.get('CFBundleDisplayName') == 'Ehako'
+            and 'EhakoMigration' not in plist, 'not the shipping app')
+    require(plist.get('BGTaskSchedulerPermittedIdentifiers') == [args.expected_bundle_id + '.downloads.continued.*'],
+            'background task identifier does not match the app')
+    require(plist.get('CFBundleURLTypes') == [
+        {'CFBundleURLName': args.expected_bundle_id + '.links', 'CFBundleURLSchemes': ['ehako']}
+    ], 'unexpected link scheme or URL identifier')
     require(plist['CFBundleExecutable'] == 'ErosNative', 'unexpected executable')
     require(plist['CFBundlePackageType'] == 'APPL', 'not an application bundle')
     require(plist['MinimumOSVersion'] == '27.0', 'plist deployment target differs from 27.0')

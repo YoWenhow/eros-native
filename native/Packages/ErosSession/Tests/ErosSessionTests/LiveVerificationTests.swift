@@ -384,6 +384,59 @@ final class LiveVerificationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(restored.activeProfile, saved)
     }
 
+    func testForumChallengeKeepsCachedProfileUntilExplicitVerificationSucceeds() async throws {
+        let (manager, scope, cookies) = try await setup()
+        let verifier = LiveSessionVerifier(manager: manager, scope: scope, cookies: cookies,
+            transport: VerificationTransport([(200, configHTML, [:])]))
+        try await manager.verify(using: verifier)
+        let signedIn = try await manager.snapshot()
+        let id = try XCTUnwrap(signedIn.activeProfile?.id)
+        let current = signedIn.state.scope
+        let cached = try await manager.verifyForumProfile(profileID: id, scope: current) { request in
+            ForumProfileBrowserDocument(url: request.url, data: Data(Self.signedInForumProfile.utf8))
+        }
+
+        let challenge = VerificationTransport([(403, "", ["CF-Mitigated": "challenge"])])
+        do {
+            try await manager.refreshForumProfile(profileID: id, browser: { _ in
+                XCTFail("A challenge must not open a browser during automatic sync")
+                return Data()
+            }, transport: challenge)
+            XCTFail("Expected a separate forum challenge")
+        } catch let error as ForumChallenge {
+            XCTAssertEqual(error.status, 403)
+        }
+        let requests = await challenge.requests
+        XCTAssertEqual(requests.count, 1)
+        let challenged = try await manager.snapshot()
+        XCTAssertEqual(challenged.activeProfile, cached)
+        XCTAssertEqual(challenged.siteAccess, signedIn.siteAccess)
+
+        do {
+            _ = try await manager.verifyForumProfile(profileID: id, scope: current) { _ in
+                throw CancellationError()
+            }
+            XCTFail("Cancelled verification must not commit")
+        } catch is CancellationError {}
+        let cancelled = try await manager.snapshot()
+        XCTAssertEqual(cancelled.activeProfile, cached)
+
+        let updated = try await manager.verifyForumProfile(profileID: id, scope: current) { request in
+            let html = Self.signedInForumProfile
+                .replacingOccurrences(of: "合成资料名", with: "更新后的资料名")
+                .replacingOccurrences(of: "synthetic-avatar.png", with: "updated-avatar.png")
+            return ForumProfileBrowserDocument(url: request.url, data: Data(html.utf8))
+        }
+        let final = try await manager.snapshot()
+        XCTAssertEqual(final.activeProfile, updated)
+        XCTAssertEqual(updated.profileName, "更新后的资料名")
+        XCTAssertEqual(updated.avatarURL, URL(string: "https://forums.e-hentai.org/uploads/updated-avatar.png"))
+        XCTAssertEqual(updated.id, id)
+        XCTAssertEqual(final.state.scope, current)
+        XCTAssertEqual(final.siteAccess, signedIn.siteAccess)
+        XCTAssertEqual(final.downloadScope, signedIn.downloadScope)
+    }
+
     func testVisibleForumRejectsGuestWrongMemberAndForeignDocuments() async throws {
         let (manager, scope, cookies) = try await setup()
         let verifier = LiveSessionVerifier(manager: manager, scope: scope, cookies: cookies,

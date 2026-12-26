@@ -62,6 +62,11 @@ struct StorageMaintenanceTools: View {
                     Button("把 \(renamed.lastPathComponent) 复制回原位") { Task { await restore(finding, from: renamed) } }
                 }
                 Button(finding.ambiguous ? "选择同摘要的原页" : "选择原页文件") { choose(.page(finding)) }
+            case (.missing, .none) where finding.isCBZ:
+                if let renamed = finding.renamedFile {
+                    Button("把 \(renamed.lastPathComponent) 复制回原位") { Task { await restore(finding, from: renamed) } }
+                }
+                Button("选择原 CBZ 文件") { choose(.page(finding)) }
             case (.missing, .none):
                 Button("校验整组并恢复收据") { Task { await restore(finding, from: nil) } }
             default: EmptyView()
@@ -159,7 +164,7 @@ private extension VerifiedCopyScope {
 }
 
 private extension DownloadFileFinding {
-    var filenameLabel: String { index.map { "第 \($0 + 1) 页" } ?? "归档收据" }
+    var filenameLabel: String { isCBZ ? "pages.cbz" : index.map { "第 \($0 + 1) 页" } ?? "归档收据" }
     var issueLabel: String {
         switch issue {
         case .missing: ambiguous ? "缺失，发现多份可能的原件" : "缺失"

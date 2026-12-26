@@ -8,6 +8,7 @@ public enum DownloadLibraryViewError: String, Sendable { case staleSession, conf
     public private(set) var target: DownloadLibraryTarget = .all
     public private(set) var sort = DownloadSort()
     public private(set) var items: [DownloadLibraryItem] = []
+    public private(set) var itemsRevision = UUID()
     public private(set) var folders: [DownloadFolder] = []
     public private(set) var counts: [DownloadLibraryTarget:Int] = [:]
     public private(set) var selection: Set<UUID> = []
@@ -165,6 +166,7 @@ public enum DownloadLibraryViewError: String, Sendable { case staleSession, conf
             if counts != result.counts { counts=result.counts }
             if items != result.items {
                 items = result.items
+                itemsRevision = UUID()
                 let ids = Set(items.map(\.jobID))
                 let retainedSelection = selection.intersection(ids)
                 if retainedSelection != selection { selection = retainedSelection }

@@ -78,13 +78,15 @@ final class PreferencesAndLinksTests: XCTestCase {
         let gallery = "https://e-hentai.org/g/42/012345abcd/"
         guard case .gallery(let reference) = try ExternalLinkParser.parse(gallery) else { return XCTFail() }
         XCTAssertEqual(reference.key.galleryID.value, 42)
-        var wrapper = URLComponents(); wrapper.scheme = "erosnative"; wrapper.host = "open"; wrapper.queryItems = [URLQueryItem(name: "url", value: gallery)]
+        var wrapper = URLComponents(); wrapper.scheme = "ehako"; wrapper.host = "open"; wrapper.queryItems = [URLQueryItem(name: "url", value: gallery)]
         XCTAssertEqual(try ExternalLinkParser.parse(wrapper.string!), .gallery(reference))
+        wrapper.scheme = "erosnative"
+        XCTAssertThrowsError(try ExternalLinkParser.parse(wrapper.string!))
         guard case .image(let site, let gid, let index, _) = try ExternalLinkParser.parse("https://exhentai.org/s/012345abcd/42-3") else { return XCTFail() }
         XCTAssertEqual(site, .ex); XCTAssertEqual(gid.value, 42); XCTAssertEqual(index.value, 2)
     }
     func testRejectsCredentialURLsConfusableHostsActionsAndIncompleteLinks() {
-        for url in ["http://e-hentai.org/g/42/012345abcd/", "https://e-hentai.org.evil.test/g/42/012345abcd/", "https://user:pass@e-hentai.org/g/42/012345abcd/", "https://e-hentai.org:444/g/42/012345abcd/", "https://e-hentai.org/g/42/012345abcd/?act=delete", "https://e-hentai.org/g/42/012345abcd/#x", "https://e-hentai.org/%67/42/012345abcd/", "https://e-hentai.org/g/42/", "https://e-hentai.org/s/012345abcd/42-0", "https://e-hentai.org/s/012345abcd/42-100001", "https://ehgt.org/image.jpg", "file:///tmp/x", "javascript:alert(1)", "erosnative://open?url=file:///tmp/x", "erosnative://other?url=https://e-hentai.org/g/42/012345abcd/", "https://e-hentai.org/g/42/012345abcd/\nX"] {
+        for url in ["http://e-hentai.org/g/42/012345abcd/", "https://e-hentai.org.evil.test/g/42/012345abcd/", "https://user:pass@e-hentai.org/g/42/012345abcd/", "https://e-hentai.org:444/g/42/012345abcd/", "https://e-hentai.org/g/42/012345abcd/?act=delete", "https://e-hentai.org/g/42/012345abcd/#x", "https://e-hentai.org/%67/42/012345abcd/", "https://e-hentai.org/g/42/", "https://e-hentai.org/s/012345abcd/42-0", "https://e-hentai.org/s/012345abcd/42-100001", "https://ehgt.org/image.jpg", "file:///tmp/x", "javascript:alert(1)", "ehako://open?url=file:///tmp/x", "ehako://other?url=https://e-hentai.org/g/42/012345abcd/", "https://e-hentai.org/g/42/012345abcd/\nX"] {
             XCTAssertThrowsError(try ExternalLinkParser.parse(url), url)
         }
     }

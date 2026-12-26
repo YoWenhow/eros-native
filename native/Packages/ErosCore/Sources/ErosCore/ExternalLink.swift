@@ -13,7 +13,7 @@ public enum ExternalLinkParser {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count <= 2048, !text.isEmpty, text.rangeOfCharacter(from: .controlCharacters) == nil,
               let url = URL(string: text), let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw AppError.invalidInput }
-        if parts.scheme?.lowercased() == "erosnative" {
+        if parts.scheme?.lowercased() == "ehako" {
             guard parts.host == "open", parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
                   parts.path.isEmpty || parts.path == "/", let query = parts.queryItems, query.count == 1,
                   query[0].name == "url", let inner = query[0].value, inner.lowercased().hasPrefix("https://") else { throw AppError.invalidInput }

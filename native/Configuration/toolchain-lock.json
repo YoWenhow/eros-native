@@ -27,7 +27,7 @@
   },
   "deploymentTarget": "27.0",
   "app": {
-    "baseBundleID": "org.erosnative.app",
+    "baseBundleID": "org.ehako.app",
     "version": "0.30",
     "build": "300"
   },

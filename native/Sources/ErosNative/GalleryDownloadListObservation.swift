@@ -7,6 +7,7 @@ private struct GalleryDownloadListsActiveKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    @Entry var readingList: ReadingListState? = nil
     var galleryDownloadListsActive: Bool {
         get { self[GalleryDownloadListsActiveKey.self] }
         set { self[GalleryDownloadListsActiveKey.self] = newValue }
@@ -14,6 +15,7 @@ extension EnvironmentValues {
 }
 
 private struct GalleryDownloadListObservation: ViewModifier {
+    @State private var reading = ReadingListState()
     let model: GalleryDownloadListState
     let repository: DownloadLibraryRepository?
     let scope: SessionScope?
@@ -33,7 +35,12 @@ private struct GalleryDownloadListObservation: ViewModifier {
     func body(content: Content) -> some View {
         let request = Request(scope: scope, galleryIDs: galleryIDs, repository: repository.map(ObjectIdentifier.init),
             active: phase == .active && tabActive && !privacy.locked, retry: model.retryID)
-        content.task(id: request) {
+        content.environment(\.readingList, reading)
+        .task(id: request) {
+            guard request.active, let scope, let repository else { return }
+            await repository.observeReading(reading, ids: galleryIDs, scope: scope)
+        }
+        .task(id: request) {
             guard request.active, let scope, let repository else { return }
             await model.observe(galleryIDs: galleryIDs, scope: scope, repository: repository)
         }

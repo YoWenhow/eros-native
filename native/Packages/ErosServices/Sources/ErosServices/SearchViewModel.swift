@@ -6,7 +6,7 @@ import ErosCore
 @MainActor @Observable
 public final class SearchViewModel {
     public var draft = "" {
-        didSet { validationMessage = nil }
+        didSet { validationMessage = nil; if oldValue != draft { restoring = nil } }
     }
     public private(set) var submittedQuery: GalleryQuery?
     public var submittedTerms: String? { submittedQuery?.terms }
@@ -19,6 +19,20 @@ public final class SearchViewModel {
     public private(set) var submissionID = UUID()
     private let repository: any GalleryRepository
     private let history:SearchHistoryStore
+    public private(set) var restoring: QuickSearchBookmark?
+    public func stopRestoring() { restoring = nil }
+    public func finishRestoring(_ id: UUID, found: Bool) {
+        guard id == submissionID, restoring != nil else { return }
+        restoring = nil
+        if !found { validationMessage = "未找到原位置，可从快速搜索中选择从最新开始。" }
+    }
+    public func bookmark(for visible: GalleryKey?, scope: SessionScope) -> QuickSearchBookmark? {
+        guard scope == activeScope, let visible, visible.site == scope.storage.site, imageSearch == nil,
+              submittedQuery == appliedFilters.query(terms: draft), results.hasLoaded,
+              !results.refreshing, !results.initialLoading, let item = results.items.first(where: { $0.reference.key == visible })
+        else { return nil }
+        return QuickSearchBookmark(summary: item)
+    }
     private var position: GallerySearchPosition?
     private let preferences: SearchFilterPreferences?
     public init(repository: any GalleryRepository, preferences: SearchFilterPreferences? = nil,
@@ -52,12 +66,14 @@ public final class SearchViewModel {
     /// Initialize a new result page once. Gallery tags use the saved filters for
     /// their scope, while a submission from the search entry carries its selection.
     public func startResults(terms: String, scope: SessionScope, filters: SearchFilterSelection?,
-                             position: GallerySearchPosition? = nil, imageSearch: GalleryImageSearch? = nil) {
+                             position: GallerySearchPosition? = nil, imageSearch: GalleryImageSearch? = nil, bookmark: QuickSearchBookmark? = nil) {
         guard activeScope == nil, imageSearch == nil || imageSearch?.scope == scope else { return }
         activate(scope: scope)
         if let filters { appliedFilters = filters }
         draft = terms
-        stageQuery(scope: scope, position: position, imageSearch: imageSearch)
+        let entry = bookmark?.site == scope.storage.site && imageSearch == nil ? bookmark : nil
+        stageQuery(scope: scope, position: entry?.position ?? position, imageSearch: imageSearch)
+        restoring = entry
     }
     /// A preset is a new submission on this page. It leaves saved defaults untouched.
     @discardableResult
@@ -65,7 +81,10 @@ public final class SearchViewModel {
         guard activeScope == scope, submittedQuery != nil else { throw AppError.scopeMismatch }
         appliedFilters = preset.filters
         draft = preset.terms
-        return stageQuery(scope: scope)
+        let entry = preset.bookmark(for: scope.storage.site)
+        let submission = stageQuery(scope: scope, position: entry?.position)
+        restoring = entry
+        return submission
     }
 
     /// Resolve any required boundary for the root draft and its current filters.
@@ -166,6 +185,7 @@ public final class SearchViewModel {
                                                position: GallerySearchPosition? = nil,
                                                imageSearch: GalleryImageSearch? = nil) -> UUID {
         let query = query ?? appliedFilters.query(terms: imageSearch == nil ? draft : "")
+        restoring = nil
         self.position = position
         self.imageSearch = imageSearch
         if imageSearch == nil { history.record(query.terms, scope: scope.storage) }
@@ -190,10 +210,12 @@ public final class SearchViewModel {
         await results.loadIfNeeded(scope: scope, query: query, position: position, imageSearch: imageSearch)
     }
     public func resetForScopeChange() {
+        restoring = nil
         submissionID = UUID(); results.reset(); submittedQuery = nil; validationMessage = nil; preferencesMessage = nil
         activeScope = nil; appliedFilters = SearchFilterSelection(); position = nil; imageSearch = nil
     }
     public func clear() {
+        restoring = nil
         submissionID = UUID(); draft = ""; results.reset(); submittedQuery = nil
         validationMessage = nil; position = nil; imageSearch = nil
     }

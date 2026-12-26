@@ -60,9 +60,11 @@ public actor DownloadFileHealthVerifier {
         let directory = root.standardizedFileURL.resolvingSymlinksInPath()
             .appendingPathComponent(task.id.uuidString, isDirectory: true)
         guard directory.resolvingSymlinksInPath().path == directory.path else { return .corrupt }
+        let owner = task.contentKey.account
         var next = 0
         var receipt: ArchiveFileInstaller.Receipt?
         do {
+            let media = try await database.mediaState(task.id, owner: owner, includingJournal: false)
             while true {
                 try Task.checkCancellation()
                 guard let batch = try await database.downloadHealthPages(task: task, startingAt: next) else {
@@ -81,15 +83,31 @@ public actor DownloadFileHealthVerifier {
                         guard next < receipt.sizes.count, receipt.sizes[next] == page.size?.value,
                               receipt.digests[next] == publicRoot?.digest(for: page) else { return .corrupt }
                     }
-                    try verify(page, directory: directory)
+                    if media.archive != nil {
+                        do {
+                            guard let data = try await DownloadMediaReader.bytes(page, root: root, publicRoot: publicRoot,
+                                database: database, owner: owner) else { return .corrupt }
+                            try validate(data)
+                        } catch AppError.notFound {
+                            try Task.checkCancellation()
+                            if try await database.storedDownloadJob(jobID: task.id, account: owner) == nil { return .unverified }
+                            return .missing
+                        } catch {
+                            try Task.checkCancellation()
+                            try publicRoot?.check()
+                            return .corrupt
+                        }
+                    } else { try verify(page, directory: directory) }
                     next += 1
                 }
                 if next == batch.totalPages {
                     try publicRoot?.check()
+                    guard try await database.mediaState(task.id, owner: owner, includingJournal: false) == media else { return .unverified }
                     return .readable
                 }
             }
-        } catch Issue.missing { return .missing }
+        } catch AppError.notFound { return .unverified }
+        catch Issue.missing { return .missing }
         catch Issue.corrupt { return .corrupt }
         catch Issue.unavailable { return .unverified }
         catch PersistenceError.corruptRecord { return .corrupt }

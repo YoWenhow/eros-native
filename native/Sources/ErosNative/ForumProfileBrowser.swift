@@ -18,10 +18,12 @@ import ErosSession
     private var stopped = false
     private var deadline: Task<Void, Never>?
 
-    init(request: ForumProfileDocumentRequest) {
+    private let borrowed: Bool
+    init(request: ForumProfileDocumentRequest, loginStore: WKWebsiteDataStore? = nil) {
+        borrowed = loginStore != nil
         self.request = request
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = loginStore ?? .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         view = WKWebView(frame: .zero, configuration: configuration)
         super.init()
@@ -45,7 +47,7 @@ import ErosSession
             try Task.checkCancellation()
             guard !stopped else { throw AppError.staleSession }
             view.configuration.userContentController.add(rule)
-            for cookie in try request.webCookies() {
+            for cookie in try (borrowed ? [] : request.webCookies()) {
                 try Task.checkCancellation()
                 guard !stopped else { throw AppError.staleSession }
                 await store.httpCookieStore.setCookie(cookie)
@@ -83,6 +85,7 @@ import ErosSession
     }
 
     private func erase(_ store: WKWebsiteDataStore) async {
+        guard !borrowed else { return }
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     }
 

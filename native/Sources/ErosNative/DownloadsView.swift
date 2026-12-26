@@ -55,6 +55,7 @@ struct DownloadsView: View {
     @Environment(\.openReader) private var openReader
     @Namespace private var detailNamespace
     @Namespace private var galleryNamespace
+    @State private var conversion: DownloadConversionRequest?
     @State private var deleting: UUID?
     @State private var deleteRequest: DeleteDownloadsRequest?
     @State private var deletingSelection = false
@@ -97,12 +98,33 @@ struct DownloadsView: View {
     @ObservedObject private var rules = LocalRulesCatalog.shared
     @ObservedObject private var imageBlocks = ImageBlockCatalog.shared
     @State private var blockRefreshFailed = false
+    @State private var reading = ReadingListState()
+    @State private var filters = DownloadFilters()
+    @ObservedObject private var translations = TranslationSettingsModel.shared
+    @State private var names: [TagTranslationKey: String] = [:]
+    @State private var namesRevision: String?
+    private struct Catalog: Equatable {
+        let scope: SessionScope
+        let version: String?
+        let revision: UUID?
+    }
+    private struct ReadingRequest: Equatable {
+        let scope: SessionScope
+        let ids: Set<GalleryID>
+        let active: Bool
+    }
     @State private var titleQuery = ""
     @State private var filterDownloads = false
     @State private var batchContext = UUID()
     private var normalizedTitleQuery: String { titleQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var queriedItems: [DownloadLibraryItem] {
-        model.items(matchingTitle: normalizedTitleQuery)
+        let term = normalizedTitleQuery
+        guard filters != DownloadFilters() || !term.isEmpty else { return model.items }
+        let labels = namesRevision == translations.lookupRevision ? names : [:]
+        return model.items.filter { item in
+            let read = filters.hasRecord == nil ? nil : reading.hasRecord(item.summary.reference.key.galleryID, scope: scope)
+            return filters.includes(item, read: read, query: term, names: labels)
+        }
     }
     private var presentedItems: [DownloadLibraryItem] {
         queriedItems.filter { !filterDownloads || !rules.decision($0.summary, account: scope.storage.accountID).hidden }
@@ -203,7 +225,9 @@ struct DownloadsView: View {
                     .accessibilityLabel("正在读取下载")
                     .allowsHitTesting(false)
             } else if model.hasLoaded, model.error == nil {
-                if !normalizedTitleQuery.isEmpty, presentedItems.isEmpty {
+                if filters.hasRecord != nil && reading.failed {
+                    Text("暂时无法读取阅读记录").foregroundStyle(.secondary).allowsHitTesting(false)
+                } else if (!normalizedTitleQuery.isEmpty || (filters != DownloadFilters() && !model.items.isEmpty)), presentedItems.isEmpty {
                     Text("没有匹配的下载").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
                 } else if model.target == .unfinished, model.items.isEmpty {
@@ -219,7 +243,7 @@ struct DownloadsView: View {
         .scrollContentBackground(.hidden).background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(selecting)
-        .searchable(text: $titleQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "按标题查询")
+        .searchable(text: $titleQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "按标题或标签查询")
         .scrollDismissesKeyboard(.immediately)
         .toolbar {
             if selecting {
@@ -259,6 +283,9 @@ struct DownloadsView: View {
     }
     private var downloadDialogs: some View {
         downloadPresentation
+        .sheet(item: $conversion) { request in
+            DownloadConversionSheet(request: request, scope: scope, database: database, coordinator: coordinator)
+        }
         .sheet(item:$moveRequest,onDismiss:{
             if moveSucceeded { setSelecting(false) }
             model.markDirty(); updateActivity()
@@ -309,8 +336,43 @@ struct DownloadsView: View {
             Text("请检查仍在列表中的任务。若有历史副本，请先在下载详情确认新的主任务。")
         }
     }
+    @concurrent private static func translationKeys(_ items: [DownloadLibraryItem]) async -> Set<TagTranslationKey> {
+        var keys: Set<TagTranslationKey> = []
+        for item in items {
+            if Task.isCancelled { return [] }
+            keys.formUnion(item.searchKeys)
+        }
+        return keys
+    }
+
+    private var filteredDialogs: some View {
+        let catalog = Catalog(scope: scope, version: translations.lookupRevision,
+            revision: translations.lookupRevision == nil || normalizedTitleQuery.isEmpty ? nil : model.itemsRevision)
+        let request = ReadingRequest(scope: scope, ids: Set(model.items.map { $0.summary.reference.key.galleryID }),
+                                     active: visible && tabActive && scenePhase == .active)
+        return downloadDialogs
+        .environment(\.readingList, reading)
+        .task(id: request) {
+            if request.active { await reading.observe(request.ids, scope: scope, database: database, sessions: sessions) }
+        }
+        .task(id: catalog) {
+            guard catalog.revision != nil else { return }
+            let keys = await Self.translationKeys(model.items)
+            guard !Task.isCancelled else { return }
+            let values = await translations.downloadNames(keys)
+            guard !Task.isCancelled, translations.lookupRevision == catalog.version else { return }
+            namesRevision = catalog.version
+            names = values
+        }
+        .onChange(of: filters) { batchContext = UUID(); setSelecting(false) }
+        .onChange(of: Set(presentedItems.map(\.jobID))) { _, ids in
+            batchContext = UUID()
+            if selecting { model.setSelection(model.selection.intersection(ids)) }
+        }
+    }
+
     var body: some View {
-        downloadDialogs
+        filteredDialogs
         .task {
             guard !model.hasLoaded, model.error == nil else { return }
             await model.refresh()
@@ -368,6 +430,11 @@ struct DownloadsView: View {
         Button("移动到…", systemImage: "folder") { beginMove([item]) }.disabled(!model.busyIDs.isEmpty)
         Button("下载详情", systemImage: "info.circle") { showDownloadDetail(item) }
         controls(item).disabled(model.busyIDs.contains(item.jobID))
+        if item.state == .completed {
+            Button("转换存储格式…", systemImage: "doc.zipper") {
+                conversion = DownloadConversionRequest(title: item.summary.title, item: item.jobID)
+            }.disabled(model.busyIDs.contains(item.jobID))
+        }
         if item.state == .completed, item.completedPages.value > 0 {
             Button("导出到EPUB", systemImage: "book.closed") { epubJob = item }
                 .disabled(epubJob != nil || model.busyIDs.contains(item.jobID))
@@ -402,11 +469,14 @@ struct DownloadsView: View {
 
     private func batch(_ action: DownloadBatchAction, selected: Bool, context: UUID) {
         let expected = scope, target = model.target
+        let expectedFilters = filters
+        let members = Set(presentedItems.map(\.jobID))
         let query = normalizedTitleQuery, filtering = filterDownloads
         let snapshot = rules.rules(expected.storage.accountID)
         func valid() -> Bool {
             visible && tabActive && scenePhase == .active && context == batchContext &&
                 selecting == selected && model.scope == expected && model.target == target &&
+                filters == expectedFilters && members == Set(presentedItems.map(\.jobID)) &&
                 query == normalizedTitleQuery && filtering == filterDownloads &&
                 (!filtering || rules.rules(expected.storage.accountID) == snapshot) &&
                 !deletingSelection && moveRequest == nil && metadataRequest == nil &&
@@ -435,6 +505,9 @@ struct DownloadsView: View {
                 Task { await model.setSort(sort) }
             },
             refreshInfo: beginMetadata,
+            folders: model.folders, convert: { conversion = $0 },
+            filters: filters, setFilters: { filters = $0 },
+            resetFilters: { filters = DownloadFilters(); titleQuery = "" },
             setFiltering: { filterDownloads = $0 }
         )
         .equatable()
@@ -565,14 +638,27 @@ private struct DownloadActionsMenu: View, Equatable {
     let select: @MainActor () -> Void
     let setSort: @MainActor (DownloadSort) -> Void
     let refreshInfo: @MainActor () -> Void
+    let folders: [DownloadFolder]
+    let convert: @MainActor (DownloadConversionRequest) -> Void
+    let filters: DownloadFilters
+    let setFilters: @MainActor (DownloadFilters) -> Void
+    let resetFilters: @MainActor () -> Void
     let setFiltering: @MainActor (Bool) -> Void
+
+    private func binding<Value>(_ key: WritableKeyPath<DownloadFilters, Value>) -> Binding<Value> {
+        Binding(get: { filters[keyPath: key] }, set: { value in
+            var next = filters
+            next[keyPath: key] = value
+            setFilters(next)
+        })
+    }
 
     // Progress changes should leave the open menu alone. Its actions read the current list.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.context == rhs.context && lhs.canPause == rhs.canPause && lhs.canResume == rhs.canResume &&
             lhs.sort == rhs.sort && lhs.hasItems == rhs.hasItems &&
             lhs.isEnabled == rhs.isEnabled &&
-            lhs.isFiltering == rhs.isFiltering
+            lhs.isFiltering == rhs.isFiltering && lhs.filters == rhs.filters && lhs.folders == rhs.folders
     }
 
     var body: some View {
@@ -596,9 +682,35 @@ private struct DownloadActionsMenu: View, Equatable {
                 }
             }
             .menuOrder(.fixed)
+            Menu("筛选", systemImage: filters == DownloadFilters() ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill") {
+                Picker("下载方式", selection: binding(\.source)) {
+                    Text("不限").tag(nil as DownloadSourceKind?)
+                    Text("逐页").tag(DownloadSourceKind.pages)
+                    Text("归档").tag(DownloadSourceKind.archive)
+                }
+                Picker("图片类型", selection: binding(\.variant)) {
+                    Text("不限").tag(nil as DownloadVariant?)
+                    Text("普通图").tag(DownloadVariant.display)
+                    Text("原图").tag(DownloadVariant.original)
+                }
+                Picker("阅读记录", selection: binding(\.hasRecord)) {
+                    Text("不限").tag(nil as Bool?)
+                    Text("有阅读记录").tag(true)
+                    Text("无阅读记录").tag(false)
+                }
+                Button("重置筛选和搜索", action: resetFilters)
+            }
             Button("暂停所有任务", systemImage: "pause") { perform(.pause) }.disabled(!canPause)
             Button("继续所有任务", systemImage: "play") { perform(.resume) }.disabled(!canResume)
             Button("更新下载信息…", systemImage: "info.circle", action: refreshInfo)
+            Menu("转换存储格式", systemImage: "doc.zipper") {
+                Button("未分组…") { convert(.init(title: "未分组", target: .unfiled)) }
+                ForEach(folders, id: \.id) { folder in
+                    Button(folder.displayName.value) { convert(.init(title: folder.displayName.value, target: .folder(folder.id))) }
+                }
+                Divider()
+                Button("当前账号全部下载…") { convert(.init(title: "当前账号全部下载", target: .all)) }
+            }
             Toggle(isOn: Binding(get: { isFiltering }, set: setFiltering)) {
                 Label("启用本地屏蔽", systemImage: "hand.raised")
             }

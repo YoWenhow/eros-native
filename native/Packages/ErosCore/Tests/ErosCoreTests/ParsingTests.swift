@@ -538,6 +538,17 @@ final class ParsingTests: XCTestCase {
         XCTAssertThrowsError(try parser.parse(response(fixture, html: html, url: invalidImageURL), context: fixture.context))
     }
 
+    func testSearchWarningsAreNotEmptyResults() throws {
+        let f = try load("list-empty-captured")
+        for (message, issue) in [("You do not have any watched tags.", GallerySiteIssue.noWatchedTags),
+                                 ("Your search is too broad.", .searchWarning)] {
+            let html = f.html.replacingOccurrences(of: "No hits found", with: message)
+            XCTAssertThrowsError(try GalleryListParser(policy: policy).parse(response(f, html: html), context: f.context)) {
+                XCTAssertEqual($0 as? AppError, AppError.gallerySite(issue))
+            }
+        }
+    }
+
     func testCapturedNoResultsAndFalsePositiveGuards() throws {
         let f = try load("list-empty-captured")
         let parser = GalleryListParser(policy: policy)

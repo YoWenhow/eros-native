@@ -8,6 +8,32 @@ struct QuickSearchPreferencesTests {
     let suite = "p3-08-" + UUID().uuidString
     let account = AccountID(UUID())
 
+    @Test func scopedLocationSurvivesReopenAndNormalSave() throws {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = QuickSearchPreferences(defaults: defaults)
+        let old = try store.save(terms: "q", filters: .init(), account: account)
+        let key = GalleryKey(site: .eh, galleryID: try GalleryID(321))
+        let summary = try GallerySummary(reference: GalleryReference(key: key, token: SensitiveText("synthetic")),
+                                         title: "Title", postedAt: Date(timeIntervalSince1970: 86401))
+        let bookmark = try #require(QuickSearchBookmark(summary: summary))
+        let updated = try store.save(terms: "q", filters: .init(), account: account, bookmark: bookmark)
+        #expect(updated.id == old.id)
+        #expect(updated.fromLatest == old)
+        #expect(try updated.bookmark(for: .eh)?.position?.parameter().value == "1970-01-02")
+        #expect(updated.bookmark(for: .ex) == nil)
+        let normal = try store.save(terms: "q", filters: .init(), account: account)
+        #expect(normal == updated)
+        #expect(try QuickSearchPreferences(defaults: defaults).load(account: account).presets == [updated])
+        let data = try JSONEncoder().encode(updated)
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["bookmarks"] = 42
+        let decoded = try JSONDecoder().decode(QuickSearchPreset.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(decoded == old)
+        try store.remove(old.id, account: account)
+        #expect(try store.load(account: account).presets.isEmpty)
+    }
+
     @Test func deduplicatesNormalizedPresetsAndKeepsOwnerRecordsSeparate() throws {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

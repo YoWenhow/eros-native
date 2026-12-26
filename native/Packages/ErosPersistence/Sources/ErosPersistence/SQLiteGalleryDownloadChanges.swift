@@ -47,6 +47,8 @@ extension SQLiteDatabase {
     }
 
     func finishDownloadWatches() {
+        for (_, wake) in packingObservers.values { wake.finish() }
+        packingObservers.removeAll()
         for observer in galleryDownloadObservers.values { observer.wake.finish() }
         galleryDownloadObservers.removeAll()
     }
@@ -62,6 +64,7 @@ extension SQLiteDatabase {
     // The actor calls this only after commit (or after a reader reports a failed file read).
     // The wake-up is bounded; the set of changed galleries survives coalescing.
     func galleryDownloadChanged(_ job: DownloadJob, deleted: Bool = false) {
+        if !deleted && job.state == .completed { wakePacking(job.scope.accountID) }
         galleryDownloadChanged(account: job.scope.accountID, gallery: job.reference.key.galleryID, jobID: job.id, deleted: deleted)
     }
 

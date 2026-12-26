@@ -323,7 +323,7 @@ struct NativeTabShell: View {
                 }
                 SearchToolSheet(context: tool, services: services, isCurrent: isCurrent, onRun: { preset in
                     guard isCurrent(), pendingRootSearch == nil else { throw AppError.scopeMismatch }
-                    pendingRootSearch = SearchResultsRoute(scope: tool.scope, terms: preset.terms, filters: preset.filters)
+                    pendingRootSearch = SearchResultsRoute(scope: tool.scope, terms: preset.terms, filters: preset.filters, bookmark: preset.bookmark(for: tool.scope.storage.site))
                 }, onJump: { target, direction in
                     guard isCurrent(), let search = online.search else { throw AppError.scopeMismatch }
                     let position = try await search.rootPosition(target: target, direction: direction,
@@ -476,7 +476,7 @@ struct NativeTabShell: View {
         .task(id: selectedTab == 3 && scenePhase == .active && !privacy.locked ? profiles.forumProfileScope : nil) {
             guard selectedTab == 3, scenePhase == .active, !privacy.locked,
                   profiles.forumProfileScope != nil, profiles.snapshot?.activeProfile?.profileName == nil else { return }
-            await profiles.loadForumProfile()
+            await profiles.loadForumProfileIfNeeded()
         }
         .task(id: translationLaunch) {
             guard let translationLaunch else { return }

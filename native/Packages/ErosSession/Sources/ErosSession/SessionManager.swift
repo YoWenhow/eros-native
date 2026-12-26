@@ -67,6 +67,7 @@ public actor SessionManager: SessionProvider, RequestCredentials, SiteLoginObser
     private var uncertainProfileCommit=false
     private var profileLoginIntent:(attempt:LoginAttempt,intent:ProfileLoginIntent)?
     private var stagedProfileLogin:StagedProfileLogin?
+    private var committedForumCandidate: UUID?
     private var preparedProfile:PreparedProfileTransition?
     private var listeners: [UUID: AsyncStream<UInt64>.Continuation] = [:]
     public init(store: any CredentialStore) { self.store = store }
@@ -757,6 +758,23 @@ public actor SessionManager: SessionProvider, RequestCredentials, SiteLoginObser
         try await verify(using: verifier)
     }
 
+    /// The candidate supplies an authenticated member, never credentials for another web view.
+    public func loginForumRequest(_ candidate: VerifiedProfileCandidate) throws -> ForumProfileDocumentRequest {
+        guard let staged = stagedProfileLogin, staged.candidate == candidate,
+              staged.attempt.revision == revision, staged.status == .authenticated,
+              let url = ForumAccountName.url(subject: staged.subject) else { throw AppError.staleSession }
+        return ForumProfileDocumentRequest(url: url, cookies: [])
+    }
+
+    public func acceptLoginForumProfile(_ preview: LoginForumPreview, scope: SessionScope) throws {
+        guard committedForumCandidate == preview.candidate.id,
+              scope.storage.accountID == preview.candidate.accountID,
+              let profile = archive.activeProfile, let request = try verifiedForumRequest(scope: scope),
+              request.url == preview.url else { throw AppError.staleSession }
+        _ = try saveForumProfile(preview.value, scope: scope, profileID: profile.id, request: request)
+        committedForumCandidate = nil
+    }
+
     private func verifiedForumRequest(scope: SessionScope) throws -> ForumProfileDocumentRequest? {
         try check(scope)
         guard ehAuthenticated, !archive.localOnly, archive.activeProfile?.accountID == scope.storage.accountID else { return nil }
@@ -1133,6 +1151,7 @@ private struct PreparedProfileTransition {
     var next:SessionArchive
     let targetStatus:SessionStatus
     let targetEH:Bool
+    var forumCandidate: UUID?
     var committed=false
 }
 
@@ -1247,6 +1266,7 @@ extension SessionManager {
         // Revoke old callbacks immediately, without committing the new pointer.
         archive.generation=next.generation;verificationID=nil;invalidateLogin()
         preparedProfile=PreparedProfileTransition(ticket:ticket,next:next,targetStatus:targetStatus,targetEH:targetEH)
+        if case .candidate(let value) = target { preparedProfile?.forumCandidate = value.id }
         changed();return ticket
     }
     func cancelProfileForeground(_ ticket:ProfileSwitchTicket) throws {
@@ -1255,6 +1275,7 @@ extension SessionManager {
     func commitProfileSwitch(_ ticket:ProfileSwitchTicket) throws -> SessionSnapshot {
         guard var prepared=preparedProfile,prepared.ticket.id==ticket.id,!prepared.committed,scope()==ticket.lockedScope else{throw AppError.staleSession}
         try persist(&prepared.next);archive=prepared.next;status=prepared.targetStatus;accountVerified = prepared.targetEH
+        committedForumCandidate = prepared.forumCandidate
         prepared.committed=true;preparedProfile=prepared;changed();return try snapshot()
     }
     func abortProfileSwitch(_ ticket:ProfileSwitchTicket) {

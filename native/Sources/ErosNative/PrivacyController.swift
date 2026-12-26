@@ -58,7 +58,7 @@ import UIKit
         let ticket = generation
         Task {
             do {
-                let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 Eros Native 的本地内容")
+                let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 Ehako 的本地内容")
                 guard ticket == generation else { return }
                 if ok { success() } else { message = "未完成认证，请点击重试。" }
             } catch {
@@ -84,7 +84,7 @@ private struct PrivacyShield: View {
                 Image(systemName: "lock.shield").font(.largeTitle).accessibilityHidden(true)
                 if controller.profileTransitioning && !controller.locked {
                     ProgressView("正在切换账号…")
-                } else {Text(controller.locked ? "Eros Native 已锁定" : "内容已隐藏").font(.title2)}
+                } else {Text(controller.locked ? "Ehako 已锁定" : "内容已隐藏").font(.title2)}
                 if controller.locked {
                     Button(controller.busy ? "正在验证…" : "解锁") { controller.unlock() }.buttonStyle(.borderedProminent).appAccentTint().disabled(controller.busy)
                     if let message = controller.message { Text(message).multilineTextAlignment(.center) }

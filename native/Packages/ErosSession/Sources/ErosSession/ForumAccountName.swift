@@ -76,6 +76,17 @@ public struct ForumChallenge: Error, Sendable {
     }
 }
 
+public struct LoginForumPreview: Sendable {
+    let candidate: VerifiedProfileCandidate
+    let value: ForumAccountProfile
+    let url: URL
+    public init(candidate: VerifiedProfileCandidate, request: ForumProfileDocumentRequest, html: Data) throws {
+        self.candidate = candidate
+        url = request.url
+        value = try ForumAccountName.verifiedBrowserProfile(.init(url: request.url, data: html), request: request)
+    }
+}
+
 struct ForumAccountProfile: Equatable, Sendable {
     let username: String
     let profileName: String

@@ -15,7 +15,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -53,7 +52,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -91,7 +89,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -129,7 +126,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -167,7 +163,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -205,7 +200,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -242,7 +236,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -279,7 +272,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -316,7 +308,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -353,7 +344,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -390,12 +380,10 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "isGalleryListDmL"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery inline_set=dm_l retry"
         }
@@ -434,7 +422,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_detail_parser.dart",
           "symbol": "parseGalleryDetail / parseGalleryImage"
         }
@@ -472,7 +459,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_detail_parser.dart",
           "symbol": "parseGalleryDetail / parseGalleryImage"
         }
@@ -510,7 +496,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_detail_parser.dart",
           "symbol": "parseGalleryDetail / parseGalleryImage"
         }
@@ -547,7 +532,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_detail_parser.dart",
           "symbol": "parseGalleryDetail / parseGalleryImage"
         }
@@ -585,7 +569,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_detail_parser.dart",
           "symbol": "parseGalleryDetail / parseGalleryImage"
         }
@@ -623,7 +606,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/image_page_parser.dart",
           "symbol": "paraImage"
         }
@@ -660,12 +642,10 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/image_page_parser.dart",
           "symbol": "paraImage"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "fetchImageInfoByApi / postEhApi"
         }
@@ -702,12 +682,10 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/image_page_parser.dart",
           "symbol": "paraImage"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/app_dio/http_transformer.dart",
           "symbol": "GalleryImageHttpTransformer REG_509_URL"
         }
@@ -745,12 +723,10 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/showpage_parser.dart",
           "symbol": "paraShowPageJson"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "fetchImageInfoByApi / postEhApi"
         }
@@ -787,7 +763,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "fetchImageInfoByApi / postEhApi"
         }
@@ -824,7 +799,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/showpage_parser.dart",
           "symbol": "paraShowPageJson width/height null"
         }
@@ -861,7 +835,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_fav_parser.dart",
           "symbol": "parserAddFavPage"
         }
@@ -898,7 +871,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -935,9 +907,12 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "userLogin referer"
+        },
+        {
+          "path": "docs/ios27-native/02-architecture.md",
+          "symbol": "网络响应分类约束"
         }
       ],
       "redaction": "从零合成；标题/账号/备注/凭据未采集；所有地址为 .invalid 或相对路径，标记为人工合成；无真实 Cookie 或可访问 token。",
@@ -972,7 +947,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "userLogin"
         }
@@ -1007,7 +981,12 @@
       ],
       "provenance": "SYNTHETIC_DESIGN_CASE",
       "liveStatus": "UNKNOWN",
-      "sourceRefs": [],
+      "sourceRefs": [
+        {
+          "path": "docs/ios27-native/02-architecture.md",
+          "symbol": "AppError / HTTP 分类"
+        }
+      ],
       "redaction": "从零合成；标题/账号/备注/凭据未采集；所有地址为 .invalid 或相对路径，标记为人工合成；无真实 Cookie 或可访问 token。",
       "adaptations": [
         "站点/CDN 主机替换为 .invalid；凭据相关键只用 SYNTHETIC 占位。原 Dart 硬编码域名正则不直接运行这些样本。"
@@ -1038,7 +1017,12 @@
       ],
       "provenance": "SYNTHETIC_DESIGN_CASE",
       "liveStatus": "UNKNOWN",
-      "sourceRefs": [],
+      "sourceRefs": [
+        {
+          "path": "docs/ios27-native/02-architecture.md",
+          "symbol": "Retry-After"
+        }
+      ],
       "redaction": "从零合成；标题/账号/备注/凭据未采集；所有地址为 .invalid 或相对路径，标记为人工合成；无真实 Cookie 或可访问 token。",
       "adaptations": [
         "站点/CDN 主机替换为 .invalid；凭据相关键只用 SYNTHETIC 占位。原 Dart 硬编码域名正则不直接运行这些样本。"
@@ -1072,7 +1056,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGalleryDetail 404 / parseErrGallery"
         }
@@ -1109,7 +1092,6 @@
       "liveStatus": "UNKNOWN",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
         }
@@ -1172,7 +1154,12 @@
         "原始捕获时间、HTTP状态和headers未知；此记录仅证明用户提供的EX无结果HTML结构，不保证所有线上布局。"
       ],
       "capture": {
-        "sanitizedSHA256": "a55a43d0a6c904eb7899088da4c2c7cbfa70afee7a5ae918f0c83876f0d52320"
+        "providedAt": "2026-11-05",
+        "originalPath": "testhtml/ExHentai.org.html",
+        "rawSHA256": "a7a65e63140bd63e2fe92fd66c46da03e95aac772ad22b413a49fdc035ff45db",
+        "rawBytes": 5285,
+        "sanitizedSHA256": "a55a43d0a6c904eb7899088da4c2c7cbfa70afee7a5ae918f0c83876f0d52320",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1212,7 +1199,12 @@
         "HTTP status and headers reconstructed for parser testing; device compatibility remains pending."
       ],
       "capture": {
-        "sanitizedSHA256": "3a69d10fba727890a5bc613d4895995cd5dbd352ed1292f19f0263d8b6ecb4a3"
+        "providedAt": "2026-11-06",
+        "originalPath": "testhtml/ExHentai.org.html",
+        "rawSHA256": "c996f292ea6758713885974c943296474718b45601d9bdb059b9f81b0e7bc5e7",
+        "rawBytes": 33676,
+        "sanitizedSHA256": "3a69d10fba727890a5bc613d4895995cd5dbd352ed1292f19f0263d8b6ecb4a3",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1252,7 +1244,12 @@
         "HTTP metadata assumed for offline test; real-device media rendering pending."
       ],
       "capture": {
-        "sanitizedSHA256": "1e43302f0163b4a9c800fb3b48f519144970262674483cc2595a650376ee8230"
+        "providedAt": "2026-11-06",
+        "originalPath": "testhtml/[local detail filename omitted]",
+        "rawSHA256": "364a9551aaeaba7301f87af5edabc8a129ff0e45c99ea9420e11420d80e3d723",
+        "rawBytes": 9329,
+        "sanitizedSHA256": "1e43302f0163b4a9c800fb3b48f519144970262674483cc2595a650376ee8230",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1292,7 +1289,12 @@
         "HTTP metadata assumed for offline test; real-device media rendering pending."
       ],
       "capture": {
-        "sanitizedSHA256": "74d9d2a304e8ab3dd755c70520e0d21f6a8532a2c45e067b7acd3f2ac0e8fbac"
+        "providedAt": "2026-11-06",
+        "originalPath": "testhtml/[local detail filename omitted]",
+        "rawSHA256": "29ca0a8c9ab5edcb6ea546f8a0c4fce9a002e1ae337d650d456292b9971d8f7f",
+        "rawBytes": 11107,
+        "sanitizedSHA256": "74d9d2a304e8ab3dd755c70520e0d21f6a8532a2c45e067b7acd3f2ac0e8fbac",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1332,7 +1334,12 @@
         "HTTP response metadata assumed for offline test; actual rendering requires device validation."
       ],
       "capture": {
-        "sanitizedSHA256": "87d8751643d76fe9be3eca7e50563e38228b2325b3a40226ff04865b1856d7cd"
+        "providedAt": "2026-11-06",
+        "originalPath": "testhtml/[local reader filename omitted]",
+        "rawSHA256": "16d0b701b92145211764fd33453fa9a038512ecb2936251dbc4906f98a3f0d78",
+        "rawBytes": 4877,
+        "sanitizedSHA256": "87d8751643d76fe9be3eca7e50563e38228b2325b3a40226ff04865b1856d7cd",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1372,7 +1379,12 @@
         "HTTP response metadata assumed for offline test; actual rendering requires device validation."
       ],
       "capture": {
-        "sanitizedSHA256": "9f9c9e56cd92146ed79d017c2d29dcc634f83bf9d896d491e9c3fa9c9f713363"
+        "providedAt": "2026-11-06",
+        "originalPath": "testhtml/[local reader filename omitted]",
+        "rawSHA256": "16609237cd33fc1843d443ad81712acac511526091aa5d51fed2256ef47dbbac",
+        "rawBytes": 5295,
+        "sanitizedSHA256": "9f9c9e56cd92146ed79d017c2d29dcc634f83bf9d896d491e9c3fa9c9f713363",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1412,7 +1424,12 @@
         "HTTP metadata assumed offline. Edit form contains remove option, not a successful removal response. Live mutations and pagination still require phone validation."
       ],
       "capture": {
-        "sanitizedSHA256": "0ac8bd86f7cdb75c05316d74b1f7a00835a416bc67a83e2a84ce2d72a16d24b3"
+        "providedAt": "2026-11-07",
+        "originalPath": "testhtml/favorites/[local filename omitted]",
+        "rawSHA256": "8c88fda511ba474689812b9e81029857e29d1935d46ea7f5543a2655a63c42c5",
+        "rawBytes": 88615,
+        "sanitizedSHA256": "0ac8bd86f7cdb75c05316d74b1f7a00835a416bc67a83e2a84ce2d72a16d24b3",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1452,7 +1469,12 @@
         "HTTP metadata assumed offline. Edit form contains remove option, not a successful removal response. Live mutations and pagination still require phone validation."
       ],
       "capture": {
-        "sanitizedSHA256": "c94343fb5c7e9a4bbdbe3a54153687c76e5851986697b43a7ecd168e9cd5e8bc"
+        "providedAt": "2026-11-07",
+        "originalPath": "testhtml/favorites/[local filename omitted]",
+        "rawSHA256": "84c52a4eb0f4e4fd722f295a876b6672c9059011409dc7be1d1c96c2170dc348",
+        "rawBytes": 9061,
+        "sanitizedSHA256": "c94343fb5c7e9a4bbdbe3a54153687c76e5851986697b43a7ecd168e9cd5e8bc",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1492,7 +1514,12 @@
         "HTTP metadata assumed offline. Edit form contains remove option, not a successful removal response. Live mutations and pagination still require phone validation."
       ],
       "capture": {
-        "sanitizedSHA256": "8a4c17c2d9441c347d811b159cedc9e619a3f079f39bb1da15d9ab3fc0aa3900"
+        "providedAt": "2026-11-07",
+        "originalPath": "testhtml/favorites/[local filename omitted]",
+        "rawSHA256": "513874521ab48eea9eada14560f79dd8b28dad1af25b4ab10ada3dd4f8495320",
+        "rawBytes": 9413,
+        "sanitizedSHA256": "8a4c17c2d9441c347d811b159cedc9e619a3f079f39bb1da15d9ab3fc0aa3900",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1532,7 +1559,12 @@
         "HTTP metadata assumed offline. Edit form contains remove option, not a successful removal response. Live mutations and pagination still require phone validation."
       ],
       "capture": {
-        "sanitizedSHA256": "35244287a3d302f070251bc36d5861217bcc7b4f707eae259fefc4c5d3df9592"
+        "providedAt": "2026-11-07",
+        "originalPath": "testhtml/favorites/[local filename omitted]",
+        "rawSHA256": "67413c8a1ce2c1e22e1d5270de2a96a3a6ee7ccf01a2d077a42a2a1af37e5d6d",
+        "rawBytes": 88241,
+        "sanitizedSHA256": "35244287a3d302f070251bc36d5861217bcc7b4f707eae259fefc4c5d3df9592",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1572,7 +1604,12 @@
         "HTTP metadata assumed offline. Edit form contains remove option, not a successful removal response. Live mutations and pagination still require phone validation."
       ],
       "capture": {
-        "sanitizedSHA256": "7aaf33e994d7d9b6f2e4b254925eb5e17494d540e0bb92f82cea28c1cc7c9f80"
+        "providedAt": "2026-11-07",
+        "originalPath": "testhtml/favorites/[local filename omitted]",
+        "rawSHA256": "f22f264e287e03fa60ef0793aebbc4ef152ac6153641f7acf4153cd9eeb91ab6",
+        "rawBytes": 8575,
+        "sanitizedSHA256": "7aaf33e994d7d9b6f2e4b254925eb5e17494d540e0bb92f82cea28c1cc7c9f80",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1612,7 +1649,12 @@
         "HTTP metadata assumed offline. Edit form contains remove option, not a successful removal response. Live mutations and pagination still require phone validation."
       ],
       "capture": {
-        "sanitizedSHA256": "7b9c7369598bd01f8ff0e58d8630b3c27648373f2812654f29b8f2b7c0acf304"
+        "providedAt": "2026-11-07",
+        "originalPath": "testhtml/favorites/[local filename omitted]",
+        "rawSHA256": "5a395c02b5de01e521261fd684664b8f91f7b4c788949855536109bc3b8d7668",
+        "rawBytes": 8927,
+        "sanitizedSHA256": "7b9c7369598bd01f8ff0e58d8630b3c27648373f2812654f29b8f2b7c0acf304",
+        "responseMetadata": "ASSUMED_FOR_OFFLINE_TEST"
       }
     },
     {
@@ -1630,14 +1672,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -1677,14 +1721,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -1724,14 +1770,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -1771,14 +1819,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -1818,14 +1868,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -1866,14 +1918,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -1913,14 +1967,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -1960,14 +2016,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2007,14 +2065,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2054,14 +2114,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2101,14 +2163,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2149,14 +2213,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2196,14 +2262,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2243,14 +2311,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2290,14 +2360,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2337,14 +2409,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2384,14 +2458,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2432,14 +2508,16 @@
       "authoredAt": "2026-11-08",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/network/request.dart",
           "symbol": "getGallery"
         },
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/gallery_list_parser.dart",
           "symbol": "parseGalleryList"
+        },
+        {
+          "path": "docs/ios27-native/phase-2/endpoint-extension-map.md",
+          "symbol": "F01b B1"
         }
       ],
       "redaction": "从零合成，只使用.invalid及固定synthetictoken；无账户/正文/有效凭据。",
@@ -2477,7 +2555,6 @@
       "liveStatus": "USER_PROVIDED_CAPTURE",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/mpv_parser.dart",
           "symbol": "parserMpvPage"
         }
@@ -2491,7 +2568,14 @@
         "Permission/quota errors and expired-key refresh not captured"
       ],
       "capture": {
-        "sanitizedSHA256": "231ab5d764f69ea6bb725d207c1cbe2409073d824f41586a23333ac04afa82bd"
+        "rawSHA256": "8b1c1799f5cbf75c8034cc0b74f8c13e6e42a987344ca913f7366e1c9149a23c",
+        "sanitizedSHA256": "231ab5d764f69ea6bb725d207c1cbe2409073d824f41586a23333ac04afa82bd",
+        "providedAt": "2026-11-09",
+        "responseMetadata": {
+          "status": 200,
+          "contentType": "text/html",
+          "site": "eh"
+        }
       },
       "request": {
         "method": "GET",
@@ -2519,7 +2603,6 @@
       "liveStatus": "USER_PROVIDED_CAPTURE",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/mpv_parser.dart",
           "symbol": "parserMpvPage"
         }
@@ -2533,7 +2616,14 @@
         "Permission/quota errors and expired-key refresh not captured"
       ],
       "capture": {
-        "sanitizedSHA256": "ab9fb33e9c34a44acb1ecb089fed0c4bea6c5d9655794f68938c47198e8e5ca5"
+        "rawSHA256": "c6025004f35b4a20b0878e499cbc2cef3a9339c08d6a8223d5d0ee6fe772c9eb",
+        "sanitizedSHA256": "ab9fb33e9c34a44acb1ecb089fed0c4bea6c5d9655794f68938c47198e8e5ca5",
+        "providedAt": "2026-11-09",
+        "responseMetadata": {
+          "status": 200,
+          "contentType": "text/html",
+          "site": "ex"
+        }
       },
       "request": {
         "method": "GET",
@@ -2561,7 +2651,6 @@
       "liveStatus": "USER_PROVIDED_CAPTURE",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/mpv_image_dispatch_parser.dart",
           "symbol": "parserMpvImageDispatch"
         }
@@ -2575,7 +2664,14 @@
         "Live error/expiry branches not captured"
       ],
       "capture": {
-        "sanitizedSHA256": "5cd57ee2428695d73f69fbc5361fe1037106df7ccba9823e5b33db51b6b7965b"
+        "rawSHA256": "8b1c1799f5cbf75c8034cc0b74f8c13e6e42a987344ca913f7366e1c9149a23c",
+        "sanitizedSHA256": "5cd57ee2428695d73f69fbc5361fe1037106df7ccba9823e5b33db51b6b7965b",
+        "providedAt": "2026-11-09",
+        "responseMetadata": {
+          "status": 200,
+          "contentType": "text/html",
+          "site": "eh"
+        }
       },
       "request": {
         "method": "POST",
@@ -2603,7 +2699,6 @@
       "liveStatus": "USER_PROVIDED_CAPTURE",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/mpv_image_dispatch_parser.dart",
           "symbol": "parserMpvImageDispatch"
         }
@@ -2617,7 +2712,14 @@
         "Live error/expiry branches not captured"
       ],
       "capture": {
-        "sanitizedSHA256": "7fa95690a3a064f13cd9a43ad39ffe0e3d67df7fd5940d5cc7dd32519d09a395"
+        "rawSHA256": "8b1c1799f5cbf75c8034cc0b74f8c13e6e42a987344ca913f7366e1c9149a23c",
+        "sanitizedSHA256": "7fa95690a3a064f13cd9a43ad39ffe0e3d67df7fd5940d5cc7dd32519d09a395",
+        "providedAt": "2026-11-09",
+        "responseMetadata": {
+          "status": 200,
+          "contentType": "text/html",
+          "site": "eh"
+        }
       },
       "request": {
         "method": "POST",
@@ -2645,7 +2747,6 @@
       "liveStatus": "USER_PROVIDED_CAPTURE",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/mpv_image_dispatch_parser.dart",
           "symbol": "parserMpvImageDispatch"
         }
@@ -2659,7 +2760,14 @@
         "Live error/expiry branches not captured"
       ],
       "capture": {
-        "sanitizedSHA256": "cb01ac18ec78fc7686924745e13da6aa4ffd584231002872c65031bb290e4a5f"
+        "rawSHA256": "8b1c1799f5cbf75c8034cc0b74f8c13e6e42a987344ca913f7366e1c9149a23c",
+        "sanitizedSHA256": "cb01ac18ec78fc7686924745e13da6aa4ffd584231002872c65031bb290e4a5f",
+        "providedAt": "2026-11-09",
+        "responseMetadata": {
+          "status": 200,
+          "contentType": "text/html",
+          "site": "eh"
+        }
       },
       "request": {
         "method": "POST",
@@ -2687,7 +2795,6 @@
       "liveStatus": "USER_PROVIDED_CAPTURE",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/mpv_image_dispatch_parser.dart",
           "symbol": "parserMpvImageDispatch"
         }
@@ -2701,7 +2808,14 @@
         "Live error/expiry branches not captured"
       ],
       "capture": {
-        "sanitizedSHA256": "34876997d1050a91a5ba050c212a214f7e453aa1baea6ad3132f5921c653b91a"
+        "rawSHA256": "c6025004f35b4a20b0878e499cbc2cef3a9339c08d6a8223d5d0ee6fe772c9eb",
+        "sanitizedSHA256": "34876997d1050a91a5ba050c212a214f7e453aa1baea6ad3132f5921c653b91a",
+        "providedAt": "2026-11-09",
+        "responseMetadata": {
+          "status": 200,
+          "contentType": "text/html",
+          "site": "ex"
+        }
       },
       "request": {
         "method": "POST",
@@ -2729,7 +2843,6 @@
       "liveStatus": "USER_PROVIDED_CAPTURE",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/mpv_image_dispatch_parser.dart",
           "symbol": "parserMpvImageDispatch"
         }
@@ -2743,7 +2856,14 @@
         "Live error/expiry branches not captured"
       ],
       "capture": {
-        "sanitizedSHA256": "05c46f36d5265c2e1d7e143858859a376935ab7faec17735700cef8236e757d2"
+        "rawSHA256": "c6025004f35b4a20b0878e499cbc2cef3a9339c08d6a8223d5d0ee6fe772c9eb",
+        "sanitizedSHA256": "05c46f36d5265c2e1d7e143858859a376935ab7faec17735700cef8236e757d2",
+        "providedAt": "2026-11-09",
+        "responseMetadata": {
+          "status": 200,
+          "contentType": "text/html",
+          "site": "ex"
+        }
       },
       "request": {
         "method": "POST",
@@ -2771,7 +2891,6 @@
       "liveStatus": "USER_PROVIDED_CAPTURE",
       "sourceRefs": [
         {
-          "repository": "erosTeam/eros_fe",
           "path": "lib/common/parser/mpv_image_dispatch_parser.dart",
           "symbol": "parserMpvImageDispatch"
         }
@@ -2785,7 +2904,14 @@
         "Live error/expiry branches not captured"
       ],
       "capture": {
-        "sanitizedSHA256": "c8fc1f3904f6b82bce3b50e153d033f13118effc271ae6f2588aaca2fc3f3207"
+        "rawSHA256": "c6025004f35b4a20b0878e499cbc2cef3a9339c08d6a8223d5d0ee6fe772c9eb",
+        "sanitizedSHA256": "c8fc1f3904f6b82bce3b50e153d033f13118effc271ae6f2588aaca2fc3f3207",
+        "providedAt": "2026-11-09",
+        "responseMetadata": {
+          "status": 200,
+          "contentType": "text/html",
+          "site": "ex"
+        }
       },
       "request": {
         "method": "POST",

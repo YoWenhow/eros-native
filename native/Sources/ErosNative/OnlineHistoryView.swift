@@ -14,6 +14,8 @@ struct OnlineHistoryView: View {
     @Environment(\.openReader) private var openReader
     @Namespace private var detailNamespace
     @State private var history: HistoryViewModel
+    @State private var query = ""
+    private struct Search: Equatable { let text: String; let revision: UUID }
     @State private var confirmClear = false
     @Environment(\.scenePhase) private var phase
     @Environment(\.isReaderPresented) private var readerPresented
@@ -29,9 +31,11 @@ struct OnlineHistoryView: View {
     @ObservedObject private var rules = LocalRulesCatalog.shared
     var body: some View {
         let observeHistory = tabActive && phase == .active && !readerPresented && !privacy.locked
-        let visibleItems = history.items.filter { !rules.decision($0.summary, account: history.scope.storage.accountID).hidden }
+        // Restore the full list in the same update that hands the saved anchor back to the viewport.
+        let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let visibleItems = (searching ? history.results : history.items).filter { !rules.decision($0.summary, account: history.scope.storage.accountID).hidden }
         let rowStatuses = galleryDownloads.rowStatuses(scope: history.scope)
-        GalleryCollectionList(source: history.scope) { presentation, viewport in
+        GalleryCollectionList(source: history.scope, searching: searching) { presentation, viewport in
             LocalRuleListHeader(account: history.scope.storage.accountID)
             if galleryDownloads.isUnavailable(scope: history.scope) {
                 GalleryDownloadStatusUnavailable(retry: galleryDownloads.retry).background(NativeMainScrollAnchor())
@@ -131,8 +135,8 @@ struct OnlineHistoryView: View {
         }
         .listStyle(.plain).scrollContentBackground(.hidden).background(Color(uiColor: .systemGroupedBackground))
         .overlay {
-            if history.items.isEmpty && !history.loading && !history.changing && history.error == nil {
-                Text("还没有阅读记录").foregroundStyle(.secondary)
+            if visibleItems.isEmpty && !history.loading && !history.changing && !history.searching && history.error == nil {
+                Text(history.items.isEmpty ? "还没有阅读记录" : "没有匹配的阅读记录").foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
@@ -141,6 +145,13 @@ struct OnlineHistoryView: View {
         .observeGalleryDownloads(galleryDownloads, repository: downloadLibrary, scope: history.scope,
             galleryIDs: Set(visibleItems.map { $0.summary.reference.key.galleryID }))
         .task(id: history.scope.storage.accountID) { await rules.load(history.scope.storage.accountID) }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "标题、作者或标签")
+        .task(id: Search(text: query, revision: history.dataRevision)) {
+            if searching {
+                do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+            }
+            await history.search(query)
+        }
         .navigationTitle("阅读历史").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

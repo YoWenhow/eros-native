@@ -8,11 +8,13 @@ struct SearchResultsRoute: Hashable {
     let scope: SessionScope
     let terms: String
     let filters: SearchFilterSelection?
+    let bookmark: QuickSearchBookmark?
     let position: GallerySearchPosition?
     let imageSearch: GalleryImageSearch?
 
     init(scope: SessionScope, terms: String, filters: SearchFilterSelection? = nil,
-         position: GallerySearchPosition? = nil, imageSearch: GalleryImageSearch? = nil) {
+         position: GallerySearchPosition? = nil, imageSearch: GalleryImageSearch? = nil, bookmark: QuickSearchBookmark? = nil) {
+        self.bookmark = bookmark
         self.scope = scope
         self.terms = terms
         self.filters = filters
@@ -45,6 +47,7 @@ struct SearchToolContext: Identifiable {
     let filters: SearchFilterSelection
     let submission: UUID
     let visibleGallery: GalleryKey?
+    var bookmark: QuickSearchBookmark? = nil
 }
 
 enum SearchPageSheet: Identifiable {
@@ -81,7 +84,7 @@ struct SearchToolSheet: View {
                 isCurrent: isCurrent, onRun: onRun)
         case .saveQuickSearch:
             QuickSearchEditor(scope: context.scope, services: services, terms: context.terms,
-                filters: context.filters, isCurrent: isCurrent)
+                filters: context.filters, bookmark: context.bookmark, isCurrent: isCurrent)
         case .jump:
             SearchJumpSheet(isCurrent: isCurrent, onJump: onJump)
         case .imageSearch:
@@ -155,7 +158,7 @@ struct SearchResultsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 search.startResults(terms: route.terms, scope: route.scope, filters: route.filters,
-                    position: route.position, imageSearch: route.imageSearch)
+                    position: route.position, imageSearch: route.imageSearch, bookmark: route.bookmark)
             }
             .nativeTabPage(routeID: route.id,
                 nonScrolling: search.submittedTerms == nil ||
@@ -196,10 +199,15 @@ private struct SearchContentView: View {
                     resultLabel: search.validationMessage ??
                         "筛选 \(search.appliedFilters.activeCount) · 结果 \(search.results.resultCountText)",
                     onResultTap: finishEditing,
-                    onResultDrag: finishEditing,
-                    searchViewport: resultViewport)
+                    onResultDrag: { search.stopRestoring(); finishEditing() },
+                    searchViewport: resultViewport,
+                    restoreBookmark: currentResultPage && !inputFocused ? search.restoring : nil,
+                    finishBookmark: { found in search.finishRestoring(submission, found: found) })
                     .task(id: ResultLoad(submission: submission, japaneseTitles: preferences.value.galleryTitleStyle == .japanese)) {
                         await search.loadResultsIfNeeded(scope: scope, submission: submission)
+                        if search.results.hasLoaded && search.results.items.isEmpty && search.results.initialError == nil {
+                            search.finishRestoring(submission, found: false)
+                        }
                     }
             } else {
                 ContentUnavailableView("输入搜索内容", systemImage: "magnifyingglass",
@@ -233,7 +241,8 @@ private struct SearchContentView: View {
             if !presented { showingAssistance = false; searchNavigation.cancel() }
         }
         .onAppear(perform: restoreDraft)
-        .onDisappear(perform: leaveSearch)
+        .onDisappear { search.stopRestoring(); leaveSearch() }
+        .onChange(of: inputFocused) { if inputFocused { search.stopRestoring() } }
         .onChange(of: scope) {
             draftOnDeparture = nil
             finishEditing()
@@ -242,6 +251,7 @@ private struct SearchContentView: View {
             filterError = nil
         }
         .onChange(of: currentResultPage) { _, isCurrent in
+            if !isCurrent { search.stopRestoring() }
             // The existing filter sheet owns its draft and scroll while inactive.
             if !isCurrent, case .tool? = resultSheet { resultSheet = nil }
         }
@@ -343,9 +353,10 @@ private struct SearchContentView: View {
         let terms = page.isRoot || editing ? search.draft : search.submittedTerms ?? ""
         let presentation = GalleryFeedPresentation(layout: preferences.value.galleryListLayout,
             compact: verticalSizeClass == .compact)
-        let visible = action == .jump ? resultViewport.firstVisibleGallery(in: presentation) : nil
+        let visible = (action == .jump || action == .saveQuickSearch) ? resultViewport.firstVisibleGallery(in: presentation) : nil
         present(.tool(SearchToolContext(action: action, scope: scope, terms: terms, filters: search.appliedFilters,
-            submission: search.submissionID, visibleGallery: visible)))
+            submission: search.submissionID, visibleGallery: visible,
+            bookmark: page.isRoot || editing ? nil : search.bookmark(for: visible, scope: scope))))
     }
 
     private func present(_ sheet: SearchPageSheet) {

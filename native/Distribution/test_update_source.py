@@ -16,7 +16,7 @@ import update_source as updater
 ROOT = Path(__file__).resolve().parents[2]
 DISTRIBUTION = Path(__file__).resolve().parent
 LAUNCH_PAGE = ROOT / "docs/sideload/index.html"
-PAGES_BASE = "https://yowenhow.github.io/eros-native/sideload/"
+PAGES_BASE = "https://yowenhow.github.io/Ehako/sideload/"
 CLIENTS = {"altstore-classic": "AltStore Classic", "sidestore": "SideStore", "feather": "Feather"}
 
 
@@ -47,16 +47,46 @@ class UpdateSourceTests(unittest.TestCase):
             "sha256": "0" * 64,
         }
 
-    def test_existing_source_retains_only_latest_release_per_version(self):
+    def seeded_source(self):
+        source = updater.empty_source()
+        return updater.merge(source, [(self.entry("1.20", 421), source["apps"][0]["appPermissions"])])
+
+    def test_public_identity_and_checked_in_source(self):
+        self.assertEqual(updater.SOURCE_IDENTIFIER, "org.ehako.source")
+        self.assertEqual(updater.APP_IDENTIFIER, "org.ehako.app")
+        self.assertEqual(updater.filename_for("1.20", 421), "Ehako-1.20-Build421-unsigned.ipa")
         source = updater.read_json(DISTRIBUTION / "source.json")
-        app = updater.merge(source, [])["apps"][0]
+        app = updater.validate(source)
         versions = app["versions"]
         self.assertEqual(len(versions), len({item["version"] for item in versions}))
-        self.assertEqual([item["buildVersion"] for item in versions if item["version"] == "0.30"], ["300"])
-        self.assertEqual(app["appPermissions"], source["apps"][0]["appPermissions"])
+        if versions:
+            self.assertEqual(updater.merge(source, []), source)
+        else:
+            self.assertEqual(source, updater.empty_source())
+            with self.assertRaisesRegex(ValueError, "verified version"):
+                updater.merge(source, [])
+
+    def test_rejects_predecessor_and_mislabelled_history(self):
+        source = self.seeded_source()
+        app = source["apps"][0]
+        for changed in (source | {"identifier": "org.erosnative.source"},
+                        source | {"apps": [app | {"bundleIdentifier": "org.erosnative.app"}]},
+                        source | {"featuredApps": ["org.erosnative.app"]},
+                        source | {"name": "Eros Native"}):
+            with self.assertRaises(ValueError):
+                updater.merge(changed, [])
+        for build in (397, 415, 420):
+            old = self.entry("1.20", build)
+            with self.assertRaisesRegex(ValueError, "predates"):
+                updater.merge(source, [(old, app["appPermissions"])])
+            with self.assertRaisesRegex(ValueError, "predates"):
+                updater.validate(source | {"apps": [app | {"versions": [old]}]})
+        different = {"entitlements": [], "privacy": {"NSCameraUsageDescription": "example"}}
+        with self.assertRaisesRegex(ValueError, "permissions changed"):
+            updater.merge(source, [(self.entry("1.21", 422), different)])
 
     def test_migration_mirrors_latest_build_for_older_clients(self):
-        source = updater.read_json(DISTRIBUTION / "source.json")
+        source = self.seeded_source()
         app = source["apps"][0]
         for key in ("version", "versionDate", "versionDescription", "downloadURL", "size"):
             app.pop(key, None)
@@ -88,10 +118,10 @@ class UpdateSourceTests(unittest.TestCase):
     def test_new_build_replaces_its_version_and_keeps_other_versions(self):
         source = updater.empty_source()
         permissions = source["apps"][0]["appPermissions"]
-        oldest = self.entry("0.30", 296)
-        old_minor = self.entry("0.40", 304)
-        newer = self.entry("0.40", 330)
-        new_version = self.entry("0.50", 349)
+        oldest = self.entry("1.20", 421)
+        old_minor = self.entry("1.21", 422)
+        newer = self.entry("1.21", 423)
+        new_version = self.entry("1.22", 424)
         updated = updater.merge(source, [(event, permissions) for event in (newer, oldest, new_version, old_minor)])
         app = updated["apps"][0]
         self.assertEqual(app["versions"], [new_version, newer, oldest])
@@ -109,54 +139,58 @@ class UpdateSourceTests(unittest.TestCase):
             source.write_text("{")
             with self.assertRaises(json.JSONDecodeError):
                 updater.read_json(source)
-        source = updater.read_json(DISTRIBUTION / "source.json")
+        source = self.seeded_source()
         source["apps"][0]["versions"][0]["downloadURL"] = "https://example.invalid/ErosNative.ipa"
         with self.assertRaisesRegex(ValueError, "asset metadata"):
             updater.validate(source)
 
     def test_verified_digest_must_match_the_actual_asset_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
-            ipa = Path(directory) / updater.filename_for("0.30", 300)
+            ipa = Path(directory) / updater.filename_for("1.20", 421)
             content = b"original"
             ipa.write_bytes(content)
             expected = hashlib.sha256(content).hexdigest()
             asset = {"name": ipa.name, "size": len(content),
-                     "browser_download_url": updater.asset_url(300, ipa.name), "digest": "sha256:" + expected}
-            self.assertEqual(updater.verify_asset([asset], "300", ipa), expected)
+                     "browser_download_url": updater.asset_url(421, ipa.name), "digest": "sha256:" + expected}
+            self.assertEqual(updater.verify_asset([asset], "421", ipa), expected)
             ipa.write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "Wrong release digest"):
-                updater.verify_asset([asset], "300", ipa)
+                updater.verify_asset([asset], "421", ipa)
 
     def test_release_notes_follow_verified_asset_and_legacy_preview(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             icon = root / "AppIcon.png"
             icon.write_bytes(b"fixture icon")
-            ipa = root / updater.filename_for("0.40", 330)
+            ipa = root / updater.filename_for("1.21", 423)
             with ZipFile(ipa, "w") as archive:
                 archive.writestr(updater.APP_PATH + "AppIcon.png", icon.read_bytes())
                 archive.writestr(updater.APP_PATH + "ErosNative", struct.pack("<8I", 0xFEEDFACF, 0, 0, 0, 0, 0, 0, 0))
                 archive.writestr(updater.APP_PATH + "Info.plist", plistlib.dumps({
                     "CFBundleIdentifier": updater.APP_IDENTIFIER,
+                    "CFBundleName": "Ehako",
+                    "CFBundleDisplayName": "Ehako",
+                    "CFBundleURLTypes": [{"CFBundleURLName": "org.ehako.app.links", "CFBundleURLSchemes": ["ehako"]}],
+                    "BGTaskSchedulerPermittedIdentifiers": ["org.ehako.app.downloads.continued.*"],
                     "CFBundlePackageType": "APPL",
                     "CFBundleExecutable": "ErosNative",
                     "CFBundleSupportedPlatforms": ["iPhoneOS"],
-                    "CFBundleShortVersionString": "0.40",
-                    "CFBundleVersion": "330",
+                    "CFBundleShortVersionString": "1.21",
+                    "CFBundleVersion": "423",
                     "MinimumOSVersion": "27.0",
                 }))
             sums = root / "SHA256SUMS"
             sums.write_text(f"{updater.digest(ipa)}  {ipa.name}\n")
             release = {
-                "tag_name": "build330",
-                "html_url": f"{updater.REPOSITORY}/releases/tag/build330",
+                "tag_name": "build423",
+                "html_url": f"{updater.REPOSITORY}/releases/tag/build423",
                 "draft": False,
                 "prerelease": False,
                 "published_at": "2026-12-04T12:00:00Z",
                 "assets": [{
                     "name": asset.name,
                     "size": asset.stat().st_size,
-                    "browser_download_url": updater.asset_url(330, asset.name),
+                    "browser_download_url": updater.asset_url(423, asset.name),
                     "digest": "sha256:" + updater.digest(asset),
                 } for asset in (ipa, sums)],
                 "body": "  - 下载界面调整\r\n- 设置样式调整\r\n",
@@ -184,10 +218,16 @@ class UpdateSourceTests(unittest.TestCase):
     def test_private_and_development_signed_ipas_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             ipa = Path(directory) / "test.ipa"
+            for bundle in ("org.example.private", "org.erosnative.app", "XTL-TEST.org.ehako.app",
+                           "org.ehako.app.extra", "com.example.ehako"):
+                with self.subTest(bundle=bundle), ZipFile(ipa, "w") as archive:
+                    archive.writestr(updater.APP_PATH + "Info.plist", plistlib.dumps({"CFBundleIdentifier": bundle}))
+                with self.assertRaisesRegex(ValueError, "unexpected Bundle ID"):
+                    updater.read_ipa(ipa, Path("unused"))
             with ZipFile(ipa, "w") as archive:
-                archive.writestr(updater.APP_PATH + "Info.plist",
-                                 plistlib.dumps({"CFBundleIdentifier": "org.example.private"}))
-            with self.assertRaisesRegex(ValueError, "unexpected Bundle ID"):
+                archive.writestr(updater.APP_PATH + "Info.plist", plistlib.dumps({
+                    "CFBundleIdentifier": updater.APP_IDENTIFIER, "EhakoMigration": True}))
+            with self.assertRaisesRegex(ValueError, "identity"):
                 updater.read_ipa(ipa, Path("unused"))
             with ZipFile(ipa, "w") as archive:
                 archive.writestr(updater.APP_PATH + "embedded.mobileprovision", b"fixture")

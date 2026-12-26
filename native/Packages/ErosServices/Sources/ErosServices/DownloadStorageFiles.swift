@@ -35,20 +35,24 @@ struct DownloadStorageFiles {
         let bytes: Int
         let digest: String
         let galleryInfo: Bool?
+        let cbz: Bool?
 
-        init(jobID: UUID, index: Int?, bytes: Int, digest: String, galleryInfo: Bool? = nil) {
+        init(jobID: UUID, index: Int?, bytes: Int, digest: String, galleryInfo: Bool? = nil, cbz: Bool? = nil) {
             self.jobID = jobID
             self.index = index
             self.bytes = bytes
             self.digest = digest
             self.galleryInfo = galleryInfo
+            self.cbz = cbz
         }
 
         var name: String {
+            if cbz == true { return DownloadCBZ.filename }
             if galleryInfo == true { return DownloadGalleryInfo.fileName }
             return index.map { "\($0).img" } ?? "receipt.json"
         }
         var maximumBytes: Int {
+            if cbz == true { return Int(100_000) * (ImagePipeline.maximumBytes + 4096) + ComicInfo.limit }
             if galleryInfo == true { return DownloadGalleryInfo.maximumBytes }
             return index == nil ? ArchiveFileInstaller.maximumReceiptBytes : ImagePipeline.maximumBytes
         }
@@ -61,6 +65,7 @@ struct DownloadStorageFiles {
         var isValid: Bool {
             var paths = Set<String>()
             return missingPages >= 0 && entries.allSatisfy { entry in
+                (entry.cbz != true || (entry.index == nil && entry.galleryInfo != true)) &&
                 (entry.index ?? 0) >= 0 && entry.bytes > 0 && entry.bytes <= entry.maximumBytes &&
                 entry.digest.utf8.count == 64 && entry.digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } &&
                 paths.insert("\(entry.jobID.uuidString)/\(entry.name)").inserted
@@ -136,6 +141,7 @@ struct DownloadStorageFiles {
         var missing = 0
         for job in snapshot.jobs {
             try Task.checkCancellation()
+            guard !job.converting else { throw DownloadStorageMigrationError.mediaChanged }
             for (index, page) in job.publishedPages {
                 guard page.relativePath?.value == "\(job.id.uuidString)/\(index).img",
                       let size = page.size?.value, size > 0, size <= ImagePipeline.maximumBytes else {
@@ -153,6 +159,10 @@ struct DownloadStorageFiles {
                                          limit: DownloadGalleryInfo.maximumBytes),
                Self.digest(data) == expected {
                 manifest.append(Entry(jobID: job.id, index: nil, bytes: data.count, digest: expected, galleryInfo: true))
+            }
+            if let seal = job.archive {
+                manifest += try packedEntries(job, seal: seal, directory: directory, publicRoot: publicRoot)
+                continue
             }
             let indices = names.compactMap { name -> Int? in
                 guard name.hasSuffix(".img"), let index = Int(name.dropLast(4)), index >= 0,
@@ -201,6 +211,49 @@ struct DownloadStorageFiles {
         return Manifest(entries: manifest, missingPages: missing)
     }
 
+    func packedEntries(_ job: DownloadStorageSnapshot.Job, seal: DownloadArchiveSeal, directory: URL,
+                       publicRoot: PublicDownloadRoot?) throws -> [Entry] {
+        let url = directory.appendingPathComponent(DownloadCBZ.filename)
+        var entries = [Entry(jobID: job.id, index: nil, bytes: seal.bytes, digest: seal.digest, cbz: true)]
+        var sizes = [Int](), digests = [String]()
+        defer { DownloadCBZ.evict(url) }
+        for i in 0..<job.pageCount {
+            try Self.withAutoreleasePool {
+                let bytes = try DownloadCBZ.read(url, seal: seal, page: i)
+                let digest = Self.digest(bytes)
+                guard let page = job.publishedPages[i], page.size?.value == bytes.count,
+                      digest == (page.contentDigest ?? publicRoot?.digest(for: page)) else {
+                    throw DownloadStorageMigrationError.invalidMedia
+                }
+                try validate(bytes)
+                sizes.append(bytes.count)
+                digests.append(digest)
+            }
+        }
+        if job.sourceKind == .archive {
+            let data = try Self.read(directory.appendingPathComponent("receipt.json"), limit: ArchiveFileInstaller.maximumReceiptBytes)
+            try publicRoot?.checkReceipt(data, job: job.id)
+            let expected = ArchiveFileInstaller.Receipt(version: 1, jobID: job.id, sizes: sizes, digests: digests)
+            guard try JSONDecoder().decode(ArchiveFileInstaller.Receipt.self, from: data) == expected else {
+                throw DownloadStorageMigrationError.invalidMedia
+            }
+            entries.append(Entry(jobID: job.id, index: nil, bytes: data.count, digest: Self.digest(data)))
+        }
+        return entries
+    }
+
+    static func verifyFile(_ entry: Entry, in root: URL) throws {
+        if entry.cbz == true {
+            try verifyArchive(url(entry, in: root), size: entry.bytes, digest: entry.digest)
+        } else { _ = try data(for: entry, in: root) }
+    }
+
+    static func verifyArchive(_ file: URL, size: Int, digest: String) throws {
+        guard let identity = try? MediaFileIdentity(file), identity.size == size, try identity.digest(file) == digest else {
+            throw DownloadStorageMigrationError.mediaChanged
+        }
+    }
+
     private static func checkMetadata(_ entry: Entry, against page: DownloadPage?) throws {
         if let page {
             guard page.size?.value == entry.bytes, page.contentDigest.map({ $0 == entry.digest }) != false else {
@@ -235,7 +288,7 @@ struct DownloadStorageFiles {
             }
             for entry in entries {
                 try Task.checkCancellation()
-                try withAutoreleasePool { _ = try data(for: entry, in: root) }
+                try withAutoreleasePool { try verifyFile(entry, in: root) }
             }
         }
     }

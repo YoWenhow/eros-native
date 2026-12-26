@@ -55,6 +55,7 @@ public actor DownloadCoordinator {
     private var scope: SessionScope?
     private var activation = UUID()
     private var foreground = false
+    private var packingTask: Task<Void, Never>?
     private var gateRevision: UInt64 = 0
     private var continuedRun: DownloadContinuationRun?
     private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -241,6 +242,44 @@ public actor DownloadCoordinator {
         return info ?? DownloadGalleryInfo(summary: item.summary)
     }
 
+    public func conversionPreview(_ item: DownloadLibraryItem, scope: SessionScope) async throws -> DownloadConversionPreview {
+        try await check(scope)
+        guard item.owner == scope.storage.accountID else { throw AppError.staleSession }
+        let media = try await database.mediaState(item.jobID, owner: item.owner)
+        try await check(scope)
+        return try DownloadConversionPreview(packed: media.archive != nil, pending: DownloadConversion.pendingDirection(media),
+            requiredSpace: DownloadConversion.requiredBytes(count: item.totalPages.value, bytes: Int64(item.storedBytes.value)),
+            busy: controlling.contains(item.jobID) || active.contains(item.jobID))
+    }
+
+    public func convert(id: UUID, scope: SessionScope, toCBZ: Bool,
+                        membership: DownloadLibraryRevision? = nil) async throws {
+        try await convert(id: id, scope: scope, toCBZ: toCBZ, membership: membership, automatic: false)
+    }
+
+    private func convert(id: UUID, scope: SessionScope, toCBZ: Bool,
+                         membership: DownloadLibraryRevision?, automatic: Bool) async throws {
+        try storageLease?.admit()
+        defer { storageLease?.finish() }
+        try await check(scope)
+        guard !active.contains(id), controlling.insert(id).inserted else { throw DownloadConversionIssue.busy }
+        defer { controlling.remove(id) }
+        let book = try await localSnapshot(id: id, scope: scope)
+        if automatic {
+            let media = try await database.mediaState(id, owner: scope.storage.accountID)
+            guard media.automatic, media.journal == nil, media.archive == nil else { return }
+        }
+        if let membership {
+            guard try await database.downloadLibraryItem(jobID: id, account: scope.storage.accountID)?.membershipRevision == membership
+            else { throw DownloadConversionIssue.changed }
+        }
+        let info = try await localGalleryInfo(job: book.job, scope: scope)
+        let converter = DownloadConversion(database: database, root: root, publicRoot: publicRoot,
+            validate: validate, check: { try await self.check(scope) })
+        try await converter.convert(book, info: info, packing: toCBZ)
+        try await check(scope)
+    }
+
     /// Local-only: never enqueue, resolve a page, or initiate network I/O.
     public func localPage(id: UUID, index: PageIndex, scope: SessionScope, reportReadFailure: Bool = true) async throws -> Data {
         try storageLease?.admit()
@@ -250,7 +289,7 @@ public actor DownloadCoordinator {
         let page = try await database.storedDownloadPage(jobID: id, index: index, account: account)
         let data: Data
         do {
-            guard let page, let bytes = try readLocalPage(page) else { throw AppError.notFound }
+            guard let page, let bytes = try await readLocalPage(page, owner: account) else { throw AppError.notFound }
             data = bytes
         } catch {
             if reportReadFailure { try? await database.reportDownloadFileReadFailure(jobID: id, account: account) }
@@ -272,28 +311,31 @@ public actor DownloadCoordinator {
               stored.job.state == .completed, stored.job.totalPages.value > 0 else { return nil }
         for (index, page) in stored.pages.enumerated() {
             if index.isMultiple(of: 8) { try await check(scope) }
-            guard try readLocalPage(page) != nil else { return nil }
+            guard (try? await readLocalPage(page, owner: owner)) != nil else { try await check(scope); return nil }
         }
         let latest = try await database.pageDownloadID(galleryID: galleryID, account: owner, variant: .display)
         try await check(scope)
         return latest == id ? id : nil
     }
 
-    private func readLocalPage(_ page: DownloadPage) throws -> Data? {
-        guard let relative = page.relativePath,
-              relative.value == "\(page.jobID.uuidString)/\(page.index.value).img",
-              let size = page.size?.value else { return nil }
-        let file = try owned(relative.value)
-        let expected = root.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent(relative.value)
-        guard file.path == expected.path, let data = readValid(file), data.count == size else { return nil }
-        if let publicRoot { return publicRoot.matches(data, page: page) ? data : nil }
-        if let digest = page.contentDigest {
-            var hash = StreamingSHA256()
-            hash.update(data)
-            guard hash.finalized() == digest else { return nil }
-        }
-        return data
+    private func readLocalPage(_ page: DownloadPage, owner: AccountID) async throws -> Data? {
+        guard let bytes = try await DownloadMediaReader.bytes(page, root: root, publicRoot: publicRoot,
+              database: database, owner: owner), (try? validate(bytes)) != nil else { return nil }
+        return bytes
     }
+
+    public func localCoverBytes(id: UUID, galleryID: GalleryID, scope: SessionScope) async throws -> Data? {
+        try storageLease?.admit()
+        defer { storageLease?.finish() }
+        try await check(scope)
+        let owner = scope.storage.accountID
+        guard let page = try await database.completedReaderPage(jobID: id, galleryID: galleryID, index: PageIndex(0),
+            account: owner) else { return nil }
+        let bytes = try await DownloadMediaReader.bytes(page, root: root, publicRoot: publicRoot, database: database, owner: owner)
+        try await check(scope)
+        return bytes
+    }
+
     /// One indexed page lookup for list thumbnails; no full-library scan or network I/O.
     public func localCoverFile(id: UUID, galleryID: GalleryID, scope: SessionScope) async throws -> URL? {
         try storageLease?.admit()
@@ -390,9 +432,33 @@ public actor DownloadCoordinator {
         return try await database.insertDownloadWithLibrary(summary: summary, snapshot: DownloadSnapshot(job: job, pages: pages),
             destinationFolderID: destinationFolderID, metadata: metadata, galleryInfo: info.flatMap { value in
                 (try? value.validate(gid: job.reference.key.galleryID)) == nil ? nil : value
-            })
+            }, packWhenComplete: DownloadFormatPreference.packing)
     }
+
+    private func observePacking(_ expected: SessionScope) {
+        let owner = expected.storage.accountID
+        packingTask = Task(priority: .utility) { [weak self, database] in
+            var failed = Set<UUID>()
+            let updates = await database.watchPacking(owner: owner)
+            for await _ in updates {
+                guard !Task.isCancelled, let self, let ids = try? await database.pendingPacking(owner: owner) else { return }
+                for id in ids where !failed.contains(id) {
+                    guard !Task.isCancelled else { return }
+                    do {
+                        let browsing = try await self.sessions.current().scope
+                        guard browsing.storage.accountID == owner else { return }
+                        try await self.convert(id: id, scope: browsing, toCBZ: true, membership: nil, automatic: true)
+                    } catch DownloadConversionIssue.busy { continue }
+                    catch is CancellationError { return }
+                    catch { failed.insert(id) }
+                }
+            }
+        }
+    }
+
     public func stopForMaintenance() async {
+        packingTask?.cancel()
+        packingTask = nil
         storageLease?.revoke()
         activation = UUID()
         queueRevision = UUID()
@@ -418,6 +484,8 @@ public actor DownloadCoordinator {
         activation = transition
         self.scope = scope
         self.foreground = foreground
+        packingTask?.cancel()
+        packingTask = nil
         queueRevision = UUID()
         if let lease = continuedRun?.lease, lease.scope != scope {
             finishContinuation(lease, succeeded: false)
@@ -440,6 +508,7 @@ public actor DownloadCoordinator {
             try? await archiveOperations.reconcileDownloads(scope: browsing)
             guard activation == transition else { return }
         }
+        if foreground, let scope, activation == transition { observePacking(scope) }
         await ReaderLog.record(.downloadActivity, request: active.first ?? UUID(), attempt: foreground ? 0 : 2,
                                               phase: scope == nil ? "scopeUnavailable" : "scopeAvailable")
         guard activation == transition else { return }
@@ -743,6 +812,18 @@ public actor DownloadCoordinator {
         try await control(id: id, scope: scope, state: .paused)
     }
     public func resume(id: UUID, scope: SessionScope) async throws {
+        if try await database.storedDownloadJob(jobID: id, account: scope.storage.accountID)?.state == .completed {
+            let media = try await database.mediaState(id, owner: scope.storage.accountID)
+            if let pending = try DownloadConversion.pendingDirection(media) {
+                try await convert(id: id, scope: scope, toCBZ: pending)
+                return
+            }
+            if media.archive != nil {
+                let book = try await localSnapshot(id: id, scope: scope)
+                for page in book.pages { _ = try await localPage(id: id, index: page.index, scope: scope) }
+                return
+            }
+        }
         if let archiveOperations,
            try await database.storedDownloadJob(jobID: id, account: scope.storage.accountID)?.sourceKind == .archive {
             try await archiveOperations.resumeDownload(id:id,scope:scope)
@@ -768,6 +849,10 @@ public actor DownloadCoordinator {
         queueRevision = UUID()
         defer { controlling.remove(id); queueRevision = UUID() }
         guard let snapshot = try await database.download(jobID: id, account: scope.storage.accountID) else { return false }
+        if snapshot.job.state == .completed {
+            let media = try await database.mediaState(id, owner: scope.storage.accountID)
+            guard media.archive == nil, media.journal == nil else { throw AppError.invalidInput }
+        }
         if let (_, expected) = batch {
             guard snapshot.job.scope == expected.storage, snapshot.job.generation == expected.generation,
                   snapshot.job.sourceKind == .pages, snapshot.job.state != .completed else { return false }
@@ -922,6 +1007,7 @@ public actor DownloadCoordinator {
             try? await recoverFileDeletions(owner: scope.storage.accountID, jobID: id)
             throw error
         }
+        DownloadCBZ.evict(root.appendingPathComponent(id.uuidString).appendingPathComponent(DownloadCBZ.filename))
         unsettledFailures.removeValue(forKey: id)
         stopWorker(id)
         retireContinuationMember(id)
@@ -1034,6 +1120,7 @@ public actor DownloadCoordinator {
         if !Task.isCancelled, active.contains(job.id), epochs[job.id] == job.generation {
             active.remove(job.id)
             tasks.removeValue(forKey: job.id)
+            await database.wakePacking(job.scope.accountID)
             await pump()
         }
     }

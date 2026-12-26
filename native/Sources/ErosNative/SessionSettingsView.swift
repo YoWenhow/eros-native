@@ -38,7 +38,7 @@ struct CurrentAccountView: View {
                 if let profile = snapshot.activeProfile {
                     Section {
                         HStack(alignment: .center, spacing: 10) {
-                            AccountAvatar(profile: profile, scope: snapshot.state.scope, revision: avatarRevision)
+                            AccountAvatar(account: account, profile: profile, scope: snapshot.state.scope, revision: avatarRevision)
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(verbatim: profile.profileName ?? (account.profileLoading ? "正在读取昵称…" : "昵称暂不可用"))
                                 Text("EH \(accessLabel(snapshot, site: .eh)) · EX \(accessLabel(snapshot, site: .ex))")
@@ -58,13 +58,6 @@ struct CurrentAccountView: View {
 
                         if snapshot.ehAuthenticated, let profileReadError = account.profileReadError {
                             Text(profileReadError).font(.footnote).foregroundStyle(.secondary)
-                        }
-                        if account.forumProfileScope != nil, profile.profileName == nil, !account.profileLoading {
-                            Button {
-                                Task { await account.loadForumProfile() }
-                            } label: {
-                                Text("重新读取用户资料").appAccentForeground()
-                            }
                         }
                         if snapshot.ehAuthenticated, snapshot.state.permitsNetwork {
                             Button {
@@ -399,10 +392,12 @@ private struct VerificationIntervalEditor: View {
 }
 
 private struct AccountAvatar: View {
+    let account: NativeProfileController
     private struct Lookup: Hashable {
         let profile: ProfileID
         let url: URL?
         let revision: UUID
+        let scope: SessionScope
     }
     let profile: ProfileRecord
     let scope: SessionScope
@@ -420,16 +415,10 @@ private struct AccountAvatar: View {
         .frame(width: 52, height: 52)
         .clipShape(Circle())
         .accessibilityHidden(true)
-        .task(id: Lookup(profile: profile.id, url: profile.avatarURL, revision: revision)) {
+        .task(id: Lookup(profile: profile.id, url: profile.avatarURL, revision: revision, scope: scope)) {
             image = ForumAvatarThumbnail.image(for: profile)
-            guard image == nil, let url = profile.avatarURL else { return }
-            let request = HTTPRequest(id: UUID(), scope: scope, url: url, method: .get,
-                headers: ["Accept": "image/*", "Referer": "https://forums.e-hentai.org/"])
-            let transport = BoundedImageTransport(policy: NetworkPolicy(allowForumAvatarRead: true), maximumBytes: 2_000_000)
-            if let response = try? await transport.send(request: request), !Task.isCancelled,
-               response.status == 200, response.finalURL == url,
-               ResponseClassifier.header("content-type", in: response)?.lowercased().hasPrefix("image/") == true {
-                image = UIImage(data: response.body)
+            if image == nil, let current = await account.cachedAvatar(for: profile, scope: scope), !Task.isCancelled {
+                image = current
             }
         }
     }

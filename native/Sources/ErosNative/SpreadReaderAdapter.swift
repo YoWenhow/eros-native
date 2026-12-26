@@ -222,6 +222,7 @@ struct SpreadReaderAdapter: UIViewRepresentable {
         loader.mode = mode; tile.loader = loader
         // Validate even a bitmap cache hit before exposing it after foregrounding.
         tile.picture.image = retry ? nil : retainedImage
+        tile.picture.playbackEnabled = active
         tile.message.isHidden = true
         tile.retry.isHidden = true
         if tile.picture.image == nil, !model.isOffline || retry { tile.showTransfer(loader, loadStartedAt: loadStartedAt) }
@@ -373,7 +374,7 @@ struct SpreadReaderAdapter: UIViewRepresentable {
     let index: Int
     var transfer:ReaderTransferOverlay?
     var imageBlockOverlay: ReaderImageBlockOverlay?
-    let picture = UIImageView()
+    let picture = ReaderAnimatedImageView()
     let message = UILabel()
     private let statusScroll = ReaderPageStatusScrollView(frame: .zero)
     let retry = UIButton(type: .system)
@@ -415,5 +416,5 @@ struct SpreadReaderAdapter: UIViewRepresentable {
         transfer?.place(in: bounds)
         ReaderPageStatusLayout.apply(bounds: bounds, message: message, scroll: statusScroll, retry: retry)
     }
-    func stop() { hideTransfer(); imageBlockOverlay?.removeFromSuperview(); imageBlockOverlay = nil; ticket = UUID(); task?.cancel(); task = nil; loader?.stop(); loader = nil }
+    func stop() { picture.playbackEnabled = false; hideTransfer(); imageBlockOverlay?.removeFromSuperview(); imageBlockOverlay = nil; ticket = UUID(); task?.cancel(); task = nil; loader?.stop(); loader = nil }
 }

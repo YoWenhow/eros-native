@@ -772,7 +772,7 @@ public actor ArchiveOperationService {
                 snapshot:DownloadSnapshot(job:job,pages:pages),destinationFolderID:destinationFolderID,
                 metadata:metadata,addedAt:added,galleryInfo:info.flatMap { value in
                     (try? value.validate(gid: job.reference.key.galleryID)) == nil ? nil : value
-                })
+                }, packWhenComplete: DownloadFormatPreference.packing)
             try await checkScope(request.scope, executionScoped: executionScoped)
             switch result {
             case .inserted: snapshot=try DownloadSnapshot(job:job,pages:pages)

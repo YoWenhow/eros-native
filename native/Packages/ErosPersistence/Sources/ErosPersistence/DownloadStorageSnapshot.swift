@@ -13,6 +13,8 @@ public struct DownloadStorageSnapshot: Sendable {
         public let pageCount: Int
         public let publishedPages: [Int: DownloadPage]
         public let galleryInfoDigest: String?
+        public fileprivate(set) var archive: DownloadArchiveSeal? = nil
+        public fileprivate(set) var converting: Bool = false
     }
 
     public let jobs: [Job]
@@ -39,6 +41,9 @@ public struct DownloadStorageSnapshot: Sendable {
             WHERE j.account!=s.account OR j.gid!=s.gid OR j.sourceKind!='pages' LIMIT 1
             """).isEmpty else { throw PersistenceError.corruptRecord }
 
+        let hasMedia = try !database.rows(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_media'"
+        ).isEmpty
         let hasGalleryInfo = try !database.rows(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_gallery_info'"
         ).isEmpty
@@ -79,10 +84,21 @@ public struct DownloadStorageSnapshot: Sendable {
                 "SELECT publishedDigest FROM download_gallery_info WHERE jobID=?", [.text(job.id.uuidString)]
             ).first, case .text(let digest) = row[0] { galleryInfoDigest = digest }
             else { galleryInfoDigest = nil }
-            return Job(id: job.id, owner: job.scope.accountID, galleryID: job.reference.key.galleryID, site: job.scope.site,
+            var result = Job(id: job.id, owner: job.scope.accountID, galleryID: job.reference.key.galleryID, site: job.scope.site,
                        generation: job.generation, sourceKind: job.sourceKind, pageCount: job.totalPages.value,
                        publishedPages: Dictionary(uniqueKeysWithValues: pages.map { ($0.index.value, $0) }),
                        galleryInfoDigest: galleryInfoDigest)
+            if hasMedia, let media = try database.rows("SELECT archive, journal IS NOT NULL FROM download_media WHERE jobID=?",
+                                                       [.text(job.id.uuidString)]).first {
+                if case .integer(1) = media[1] { result.converting = true }
+                if case .blob(let data) = media[0] {
+                    let seal = try decoder.decode(DownloadArchiveSeal.self, from: data)
+                    guard seal.count == job.totalPages.value, seal.count == pages.count, seal.bytes > 0,
+                          seal.digest.count == 64, job.state == .completed else { throw PersistenceError.corruptRecord }
+                    result.archive = seal
+                } else if case .null = media[0] {} else { throw PersistenceError.corruptRecord }
+            }
+            return result
         }
         for row in try archiveJournal.rows("SELECT owner,gallery,variant,id,payload FROM archive_operations") {
             guard case .blob(let data) = row[4], let operation = try? decoder.decode(ArchiveOperation.self, from: data),

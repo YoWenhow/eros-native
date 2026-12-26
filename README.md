@@ -1,6 +1,15 @@
-# Eros Native
+# Ehako（えはこ）
 
-Eros Native 是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UIKit。支持画廊浏览与搜索、阅读与续读、收藏、下载和离线阅读。
+Ehako 原名 Eros Native，是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UIKit。支持画廊浏览与搜索、阅读与续读、收藏、下载和离线阅读。
+
+## 1.20 (Build421)
+
+- 项目更名为 Ehako（えはこ），保留 EH 图标。因技术架构调整，旧版无法直接更新，请重新安装。
+- 支持本地历史搜索和下载筛选。在列表查看阅读进度，使用快速搜索接续浏览。
+- 登录后自动同步账号资料，需要手动验证时使用「论坛验证」。改进请求错误处理，阅读器支持多帧 GIF 与 WebP。
+- 新任务默认仍保存独立图片。可为新下载选择 CBZ，也可在本机将已有下载转为 CBZ 或还原为独立图片。
+
+[下载 Build421 和 SHA256SUMS](https://github.com/YoWenhow/Ehako/releases/tag/build421)
 
 ## 1.10 (Build397)
 
@@ -11,7 +20,7 @@ Eros Native 是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UI
 - 改进多层搜索编辑后的返回处理，减少列表入场动画的重复计算。
 - 画廊评分移到信息栏，优先显示个人评分，未评分时显示网站均分。日期和分类移到阅读按钮上方。
 
-[下载 Build397 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build397)
+[下载 Build397 和 SHA256SUMS](https://github.com/YoWenhow/Ehako/releases/tag/build397)
 
 ## 1.00 (Build393)
 
@@ -21,7 +30,7 @@ Eros Native 是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UI
 - 修复首次打开阅读菜单时图像屏蔽操作不可用的问题。横屏双页中，窄图被屏蔽后可以直接在对应页解除。
 - 修复导入标签词库时部分插图链接被重复转义的问题。已有词库可通过重新下载更新。
 
-[下载 Build393 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build393)
+[下载 Build393 和 SHA256SUMS](https://github.com/YoWenhow/Ehako/releases/tag/build393)
 
 ## 0.90 (Build392)
 
@@ -29,20 +38,20 @@ Eros Native 是面向 iPhone 的 Eros FE 原生客户端，使用 SwiftUI 和 UI
 - 「设置 → 当前账号」新增账号复验周期，默认 24 小时，可按账号自定义或关闭。可查看上次验证时间并立即验证。关闭定期复验后，登录失效和权限变化仍会触发检查。
 - 「当前账号」放大了头像，EH 和 EX 验证状态显示在用户名下方，上次验证时间跟随系统地区格式。
 
-[下载 Build392 和 SHA256SUMS](https://github.com/YoWenhow/eros-native/releases/tag/build392)
+[下载 Build392 和 SHA256SUMS](https://github.com/YoWenhow/Ehako/releases/tag/build392)
 
 ## 签名与侧载
 
-从 [GitHub Releases](https://github.com/YoWenhow/eros-native/releases) 下载未签名 IPA。此包适用于运行 iOS 27.0 或更新版本的 ARM64 iPhone。用自己的签名证书及描述文件签名后侧载，后续覆盖升级沿用相同的签名身份和 Bundle ID。公开版的 Bundle ID 为 `org.erosnative.app`。可用同一 Release 中提供的 SHA256SUMS 核对下载。
+从 [GitHub Releases](https://github.com/YoWenhow/Ehako/releases) 下载未签名 IPA。此包适用于运行 iOS 27.0 或更新版本的 ARM64 iPhone。用自己的签名证书及描述文件签名后侧载。公开版的 Bundle ID 为 `org.ehako.app`。可用同一 Release 中提供的 SHA256SUMS 核对下载。
 
-<a href="https://yowenhow.github.io/eros-native/sideload/#altstore-classic"><img alt="AltStore Classic" width="144" height="36" src="native/Distribution/badges/altstore-classic.png"></a>
-<a href="https://yowenhow.github.io/eros-native/sideload/#sidestore"><img alt="SideStore" width="144" height="36" src="native/Distribution/badges/sidestore.png"></a>
-<a href="https://yowenhow.github.io/eros-native/sideload/#feather"><img alt="Feather" width="144" height="36" src="native/Distribution/badges/feather.png"></a>
+<a href="https://yowenhow.github.io/Ehako/sideload/#altstore-classic"><img alt="AltStore Classic" width="144" height="36" src="native/Distribution/badges/altstore-classic.png"></a>
+<a href="https://yowenhow.github.io/Ehako/sideload/#sidestore"><img alt="SideStore" width="144" height="36" src="native/Distribution/badges/sidestore.png"></a>
+<a href="https://yowenhow.github.io/Ehako/sideload/#feather"><img alt="Feather" width="144" height="36" src="native/Distribution/badges/feather.png"></a>
 
 在 iPhone 点选客户端并打开对应 App 添加。也可复制下面的地址，在软件源页面手动添加。
 
 ```text
-https://raw.githubusercontent.com/YoWenhow/eros-native/main/native/Distribution/source.json
+https://raw.githubusercontent.com/YoWenhow/Ehako/main/native/Distribution/source.json
 ```
 
 ## 从源码构建

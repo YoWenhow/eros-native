@@ -28,6 +28,25 @@ public actor ReaderDocument {
         return values
     }
     private var preparation: (id: UUID, task: Task<GallerySummary, any Error>)?
+    private var consumers: [UUID: Set<UUID>] = [:]
+    private func leave(_ id: UUID, ticket: UUID) {
+        guard consumers[ticket]?.remove(id) != nil, consumers[ticket]?.isEmpty == true else { return }
+        consumers[ticket] = nil
+        if preparation?.id == ticket { preparation?.task.cancel(); preparation = nil }
+        if batchID == ticket { batch?.cancel(); batch = nil; batchID = nil }
+    }
+
+    private func wait<T: Sendable>(_ task: Task<T, any Error>, ticket: UUID) async throws -> T {
+        let id = UUID()
+        consumers[ticket, default: []].insert(id)
+        return try await withTaskCancellationHandler {
+            let value = try await task.value
+            try Task.checkCancellation()
+            return value
+        } onCancel: {
+            Task { await self.leave(id, ticket: ticket) }
+        }
+    }
     private var pages: [PageIndex: ReaderPage] = [:]
     private var next: PageCursor?
     private var started = false
@@ -79,14 +98,19 @@ public actor ReaderDocument {
             flight = (UUID(), task)
             preparation = flight
         }
-        defer { if preparation?.id == flight.id { preparation = nil } }
         let value: GallerySummary
-        if authorizeNetwork != nil {
-            value = try await withTaskCancellationHandler { try await flight.task.value } onCancel: { flight.task.cancel() }
-        } else {
-            value = try await flight.task.value
+        do { value = try await wait(flight.task, ticket: flight.id) }
+        catch {
+            if !Task.isCancelled, preparation?.id == flight.id {
+                consumers[flight.id] = nil; preparation = nil
+            }
+            throw error
         }
         try Task.checkCancellation()
+        if preparation?.id == flight.id {
+            consumers[flight.id] = nil; preparation = nil
+        } else if let summary { return summary }
+        else { throw CancellationError() }
         summary = value
         return value
     }
@@ -121,18 +145,15 @@ public actor ReaderDocument {
                 batch = task
             }
             let result: PagedResult<ReaderPage>
-            // Metadata is shared by different page requests. Cancelling one page
-            // must not cancel the catalogue fetch needed by its replacement.
-            do {
-                if authorizeNetwork != nil {
-                    // Download documents belong to one worker. Their requests
-                    // can be cancelled as a unit when its execution is revoked.
-                    result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-                } else {
-                    result = try await task.value
+            do { result = try await wait(task, ticket: ticket) }
+            catch {
+                if !Task.isCancelled, batchID == ticket {
+                    consumers[ticket] = nil; batch = nil; batchID = nil
                 }
+                throw error
             }
-            catch { if batchID == ticket { batch = nil; batchID = nil }; throw error }
+            try Task.checkCancellation()
+            consumers[ticket] = nil
             // Another waiter may already have merged this same batch.
             if batchID == ticket {
                 guard result.context == context, !result.items.isEmpty,

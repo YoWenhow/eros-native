@@ -356,7 +356,8 @@ public struct ResponseClassifier: Sendable {
 public struct RetryPolicy: Sendable {
     public init() {}
     public func delay(request: HTTPRequest, error: AppError, retries: Int, serverDelay: TimeInterval? = nil) -> TimeInterval? {
-        guard request.method == .get, retries < 2 else { return nil }
+        guard request.method == .get, retries < 2,
+              !["fullimg.php", "archiver.php"].contains(request.url.lastPathComponent.lowercased()) else { return nil }
         let names = Set(URLComponents(url: request.url,resolvingAgainstBaseURL: false)?.queryItems?.map { $0.name.lowercased() } ?? [])
         guard names.isDisjoint(with: ["inline_set","act","action","profile_action"]) else { return nil }
         let retryable: Bool
@@ -397,11 +398,14 @@ public struct HTTPClient: Sendable {
             var serverDelay: TimeInterval?
             do {
                 let response = try await transport.send(request: request)
+                try Task.checkCancellation()
                 let now = await clock.now()
+                try Task.checkCancellation()
                 serverDelay = ResponseClassifier.retryAfter(ResponseClassifier.header("retry-after",in: response),now: now)
                 try classifier.validate(response,request: request,kind: kind,now: now)
                 return response
             } catch let error as AppError {
+                try Task.checkCancellation()
                 guard allowsRetries else { throw error }
                 if case .transport = error, !retryTransportFailures { throw error }
                 if case .rateLimited = error, !retryRateLimits { throw error }

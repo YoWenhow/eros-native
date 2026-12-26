@@ -102,7 +102,7 @@ struct LocalDownloadCover: View {
         }
 
         do {
-            guard let file = try await coordinator.localCoverFile(id: item.jobID, galleryID: item.summary.reference.key.galleryID, scope: scope),
+            guard let file = try await coordinator.localCoverBytes(id: item.jobID, galleryID: item.summary.reference.key.galleryID, scope: scope),
                   bitmap.value == nil,
                   let decoded = try await DownloadCoverDecoder.shared.thumbnail(file) else { return }
             try Task.checkCancellation()
@@ -119,9 +119,9 @@ struct LocalDownloadCover: View {
 private actor DownloadCoverDecoder {
     static let shared = DownloadCoverDecoder()
 
-    func thumbnail(_ file: URL) throws -> CGImage? {
+    func thumbnail(_ file: Data) throws -> CGImage? {
         try Task.checkCancellation()
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        guard let source = CGImageSourceCreateWithData(file as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: 256,

@@ -82,10 +82,30 @@ struct SharedDownloadSources {
                 let url = root.url.appendingPathComponent(job.id.uuidString)
                 return try isDirectory(url) ? JobSource(url: url, trusted: root.trusted) : nil
             }
+            guard !job.converting else { throw DownloadStorageMigrationError.mediaChanged }
+            if let seal = job.archive {
+                var found = false
+                for source in directories {
+                    guard let packed = try? DownloadStorageFiles(validate: validate).packedEntries(
+                        job, seal: seal, directory: source.url, publicRoot: nil) else { continue }
+                    entries += packed
+                    if let digest = job.galleryInfoDigest,
+                       let data = try? DownloadStorageFiles.read(source.url.appendingPathComponent(DownloadGalleryInfo.fileName),
+                                                                 limit: DownloadGalleryInfo.maximumBytes),
+                       DownloadStorageFiles.digest(data) == digest {
+                        entries.append(.init(jobID: job.id, index: nil, bytes: data.count, digest: digest, galleryInfo: true))
+                    }
+                    found = true
+                    break
+                }
+                try Task.checkCancellation()
+                guard found else { throw DownloadStorageMigrationError.invalidMedia }
+                continue
+            }
             let old = oldEntries[job.id] ?? []
             let oldPages = Dictionary(uniqueKeysWithValues: old.compactMap { entry in entry.index.map { ($0, entry) } })
             let receipt = job.sourceKind == .archive
-                ? try archiveReceipt(job: job, directories: directories, prior: old.first { $0.index == nil })
+                ? try archiveReceipt(job: job, directories: directories, prior: old.first { $0.index == nil && $0.cbz != true && $0.galleryInfo != true })
                 : nil
             var indices = Set(job.publishedPages.keys)
             if receipt != nil {

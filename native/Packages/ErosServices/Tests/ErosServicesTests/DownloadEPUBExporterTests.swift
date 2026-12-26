@@ -14,7 +14,8 @@ import ZIPFoundation
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let database = try await SQLiteDatabase.open(url: root.appendingPathComponent("library.sqlite"))
+        let database = try await SQLiteDatabase.openDownloadLibrary(url: root.appendingPathComponent("library.sqlite"),
+            downloadRoot: root, maximumImageBytes: ImagePipeline.maximumBytes, validateImage: MigrationFixture.validator)
         let scope = SessionScope(storage: StorageScope(accountID: AccountID(UUID()), site: .eh), generation: 1)
         let sessions = MutableSessionProvider(SessionState(scope: scope, authentication: .authenticated))
         let reference = try GalleryReference(key: GalleryKey(site: .eh, galleryID: GalleryID(42)), token: SensitiveText("fixture-private-path"))
@@ -80,6 +81,33 @@ import ZIPFoundation
         #expect(try read("META-INF/container.xml").contains("EPUB/package.opf"))
 
         book.remove()
+        let sidecar = directory.appendingPathComponent(source == .pages ? DownloadGalleryInfo.fileName : "receipt.json")
+        if source == .archive {
+            let receipt = ArchiveFileInstaller.Receipt(version: 1, jobID: id,
+                sizes: finishedPages.compactMap { $0.size?.value }, digests: finishedPages.compactMap(\.contentDigest))
+            try JSONEncoder().encode(receipt).write(to: sidecar)
+        }
+        let kept = try Data(contentsOf: sidecar)
+        let before = try await database.downloadLibraryItem(jobID: id, account: scope.storage.accountID)
+        try await coordinator.convert(id: id, scope: scope, toCBZ: true)
+        let packed = try await DownloadEPUBExporter.prepare(jobID: id, coordinator: coordinator, scope: scope,
+                                                             readingMode: .rightToLeft, temporary: root)
+        let epub = try Archive(url: packed.url, accessMode: .read)
+        #expect(epub["EPUB/2.xhtml"] == nil)
+        let last = try #require(epub["EPUB/12.png"])
+        var picture = Data()
+        _ = try epub.extract(last) { picture.append($0) }
+        #expect(picture == MigrationFixture.image)
+        packed.remove()
+        let verifier = DownloadFileHealthVerifier(database: database, root: root, validate: MigrationFixture.validator)
+        let task = GalleryDownloadTask(id: id, contentKey: job.contentKey, site: .eh, state: .completed, generation: 1, hasSkippedPages: true)
+        #expect(try await verifier.health(of: task) == .readable)
+        if source == .pages {
+            #expect(try await coordinator.preferredOfflinePrimary(galleryID: reference.key.galleryID, scope: scope) == id)
+        }
+        try await coordinator.convert(id: id, scope: scope, toCBZ: false)
+        #expect(try Data(contentsOf: sidecar) == kept)
+        #expect(try await database.downloadLibraryItem(jobID: id, account: scope.storage.accountID) == before)
         try FileManager.default.removeItem(at: directory.appendingPathComponent("11.img"))
         await #expect(throws: DownloadEPUBError.self) {
             _ = try await DownloadEPUBExporter.prepare(jobID: id, coordinator: coordinator, scope: scope, readingMode: .leftToRight, temporary: root)
@@ -90,7 +118,7 @@ import ZIPFoundation
     }
 }
 
-private struct EPUBUnusedRepository: GalleryRepository {
+struct EPUBUnusedRepository: GalleryRepository {
     func detail(request: GalleryRequest) throws -> GalleryDetail { throw AppError.notFound }
     func list(request: GalleryListRequest) throws -> PagedResult<GallerySummary> { throw AppError.notFound }
     func readerPages(request: ReaderPagesRequest) throws -> PagedResult<ReaderPage> { throw AppError.notFound }

@@ -9,7 +9,7 @@ import ErosSession
 /// receipt receiver promotes files through the shared SQLite generation.
 final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     static let shared = BackgroundDownloads()
-    static let identifier = "org.erosnative.app.downloads.v1"
+    static let identifier = "org.ehako.app.downloads.v1"
     let displayDownloads = DisplayDownloadActivity()
     private let lock = NSLock()
     private let inbox = BackgroundDownloadInbox(directory: StorageLayout.production.inbox)

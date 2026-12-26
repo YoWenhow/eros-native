@@ -14,28 +14,32 @@ import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from update_source import APP_PATH, BUILD_PATTERN, VERSION_PATTERN, digest, filename_for, read_ipa, require
+from update_source import (APP_PATH, BUILD_PATTERN, FIRST_EHAKO_BUILD, REPO, REPO_ID, REPOSITORY, VERSION_PATTERN,
+                           digest, filename_for, read_ipa, require)
 
 NATIVE = Path(__file__).resolve().parents[1]
 EXECUTABLE = APP_PATH + "ErosNative"
 PRIVATE_DATA = re.compile(
     rb"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{30,}"
     rb"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
-    rb"|(?i:com\.[a-z0-9-]+\.eros(?:native|zoomprobe)|xtl-[a-f0-9]{8})"
+    rb"|(?i:com\.[a-z0-9-]+\.(?:erosnative|eroszoomprobe|ehako)|xtl-[a-f0-9]{8})"
     rb"|(?i:/mnt/[a-z]/users/|[a-z]:\\users\\|/home/[^/\s]+/src/|/var/tmp/eros-native-public-)"
 )
 DOWNLOAD_LINK = re.compile(
-    r"^\[下载 Build[0-9]+ 和 SHA256SUMS\]\(https://github\.com/YoWenhow/eros-native/releases/tag/build[0-9]+\)$",
+    rf"^\[下载 Build[0-9]+ 和 SHA256SUMS\]\({re.escape(REPOSITORY)}/releases/tag/build[0-9]+\)$",
     re.MULTILINE,
 )
 
 
 def release_identity():
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        require(os.environ.get("GITHUB_REPOSITORY_ID") == REPO_ID and
+                os.environ.get("GITHUB_REPOSITORY") == REPO, "Unexpected source repository")
     with (NATIVE / "Configuration/Info.plist").open("rb") as source:
         info = plistlib.load(source)
     version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
     require(re.fullmatch(VERSION_PATTERN, version), "Invalid CFBundleShortVersionString")
-    require(re.fullmatch(BUILD_PATTERN, build), "Invalid CFBundleVersion")
+    require(re.fullmatch(BUILD_PATTERN, build) and int(build) >= FIRST_EHAKO_BUILD, "Invalid CFBundleVersion")
     if os.environ.get("GITHUB_EVENT_NAME") == "push":
         require(os.environ.get("GITHUB_REF") == f"refs/tags/build{build}",
                 "Build tag and CFBundleVersion must match")

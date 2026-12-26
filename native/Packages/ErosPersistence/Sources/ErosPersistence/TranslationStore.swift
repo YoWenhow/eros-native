@@ -44,6 +44,26 @@ public actor TranslationStore {
         for key in Set(keys) { if let value=try entry(for:key) { entries[key]=value } }
         return TranslationReadSnapshot(installation:try installation(),entries:entries)
     }
+    /// Search only needs the installed names. Avoid descriptions, artwork and one read per tag.
+    public func searchNames(for keys: Set<TagTranslationKey>) throws -> [TagTranslationKey: String] {
+        let list = Array(keys)
+        var names: [TagTranslationKey: String] = [:]
+        for offset in stride(from: 0, to: list.count, by: 400) {
+            try Task.checkCancellation()
+            let slice = list[offset...].prefix(400)
+            let values = Array(repeating: "(?,?)", count: slice.count).joined(separator: ",")
+            let rows = try connection.rows("""
+                WITH wanted(namespace,original) AS (VALUES \(values))
+                SELECT namespace,original,name FROM wanted JOIN translations USING(namespace,original)
+                """, slice.flatMap { [.text($0.namespace), .text($0.original)] })
+            for row in rows {
+                guard case .text(let ns) = row[0], case .text(let original) = row[1], case .text(let name) = row[2] else { continue }
+                names[try TagTranslationKey(namespace: ns, original: original)] = name
+            }
+        }
+        return names
+    }
+
     public func suggestions(text:String,limit:Int=30) throws -> [TagTranslationEntry] {
         let (namespace,term)=SearchAssistance.lookupParts(text)
         guard !term.isEmpty,term.count<=256 else { return [] }

@@ -116,7 +116,7 @@ private actor EntryTransport:HTTPTransport {
         await transport.failNextRequest(status: 503)
         let resolver = ExternalLinkResolver(client: HTTPClient(transport: transport), sessions: sessions)
         var systemURL = URLComponents()
-        systemURL.scheme = "erosnative"
+        systemURL.scheme = "ehako"
         systemURL.host = "open"
         systemURL.queryItems = [URLQueryItem(name: "url", value: "https://e-hentai.org/s/abcdef0123/42-2")]
         let target = try ExternalLinkParser.parse(XCTUnwrap(systemURL.string))

@@ -102,6 +102,18 @@ enum GalleryFeedPresentation: Equatable {
     }
 
     private var markers: [GalleryKey: Marker] = [:]
+    private var beforeSearch: Restore?
+    func searchChanged(active: Bool, in presentation: GalleryFeedPresentation) {
+        if active {
+            if let anchor = visibleAnchor(in: presentation, requiresScroll: true) {
+                beforeSearch = Restore(key: anchor.key, fraction: -anchor.distance / anchor.frame.height, presentation: presentation)
+            }
+        } else if let saved = beforeSearch {
+            restore = Restore(key: saved.key, fraction: saved.fraction, presentation: presentation)
+            beforeSearch = nil
+        }
+    }
+
     private var restore: Restore?
     private var detailReturn: DetailReturn?
     private var returnFrames: CADisplayLink?
@@ -110,6 +122,7 @@ enum GalleryFeedPresentation: Equatable {
 
     func clear() {
         markers = [:]
+        beforeSearch = nil
         discardRestore()
     }
 
@@ -161,6 +174,10 @@ enum GalleryFeedPresentation: Equatable {
             anchor = candidate
         }
         return anchor
+    }
+
+    func seek(_ key: GalleryKey, in presentation: GalleryFeedPresentation) {
+        restore = Restore(key: key, fraction: 0, presentation: presentation)
     }
 
     func firstVisibleGallery(in presentation: GalleryFeedPresentation) -> GalleryKey? {

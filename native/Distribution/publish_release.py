@@ -14,9 +14,9 @@ import time
 from urllib.error import URLError
 from urllib.request import urlopen
 
-from update_source import BUILD_PATTERN, VERSION_PATTERN, asset_url, digest, filename_for, require
+from update_source import (BUILD_PATTERN, REPO, REPO_ID, VERSION_PATTERN, asset_url,
+                           digest, filename_for, require)
 
-REPO = "YoWenhow/eros-native"
 SOURCE = Path("native/Distribution/source.json")
 FEED_TOOL = SOURCE.with_name("update_source.py")
 
@@ -153,7 +153,7 @@ def main(artifact):
     version, build = os.environ["RELEASE_VERSION"], os.environ["RELEASE_BUILD"]
     require(re.fullmatch(VERSION_PATTERN, version) and re.fullmatch(BUILD_PATTERN, build), "Invalid release identity")
     tag = f"build{build}"
-    require(os.environ.get("GITHUB_REPOSITORY") == REPO and
+    require(os.environ.get("GITHUB_REPOSITORY_ID") == REPO_ID and os.environ.get("GITHUB_REPOSITORY") == REPO and
             os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF") == f"refs/tags/{tag}",
             "Publishing requires the matching public Build tag")
     require(os.environ["RELEASE_IPA"] == filename_for(version, build), "Artifact filename and release identity disagree")
@@ -161,14 +161,15 @@ def main(artifact):
 
 
 def resume(artifact, run_id):
-    require(os.environ.get("GITHUB_REPOSITORY") == REPO and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    require(os.environ.get("GITHUB_REPOSITORY_ID") == REPO_ID and os.environ.get("GITHUB_REPOSITORY") == REPO
+            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and os.environ.get("GITHUB_REF") == "refs/heads/main" and re.fullmatch(BUILD_PATTERN, run_id),
             "Resuming requires an Actions run ID dispatched from public main")
     run = json.loads(gh("api", f"repos/{REPO}/actions/runs/{run_id}"))
     tag = run["head_branch"]
     require(run["status"] == "completed" and run["conclusion"] == "failure"
             and run["path"] == ".github/workflows/release.yml" and run["event"] == "push"
-            and run["head_repository"]["full_name"] == REPO
+            and run["head_repository"]["full_name"] == REPO and str(run["head_repository"]["id"]) == REPO_ID
             and isinstance(tag, str) and re.fullmatch(rf"build{BUILD_PATTERN}", tag),
             "Run is not a failed public release tag workflow")
     git("fetch", "--no-tags", "origin", f"refs/tags/{tag}")

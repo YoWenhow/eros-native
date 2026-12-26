@@ -46,6 +46,7 @@ enum GalleryCollectionRowID: Hashable {
 
 struct GalleryCollectionList<Source: Equatable, Content: View>: View {
     let source: Source
+    var searching = false
     var didAppear: (@MainActor () -> Void)? = nil
     @ViewBuilder let content: (GalleryFeedPresentation, GalleryFeedViewport) -> Content
     @ObservedObject private var preferences = PreferencesStore.shared
@@ -63,6 +64,10 @@ struct GalleryCollectionList<Source: Equatable, Content: View>: View {
         ScrollViewReader { proxy in
             List { content(presentation, viewport) }
                 .onAppear { restore(presentation, with: proxy) }
+                .onChange(of: searching) { _, active in
+                    viewport.searchChanged(active: active, in: presentation)
+                    if !active { restore(presentation, with: proxy) }
+                }
                 .task(id: presentation) { restore(presentation, with: proxy) }
                 .background {
                     if let didAppear {
@@ -145,6 +150,12 @@ struct GalleryMosaicTile<Menu: View>: View {
     }
 
     private var language: String? { GalleryLanguageBadge.code(for: summary.listTags ?? []) }
+    @Environment(\.readingList) private var reading
+    private var readingLabel: String? {
+        guard openTitle == nil, let count = summary.pageCount?.value,
+              let page = reading?.page(summary.reference.key.galleryID, scope: scope, total: count) else { return nil }
+        return "\(page)/\(count)"
+    }
     private var pages: Int? { summary.pageCount?.value }
     private var knownCoverSize: PixelSize? {
         measuredCover?.key == previewKey ? measuredCover?.size : initialSize
@@ -207,7 +218,7 @@ struct GalleryMosaicTile<Menu: View>: View {
     }
 
     private func coverAccessibilityLabel(_ title: String) -> String {
-        let pageLabel = pages.map { "\($0) 页" }
+        let pageLabel = readingLabel.map { "阅读 \($0) 页" } ?? pages.map { "\($0) 页" }
         let details = [language, pageLabel, style == .waterfall ? accessibilityDetails : nil]
             .compactMap { $0 }.joined(separator: "，")
         return accessibilityLabel("打开画廊详情：" + title, details: details)
@@ -235,7 +246,7 @@ struct GalleryMosaicTile<Menu: View>: View {
                 OnlinePreview(url: summary.coverURL, loader: previews, scope: scope,
                               deferUntilVisible: true, showsCachedBitmap: true, fadesWhenReady: true,
                               mosaicArtwork: GalleryMosaicArtwork(category: summary.category, language: language,
-                                  pageCount: style == .grid ? pages : nil, source: source,
+                                  pageCount: style == .grid ? pages : nil, readingLabel: readingLabel, source: source,
                                   knownSize: knownCoverSize, isTaggedWebtoon: isTaggedWebtoon),
                               onBitmapSize: rememberCover)
                     .id(previewKey)
@@ -262,6 +273,7 @@ struct GalleryMosaicArtwork {
     let category: String?
     let language: String?
     let pageCount: Int?
+    let readingLabel: String?
     let source: DetailTransitionSource?
     let knownSize: PixelSize?
     let isTaggedWebtoon: Bool
@@ -283,7 +295,7 @@ struct GalleryMosaicArtwork {
                         .previewImageOpacity(opacity)
                         .pageEntranceDrawing()
                         .overlay {
-                            GalleryMosaicCornerBadges(category: category, language: language, pageCount: pageCount, size: size)
+                            GalleryMosaicCornerBadges(category: category, language: language, pageCount: pageCount, readingLabel: readingLabel, size: size)
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                 }
@@ -319,6 +331,7 @@ private struct GalleryMosaicCornerBadges: View {
     let category: String?
     let language: String?
     let pageCount: Int?
+    let readingLabel: String?
     let size: CGSize
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -328,8 +341,12 @@ private struct GalleryMosaicCornerBadges: View {
             if let language, size.height >= 17 {
                 badge(language, color: category.flatMap { GalleryCategoryPalette.color(for: $0, scheme: scheme) })
             }
-            if let pageCount, size.height >= (language == nil ? 17 : 34) {
-                badge(String(pageCount), color: nil)
+            if (pageCount != nil || readingLabel != nil), size.height >= (language == nil ? 17 : 34) {
+                Group {
+                    if let readingLabel, size.width >= CGFloat(readingLabel.count * 7 + 10) {
+                        badge(readingLabel, color: nil)
+                    } else if let pageCount { badge(String(pageCount), color: nil) }
+                }
                     .frame(maxHeight: .infinity, alignment: .bottomTrailing)
             }
         }

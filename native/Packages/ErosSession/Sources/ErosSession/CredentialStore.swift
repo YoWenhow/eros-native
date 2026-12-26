@@ -10,7 +10,7 @@ public protocol CredentialStore: Sendable {
 import Security
 public struct KeychainCredentialStore: CredentialStore {
     private let service: String
-    public init(service: String = "org.erosnative.app.session.v1") { self.service = service }
+    public init(service: String = "org.ehako.app.session.v1") { self.service = service }
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
          kSecAttrAccount as String: "single-account", kSecAttrSynchronizable as String: false]

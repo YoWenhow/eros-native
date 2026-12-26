@@ -79,6 +79,11 @@ import ErosServices
         return try? await store.snapshot(for: keys)
     }
 
+    func downloadNames(_ keys: Set<TagTranslationKey>) async -> [TagTranslationKey: String] {
+        guard !keys.isEmpty, let store = await service?.store else { return [:] }
+        return (try? await store.searchNames(for: keys)) ?? [:]
+    }
+
     func suggestions(_ text: String) async -> [TagTranslationEntry] {
         if service == nil { await prepare() }
         guard let store = await service?.store else { return [] }

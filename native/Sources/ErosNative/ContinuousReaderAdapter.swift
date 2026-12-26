@@ -165,6 +165,7 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
             tile.frame = CGRect(x: 0, y: geometry.offsets[index], width: bounds.width, height: geometry.heights[index])
             let top = min(max(0, contentOffset.y - tile.frame.minY + 90), max(0, tile.bounds.height - 300))
             tile.imageBlockOverlay?.setControlRegion(CGRect(x: 0, y: top, width: tile.bounds.width, height: min(300, tile.bounds.height)))
+            tile.picture.playbackEnabled = active && visible?.contains(index) == true
             if visible?.contains(index) == true {
                 if tile.needsLoad { start(tile, index: index) }
                 // Scrolling changes the visible part of a tile even if its bounds stay fixed.
@@ -282,7 +283,7 @@ struct ContinuousReaderAdapter: UIViewRepresentable {
 @MainActor private final class ReaderStripTile: UIView {
     var transfer:ReaderTransferOverlay?
     var imageBlockOverlay: ReaderImageBlockOverlay?
-    let picture = UIImageView()
+    let picture = ReaderAnimatedImageView()
     let message = UILabel()
     private let statusScroll = ReaderPageStatusScrollView(frame: .zero)
     let retry = UIButton(type: .system)

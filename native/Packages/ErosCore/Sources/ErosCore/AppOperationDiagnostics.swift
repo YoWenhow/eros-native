@@ -43,6 +43,8 @@ public struct AppDiagnosticCode: Sendable, Equatable {
             case .ipRestricted: return Self("GALLERY_IP_RESTRICTED")
             case .browserChallenge: return Self("GALLERY_BROWSER_CHALLENGE")
             case .serverError: return Self("GALLERY_SERVER_ERROR")
+            case .searchWarning: return Self("SEARCH_WARNING")
+            case .noWatchedTags: return Self("SEARCH_WATCHED_EMPTY")
             }
         }
     }

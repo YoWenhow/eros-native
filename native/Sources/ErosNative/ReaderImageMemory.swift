@@ -116,7 +116,7 @@ import ErosServices
         thumbnailBlocks.record(page: index, fingerprint: loader.contentFingerprint, blocked: blocked)
         if blockedThumbnailPages.contains(index) != blocked { blockedThumbnailPages = thumbnailBlocks.blockedPages }
         guard let bitmap = image.cgImage else { return false }
-        let cost = bitmap.bytesPerRow * bitmap.height
+        let cost = bitmap.bytesPerRow * bitmap.height + (ReaderAnimationData.value(image)?.cost ?? 0)
         guard cost <= cache.maximumCost else { return false }
         if onlyIfSpace, cache.count == cache.maximumCount || cost > cache.maximumCost - cache.cost { return false }
         aspectRatios[index] = image.size.height / max(1, image.size.width)

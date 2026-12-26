@@ -21,6 +21,8 @@ enum LoginMethod: String, Identifiable { case web, localImport; var id: String {
     private var contextRegistration:UUID?
     let webView: WKWebView
     private var attempt: LoginAttempt?
+    private var previewTask: Task<Void, Never>?
+    private var preview: LoginForumPreview?
     private var work: Task<Void, Never>?
     private var closed = false
     init(manager: SessionManager, method: LoginMethod, site:Site, profiles:NativeProfileController) {
@@ -35,7 +37,7 @@ enum LoginMethod: String, Identifiable { case web, localImport; var id: String {
     func start() async {
         do {
             contextRegistration=try WebSessionContexts.shared.register(store:webView.configuration.websiteDataStore){[weak self] in
-                self?.webSuspended=true;self?.webView.stopLoading()
+                self?.webSuspended=true;self?.previewTask?.cancel();self?.webView.stopLoading()
             }
             let next = try await manager.beginProfileLogin(intent: .signIn)
             guard !closed else { await manager.cancelLogin(next); return }
@@ -73,7 +75,20 @@ enum LoginMethod: String, Identifiable { case web, localImport; var id: String {
                 }
                 message = "正在验证候选会话…"
                 let candidate=try await manager.verifyProfileLogin(cookies:cookies,site:site,attempt:attempt)
-                try await profiles.signIn(candidate)
+                if method == .web, !closed, !webSuspended, let request = try? await manager.loginForumRequest(candidate) {
+                    try Task.checkCancellation()
+                    let store = webView.configuration.websiteDataStore
+                    previewTask = Task { [weak self] in
+                        guard !Task.isCancelled, self?.webSuspended == false, self?.closed == false else { return }
+                        let browser = ForumProfileBrowser(request: request, loginStore: store)
+                        guard let data = try? await browser.read(), !Task.isCancelled,
+                              self?.webSuspended == false, self?.closed == false else { return }
+                        self?.preview = try? LoginForumPreview(candidate: candidate, request: request, html: data)
+                    }
+                }
+                defer { previewTask?.cancel(); previewTask = nil; preview = nil }
+                try Task.checkCancellation()
+                try await profiles.signIn(candidate) { self.preview }
                 self.attempt = nil
                 // Commit is the success boundary. Cancellation after it must not undo a saved login.
                 memberID = ""; passHash = ""; igneous = ""
@@ -98,6 +113,7 @@ enum LoginMethod: String, Identifiable { case web, localImport; var id: String {
     }
     func close() async {
         if let contextRegistration{WebSessionContexts.shared.unregister(contextRegistration)};contextRegistration=nil
+        previewTask?.cancel(); preview = nil
         closed = true; work?.cancel(); webView.stopLoading(); webView.navigationDelegate = nil
         if let attempt { await manager.cancelLogin(attempt) }; attempt = nil
         memberID = ""; passHash = ""; igneous = ""

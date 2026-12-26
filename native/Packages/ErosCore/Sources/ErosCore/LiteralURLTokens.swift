@@ -10,7 +10,7 @@ public struct LiteralURLToken {
 /// existing query/action parameter checks remain intact.
 public enum LiteralURLTokens {
     public static func scan(_ text:String,maximum:Int) -> [LiteralURLToken]? {
-        guard let pattern=try? NSRegularExpression(pattern:#"(?:https?://|erosnative://)[-A-Za-z0-9+&@#/%?=~_|!:,.;$()\[\]{}]+"#,options:.caseInsensitive),
+        guard let pattern=try? NSRegularExpression(pattern:#"(?:https?://|ehako://)[-A-Za-z0-9+&@#/%?=~_|!:,.;$()\[\]{}]+"#,options:.caseInsensitive),
               let encoded=try? NSRegularExpression(pattern:#"&(?:lt|gt|quot|apos|nbsp|NewLine|Tab);|&#(?:0*(?:9|10|13|160|8203|8232|8233|65279)|x0*(?:9|a|d|a0|200b|2028|2029|feff));|%(?:0[ad9]|3[ce])|%e2%80%(?:8b|a8|a9)|%e2%81%a0|%ef%bb%bf"#,options:.caseInsensitive) else{return nil}
         var cursor=text.startIndex;var result:[LiteralURLToken]=[]
         while cursor<text.endIndex,

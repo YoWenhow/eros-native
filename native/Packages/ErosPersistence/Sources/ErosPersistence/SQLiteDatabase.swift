@@ -25,6 +25,7 @@ public actor SQLiteDatabase {
         guard snapshotLease?.isActive != false else { return nil }
         return viewRevision.current
     }
+    var packingObservers: [UUID: (AccountID, AsyncStream<Void>.Continuation)] = [:]
     var galleryDownloadObservers: [UUID: GalleryDownloadObserver] = [:]
     var downloadTitleRevisions: [AccountID: UInt64] = [:]
     private struct ProgressOrderKey: Hashable {
@@ -90,6 +91,7 @@ public actor SQLiteDatabase {
         try connection.transaction {
             try connection.execute(Self.recoverLibrarySQL)
             try connection.execute(Self.downloadGalleryInfoTable)
+            try connection.execute(Self.mediaTable)
             try Self.installReadingInsights(connection)
         }
     }
@@ -273,6 +275,59 @@ public actor SQLiteDatabase {
             if lhs.galleryID != rhs.galleryID { return lhs.galleryID.value < rhs.galleryID.value }
             return lhs.scope.site == .eh && rhs.scope.site == .ex
         }.filter { seen.insert($0.galleryID).inserted }
+    }
+
+    /// Keep sub-second timestamps from the encoded record. The SQL timestamp is rounded.
+    public func latestProgress(account: AccountID, ids: Set<GalleryID>) throws -> [GalleryID: ReadingProgress] {
+        let list = Array(ids)
+        var results: [GalleryID: ReadingProgress] = [:]
+        for offset in stride(from: 0, to: list.count, by: 400) {
+            try Task.checkCancellation()
+            let batch = list[offset...].prefix(400)
+            let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            let rows = try connection.rows(
+                "SELECT payload,site,gid FROM reading_progress WHERE account=? AND gid IN (\(placeholders))",
+                [.text(account.value.uuidString)] + batch.map { .integer($0.value) })
+            for row in rows {
+                let value = try decode(row, as: ReadingProgress.self)
+                guard case .text(let site) = row[1], case .integer(let gid) = row[2],
+                      value.scope.accountID == account, value.scope.site.rawValue == site,
+                      value.galleryID.value == gid else { throw PersistenceError.corruptRecord }
+                if let previous = results[value.galleryID],
+                   previous.updatedAt > value.updatedAt ||
+                    (previous.updatedAt == value.updatedAt && previous.scope.site == .eh) { continue }
+                results[value.galleryID] = value
+            }
+        }
+        return results
+    }
+
+    /// Input is one already-arbitrated slice. Never substitute an older record from the other site.
+    public func historySummaries(account: AccountID, records: [ReadingProgress]) throws -> [GalleryID: GallerySummary] {
+        guard !records.isEmpty else { return [:] }
+        guard records.count <= 256, records.allSatisfy({ $0.scope.accountID == account }) else { throw AppError.invalidInput }
+        try Task.checkCancellation()
+        let keys = Array(repeating: "(?,?)", count: records.count).joined(separator: ",")
+        var args: [SQLValue] = []
+        for record in records { args += [.text(record.scope.site.rawValue), .integer(record.galleryID.value)] }
+        args.append(.text(account.value.uuidString))
+        let rows = try connection.rows("""
+            WITH wanted(site,gid) AS (VALUES \(keys))
+            SELECT g.payload,g.pageCount,g.site,g.gid FROM wanted w
+            JOIN galleries g ON g.site=w.site AND g.gid=w.gid AND g.account=?
+            """, args)
+        var result: [GalleryID: GallerySummary] = [:]
+        for row in rows {
+            try Task.checkCancellation()
+            guard case .text(let raw) = row[2], let site = Site(rawValue: raw),
+                  case .integer(let gid) = row[3], let id = try? GalleryID(gid) else { continue }
+            do {
+                let summary = try galleryPayload(row, id: id, scope: StorageScope(accountID: account, site: site))
+                result[id] = try summary.fillingStoredFields(pageCount: row[1], titles: summary.sourceTitles,
+                    webtoonTagged: summary.webtoonTagged)
+            } catch PersistenceError.corruptRecord { continue }
+        }
+        return result
     }
 
     public func accountProgress(galleryID: GalleryID, account: AccountID) throws -> ReadingProgress? {
@@ -472,7 +527,7 @@ public actor SQLiteDatabase {
 
     /// One transaction owns deduplication and all four record families. No network/file I/O.
     public func insertDownloadWithLibrary(summary: GallerySummary, snapshot: DownloadSnapshot, destinationFolderID: DownloadFolderID? = nil, metadata: DownloadLibraryMetadata = .unknown, inheritDisplayFolder: Bool = false, addedAt: DownloadLibraryTimestamp? = nil,
-                                          galleryInfo: DownloadGalleryInfo? = nil) throws -> EnqueueResult {
+                                          galleryInfo: DownloadGalleryInfo? = nil, packWhenComplete: Bool = false) throws -> EnqueueResult {
         try Task.checkCancellation()
         let job = snapshot.job, account = job.scope.accountID
         guard summary.reference.key == job.reference.key, job.scope.site == summary.reference.key.site else { throw AppError.scopeMismatch }
@@ -497,6 +552,10 @@ public actor SQLiteDatabase {
             guard metadata.sourceSite == nil || metadata.sourceSite == job.scope.site else { throw AppError.scopeMismatch }
             try writeGallery(summary, scope: job.scope)
             try writeDownloadSnapshot(snapshot)
+            if packWhenComplete {
+                try connection.execute("INSERT INTO download_media(jobID,revision,automatic) VALUES(?,?,1)",
+                                       [.text(job.id.uuidString), .text(UUID().uuidString)])
+            }
             try Task.checkCancellation()
             try connection.execute("INSERT INTO download_library_items(jobID,account,folderID,addedAtMs,firstCompletedAtMs,completionTimePolicy,completionTimeOrigin,metadataState,artistsPayload,groupsPayload,metadataSite,metadataFetchedAtMs,membershipRevision,metadataRevision) VALUES(?,?,?,?,NULL,'recordFirstObserved','unknown',?,?,?,?,?,1,1)", [.text(job.id.uuidString), .text(account.value.uuidString), destinationFolderID.map { .text($0.value.uuidString) } ?? .null, .integer(addedAt?.value ?? libraryNow().value), .text(metadata.state.rawValue), try tagsBlob(metadata.artists, unknown: metadata.state == .unknown), try tagsBlob(metadata.groups, unknown: metadata.state == .unknown), metadata.sourceSite.map { .text($0.rawValue) } ?? .null, metadata.fetchedAt.map { .integer($0.value) } ?? .null])
             if let galleryInfo {

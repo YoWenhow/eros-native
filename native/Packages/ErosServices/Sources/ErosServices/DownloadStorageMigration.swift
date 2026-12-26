@@ -481,7 +481,7 @@ public enum DownloadStorageMigration: Equatable, Sendable {
                 let target = DownloadStorageFiles.url(entry, in: staged)
                 let parent = target.deletingLastPathComponent()
                 if try DownloadStorageFiles.DirectoryIdentity.inspect(parent) != nil, files.fileExists(atPath: target.path) {
-                    _ = try DownloadStorageFiles.data(for: entry, in: staged)
+                    try DownloadStorageFiles.verifyFile(entry, in: staged)
                 } else {
                     pending.append((offset, entry))
                 }
@@ -497,6 +497,19 @@ public enum DownloadStorageMigration: Equatable, Sendable {
         for (offset, entry) in pending {
             try DownloadStorageFiles.withAutoreleasePool {
                 try Task.checkCancellation()
+                if entry.cbz == true {
+                    guard let source = sources.first(where: { (try? DownloadStorageFiles.verifyFile(entry, in: $0)) != nil }) else {
+                        try Task.checkCancellation()
+                        throw DownloadStorageMigrationError.mediaChanged
+                    }
+                    let target = DownloadStorageFiles.url(entry, in: staged)
+                    try StorageLayout.createPrivateDirectory(target.deletingLastPathComponent())
+                    try files.copyItem(at: DownloadStorageFiles.url(entry, in: source), to: partial)
+                    try DownloadStorageFiles.verifyArchive(partial, size: entry.bytes, digest: entry.digest)
+                    try DownloadStorageFiles.moveWithoutReplacing(partial, to: target)
+                    try reached(.fileCopied(offset + 1))
+                    return
+                }
                 var bytes: Data?
                 for source in sources {
                     do {

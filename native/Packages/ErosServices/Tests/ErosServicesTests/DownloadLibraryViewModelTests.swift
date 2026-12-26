@@ -81,6 +81,26 @@ private actor D08Tick {
         return try DownloadLibraryItem(jobID:id,owner:scope.storage.accountID,folderID:nil,summary:summary,state:.queued,completedPages:NonnegativeCount(0),totalPages:NonnegativeCount(1),addedAt:DownloadLibraryTimestamp(Int64(n)),firstCompletedAt:nil,completionTimePolicy:.recordFirstObserved,completionTimeOrigin:.unknown,membershipRevision:DownloadLibraryRevision(1),metadataRevision:DownloadLibraryRevision(1),metadata:DownloadLibraryMetadata(artists:[artist],groups:[],state:.complete,sourceSite:.eh,fetchedAt:DownloadLibraryTimestamp(0)))
     }
     func snapshot(_ items:[DownloadLibraryItem],target:DownloadLibraryTarget = .all) -> DownloadLibraryViewSnapshot { .init(target:target,sort:DownloadSort(),folders:[],counts:[.all:items.count,.unfiled:items.count],items:items) }
+    func testReadingFiltersRespectIdentityAndMissingRecords() throws {
+        let base = try item(4, artist: "river")
+        let copy = try DownloadLibraryItem(jobID: UUID(), owner: base.owner, folderID: nil, summary: base.summary,
+            state: .paused, completedPages: NonnegativeCount(0), totalPages: base.totalPages, addedAt: nil,
+            firstCompletedAt: nil, completionTimePolicy: .recordFirstObserved, completionTimeOrigin: .unknown,
+            membershipRevision: base.membershipRevision, metadataRevision: base.metadataRevision, metadata: base.metadata,
+            sourceKind: .archive, variant: .original)
+        var filter = DownloadFilters()
+        let key = try TagTranslationKey(namespace: "artist", original: "river")
+        let values = [base, copy]
+        XCTAssertTrue(filter.includes(base, read: nil, query: "RIVER", names: [:]))
+        XCTAssertFalse(filter.includes(base, read: nil, query: "江", names: [:]))
+        filter.source = .archive; filter.variant = .original; filter.hasRecord = true
+        XCTAssertEqual(values.filter { filter.includes($0, read: true, query: "artist:江", names: [key: "江"]) }.map(\.jobID), [copy.jobID])
+        filter.hasRecord = false
+        XCTAssertFalse(filter.includes(copy, read: nil, query: "", names: [:]))
+        XCTAssertTrue(filter.includes(copy, read: false, query: "gallery", names: [:]))
+        XCTAssertFalse(filter.includes(copy, read: true, query: "", names: [:]))
+    }
+
     func testBatchStateRulesAndUnknownProtection() throws {
         let online = SessionState(scope: scope, authentication: .authenticated)
         for state in [DownloadJobState.queued, .resolving, .downloading, .paused, .waitingForNetwork,

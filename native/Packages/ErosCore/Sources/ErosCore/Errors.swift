@@ -21,6 +21,8 @@ public enum GallerySiteIssue: String, Codable, Sendable {
     case ipRestricted
     case browserChallenge
     case serverError
+    case searchWarning
+    case noWatchedTags
 
     public var indicatesRemoval: Bool { self == .removed || self == .copyrightRestricted }
 }

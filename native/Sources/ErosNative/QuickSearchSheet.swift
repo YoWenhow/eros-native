@@ -92,19 +92,24 @@ struct QuickSearchSheet: View {
         Button("修复预设列表") { confirmingRepair = true }
     }
 
+    private func run(_ preset: QuickSearchPreset) {
+        guard !launching else { return }
+        do {
+            try onRun(preset)
+            launching = true
+            dismiss()
+        } catch { actionError = "暂时无法执行预设，请返回搜索页后重试。" }
+    }
+
     private func presetRow(_ preset: QuickSearchPreset) -> some View {
         Button {
-            guard !launching else { return }
-            do {
-                try onRun(preset)
-                launching = true
-                dismiss()
-            } catch {
-                actionError = "暂时无法执行预设，请返回搜索页后重试。"
-            }
+            run(preset)
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 if !preset.terms.isEmpty { Text(verbatim: preset.terms).lineLimit(2) }
+                if preset.bookmark(for: scope.storage.site) != nil {
+                    Label("从保存位置继续", systemImage: "bookmark").font(.caption).foregroundStyle(.secondary)
+                }
                 QuickSearchFilterSummary(filters: preset.filters)
                     .font(preset.terms.isEmpty ? .body : .footnote)
                     .foregroundStyle(preset.terms.isEmpty ? .primary : .secondary)
@@ -115,6 +120,11 @@ struct QuickSearchSheet: View {
         }
         .buttonStyle(.plain)
         .disabled(launching)
+        .contextMenu {
+            if preset.bookmark(for: scope.storage.site) != nil {
+                Button("从最新开始", systemImage: "arrow.up.to.line") { run(preset.fromLatest) }
+            }
+        }
         .swipeActions(allowsFullSwipe: false) {
             Button("删除", systemImage: "trash", role: .destructive) {
                 updatePresets { try preferences.remove(preset.id, account: account) }
@@ -153,6 +163,11 @@ struct QuickSearchEditor: View {
     let services: AppContainer
     let isCurrent: @MainActor () -> Bool
     let preferences: QuickSearchPreferences
+    let bookmark: QuickSearchBookmark?
+    private let originalTerms: String
+    private let originalFilters: SearchFilterSelection
+    @State private var savesPosition = false
+    private var canSavePosition: Bool { bookmark != nil && terms == originalTerms && filters == originalFilters }
     let onSaved: @MainActor () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var terms: String
@@ -164,12 +179,15 @@ struct QuickSearchEditor: View {
     @State private var saved = false
 
     init(scope: SessionScope, services: AppContainer, terms: String = "", filters: SearchFilterSelection,
-         isCurrent: @escaping @MainActor () -> Bool, preferences: QuickSearchPreferences = QuickSearchPreferences(),
+         bookmark: QuickSearchBookmark? = nil, isCurrent: @escaping @MainActor () -> Bool, preferences: QuickSearchPreferences = QuickSearchPreferences(),
          onSaved: @escaping @MainActor () -> Void = {}) {
         self.scope = scope
         self.services = services
         self.isCurrent = isCurrent
         self.preferences = preferences
+        self.bookmark = bookmark
+        self.originalTerms = terms
+        self.originalFilters = filters
         self.onSaved = onSaved
         _terms = State(initialValue: terms)
         _filters = State(initialValue: filters)
@@ -185,6 +203,7 @@ struct QuickSearchEditor: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                if canSavePosition { Toggle("保存当前浏览位置", isOn: $savesPosition) }
                 SearchAssistOverlay(draft: terms, scope: scope, services: services, mode: .preset,
                     enabled: inputFocused && !composing && filterSheet == nil, isCurrent: isCurrent) { selected in
                     guard !composing, isCurrent() else { return }
@@ -225,7 +244,8 @@ struct QuickSearchEditor: View {
         guard !saved, !composing else { return }
         do {
             guard isCurrent() else { throw AppError.scopeMismatch }
-            try preferences.save(terms: terms, filters: filters, account: scope.storage.accountID)
+            try preferences.save(terms: terms, filters: filters, account: scope.storage.accountID,
+                                 bookmark: canSavePosition && savesPosition ? bookmark : nil)
             saved = true
             onSaved()
             dismiss()

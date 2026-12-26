@@ -58,3 +58,16 @@ with tempfile.TemporaryDirectory(prefix="eros-distribution-") as tmp:
         res = subprocess.run(cmd, capture_output=True, text=True)
         assert res.returncode != 0 and reason in res.stderr, name
 print("PASS: complete native inputs, build-number-only variant, changed payload and unexpected resource")
+
+# A different signing prefix or suffix would install another empty container.
+with tempfile.TemporaryDirectory(prefix="ehako-identity-") as tmp:
+    ipa = Path(tmp) / "fixture.ipa"
+    expected = "org.ehako.app"
+    for bundle in ("XTL-TEST." + expected, expected + ".test", "com.example.ehako"):
+        with zipfile.ZipFile(ipa, "w") as archive:
+            archive.writestr("Payload/ErosNative.app/Info.plist", plistlib.dumps({"CFBundleIdentifier": bundle}))
+        verify = [sys.executable, str(root / "scripts/verify-ipa.py"), str(ipa)]
+        for override, reason in [([], "unexpected bundle ID"), (["--expected-bundle-id", bundle], "exact native Ehako")]:
+            result = subprocess.run(verify + override, text=True, capture_output=True)
+            assert result.returncode and reason in result.stderr, (bundle, result.stderr)
+print("PASS: prefixed, suffixed and development IDs rejected, including explicit overrides")

@@ -64,8 +64,8 @@ public final class ProfileCredentialStore: CredentialStore, @unchecked Sendable 
 #if canImport(Security)
 extension KeychainCredentialStore {
     public static func profileArchive() -> ProfileCredentialStore {
-        ProfileCredentialStore(legacy:Self(),first:Self(service:"org.erosnative.app.session.v2.slot0"),
-            second:Self(service:"org.erosnative.app.session.v2.slot1"),pointer:Self(service:"org.erosnative.app.session.v2.active"))
+        ProfileCredentialStore(legacy:Self(),first:Self(service:"org.ehako.app.session.v2.slot0"),
+            second:Self(service:"org.ehako.app.session.v2.slot1"),pointer:Self(service:"org.ehako.app.session.v2.active"))
     }
 }
 #endif

@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'YoWenhow/eros-native' && (github.event_name == 'push' || inputs.resume_run == '')
+    if: github.repository_id == '1450887509' && github.repository == 'YoWenhow/Ehako' && (github.event_name == 'push' || inputs.resume_run == '')
     runs-on: xcode-27
     timeout-minutes: 45
     outputs:
@@ -48,7 +48,7 @@ jobs:
 
   publish:
     if: >-
-      ${{ !cancelled() && github.repository == 'YoWenhow/eros-native' &&
+      ${{ !cancelled() && github.repository_id == '1450887509' && github.repository == 'YoWenhow/Ehako' &&
         ((github.event_name == 'push' && github.ref_type == 'tag' && needs.build.result == 'success') ||
          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.resume_run != '')) }}
     needs: build

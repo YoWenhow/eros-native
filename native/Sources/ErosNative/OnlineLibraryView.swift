@@ -949,6 +949,12 @@ struct OnlineFeedView: View {
     var onResultTap: (() -> Void)? = nil
     var onResultDrag: (() -> Void)? = nil
     var searchViewport: GalleryFeedViewport? = nil
+    var restoreBookmark: QuickSearchBookmark? = nil
+    var finishBookmark: ((Bool) -> Void)? = nil
+    private struct BookmarkRequest: Equatable {
+        let entry: QuickSearchBookmark
+        let queryID: UUID
+    }
     var body: some View {
         let hidden = hiddenKeys
         let lastPageHidden = !feed.lastPageKeys.isEmpty && feed.lastPageKeys.isSubset(of: hidden)
@@ -988,6 +994,18 @@ struct OnlineFeedView: View {
                 ScrollViewReader { proxy in
                     let first = firstSearchRow
                     searchList(visibleItems: visibleItems, hidden: hidden, lastPageHidden: lastPageHidden, first: first, rowStatuses: rowStatuses)
+                        .task(id: pendingBookmark) {
+                            guard let request = pendingBookmark, !Task.isCancelled else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled, request == pendingBookmark, !userScrolled else { return }
+                            let key = GalleryKey(site: request.entry.site, galleryID: request.entry.gid)
+                            let found = visibleItems.contains { $0.reference.key == key }
+                            if found {
+                                galleryViewport.seek(key, in: presentation)
+                                restoreSearchGallery(with: proxy, presentation: presentation)
+                            }
+                            finishBookmark?(found)
+                        }
                         .onAppear { registerSearchStart(first, with: proxy) }
                         .onChange(of: first) { _, next in registerSearchStart(next, with: proxy) }
                         .task(id: presentation) { restoreSearchGallery(with: proxy, presentation: presentation) }
@@ -1049,6 +1067,13 @@ struct OnlineFeedView: View {
             if lastPageHidden { scheduleAutomaticPage(allHidden: true) }
         }
     }
+    private var pendingBookmark: BookmarkRequest? {
+        guard let restoreBookmark, let context = feed.context, context.scope.storage.site == restoreBookmark.site,
+              feed.hasLoaded, !feed.initialLoading, !feed.refreshing, !waitsForRules, !feed.needsJapaneseTitles,
+              feed.initialError == nil, feed.refreshError == nil else { return nil }
+        return BookmarkRequest(entry: restoreBookmark, queryID: context.queryID)
+    }
+
     private enum SearchRow: Hashable { case initialError, empty, refreshError, summary, mosaic }
     private var firstSearchRow: SearchRow {
         if feed.items.isEmpty, feed.initialError != nil { return .initialError }
@@ -1439,6 +1464,9 @@ private func onlineListError(_ error: AppError) -> String {
     case .authenticationRequired, .staleSession: "会话已变化或需要登录，请到账号设置验证后重试。"
     case .accessDenied: "站点暂未允许访问，请检查账号状态后重试。"
     case .unsupportedContent: "当前网站列表布局暂不支持，不能将其作为空列表显示。"
+    case .gallerySite(.searchWarning): "网站提示搜索条件无效或范围过大，请调整关键词和筛选后重试。"
+    case .gallerySite(.noWatchedTags): "尚未设置关注标签，请先在我的标签中添加关注。"
+    case .gallerySite(.browserChallenge): "网站要求完成访问验证，请在浏览器中验证后重试。"
     case .parseMismatch: "未能识别网站列表或分页结构，请重试。"
     case .rateLimited: "请求较频繁，请稍后重试。"
     case .quotaExceeded: "站点配额暂不可用，请稍后重试。"

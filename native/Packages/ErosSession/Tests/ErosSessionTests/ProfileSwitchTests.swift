@@ -73,6 +73,30 @@ final class ProfileSwitchTests:XCTestCase,@unchecked Sendable {
         let attempt=try await manager.beginProfileLogin(intent:intent)
         return try await manager.stageProfileLogin(cookies:cookies(subject),site:.eh,attempt:attempt,verifier:Verifier(result:.authenticated(subject:subject)))
     }
+    func testForumPreviewRequiresCommittedCandidateAndVerifiedMember() async throws {
+        let manager = SessionManager(store: F17Store())
+        try await manager.restore()
+        let coordinator = ProfileSwitchCoordinator(manager: manager, effects: F17Effects())
+        let candidate = try await stage(manager, subject: "12345", intent: .signIn)
+        let request = try await manager.loginForumRequest(candidate)
+        XCTAssertTrue(request.cookies.isEmpty)
+        let html = """
+        <div id='userlinks'><p class='home'><b><a href='/index.php?showuser=12345'>Login</a></b></p></div>
+        <div id='profilename'>Nickname</div><div></div><div></div>
+        """
+        XCTAssertThrowsError(try LoginForumPreview(candidate: candidate, request: request,
+            html: Data(html.replacingOccurrences(of: "12345", with: "4321").utf8)))
+        let preview = try LoginForumPreview(candidate: candidate, request: request, html: Data(html.utf8))
+        let old = try await manager.current().scope
+        do { try await manager.acceptLoginForumProfile(preview, scope: old); XCTFail() } catch AppError.staleSession {}
+        let committed = try await coordinator.activate(.candidate(candidate)).snapshot
+        try await manager.acceptLoginForumProfile(preview, scope: committed.state.scope)
+        let saved = try await manager.snapshot()
+        XCTAssertEqual(saved.activeProfile?.profileName, "Nickname")
+        XCTAssertNil(saved.activeProfile?.avatarURL)
+        _ = try await coordinator.activate(.guest(clearCurrentCredentials: true))
+        do { try await manager.acceptLoginForumProfile(preview, scope: committed.state.scope); XCTFail() } catch AppError.staleSession {}
+    }
     func testSingleAccountSignInRequiresLogoutForAnotherIdentityAndReusesKnownOwner() async throws {
         let h = try await make()
         let switcher = ProfileSwitchCoordinator(manager: h.manager, effects: F17Effects())
